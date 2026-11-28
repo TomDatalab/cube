@@ -28,6 +28,8 @@ pub mod error;
 pub mod escape;
 pub mod factory;
 pub mod firebolt;
+#[cfg(feature = "federation")]
+pub mod federation;
 #[cfg(feature = "hive")]
 pub mod hive;
 pub mod mssql;
