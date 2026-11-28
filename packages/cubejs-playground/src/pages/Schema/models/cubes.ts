@@ -1,6 +1,6 @@
 import {
   CubeDimension, CubeJoin, CubeMeasure, CubeNode, CubeSegment, CubeSource, CubeSourceLine, DimensionType, IDENTIFIER,
-  MeasureType, ModelDefinition, Relationship,
+  MeasureType, ModelDefinition, Relationship, tableConnection,
 } from './modelGraph';
 import { freeId, freeName, merged } from './objects';
 
@@ -8,7 +8,10 @@ import { freeId, freeName, merged } from './objects';
 // server builds one YAML per cube; its auto mode (a cube with no dimensions
 // and no measures) is mirrored here, so the editor shows the same names.
 
-export type ColumnsOf = (schema: string, table: string) => { name: string; type: string }[] | undefined;
+// A table's columns by its name and its connection (the model's when absent).
+export type ColumnsOf = (
+  schema: string, table: string, dataSource?: string
+) => { name: string; type: string }[] | undefined;
 export type MemberGroup = 'dimensions' | 'measures' | 'segments';
 
 const MAX_IDENTIFIER = 63;
@@ -259,7 +262,10 @@ function columnsOfAlias(def: ModelDefinition, alias: string, columnsOf: ColumnsO
   if (!t) {
     return [];
   }
-  return t.draft ? t.draft.columns.map((c) => ({ name: c.name, type: c.type })) : columnsOf(t.schema, t.table) ?? [];
+  if (t.draft) {
+    return t.draft.columns.map((c) => ({ name: c.name, type: c.type }));
+  }
+  return columnsOf(t.schema, t.table, tableConnection(def, t)) ?? [];
 }
 
 // `base`, or `base_2`, `base_3`… when taken; the result is taken.

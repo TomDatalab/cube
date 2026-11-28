@@ -4,6 +4,7 @@ import {
   addDraftTable, addTable, canConnect, draftProblem, drafts, layout, setColor, updateDraftTable,
   connect, emptyDefinition, joinLabel, removeJoin, removeTable,
   updateJoin, renameTable, setTableComment, placeTables, setJoin, showAllJoins, withFormat,
+  setTableConnection, tableConnection,
 } from '../pages/Schema/models/modelGraph';
 
 function build(tables: string[]) {
@@ -19,7 +20,7 @@ describe('modelGraph', () => {
     expect(emptyDefinition()).toEqual({ dataSource: '', tables: [], joins: [] });
   });
 
-  it('addTable sets dataSource, aliases duplicates, refuses other ds', () => {
+  it('addTable sets dataSource, aliases duplicates', () => {
     const a = addTable(emptyDefinition(), 'ds', 'public', 'users', 1, 2);
     expect(a.error).toBeUndefined();
     expect(a.def.dataSource).toBe('ds');
@@ -29,9 +30,42 @@ describe('modelGraph', () => {
     const b = addTable(a.def, 'ds', 'public', 'users', 0, 0);
     const c = addTable(b.def, 'ds', 'public', 'users', 0, 0);
     expect(c.def.tables.map((t) => t.alias)).toEqual(['users', 'users_2', 'users_3']);
-    const d = addTable(c.def, 'other', 'public', 'x', 0, 0);
-    expect(d.error).toBe('Tables of one connection only: this model reads ds');
-    expect(d.def).toEqual(c.def);
+  });
+
+  it('adds a table from another connection to the same model', () => {
+    const a = addTable(emptyDefinition(), 'bossa', 'public', 'orders', 0, 0).def;
+    const b = addTable(a, 'bossa_sfdb', 'sf', 'accounts', 10, 0);
+    expect(b.error).toBeUndefined();
+    expect(b.def.dataSource).toBe('bossa');
+    expect(b.def.tables).toEqual([
+      { alias: 'orders', schema: 'public', table: 'orders', x: 0, y: 0 },
+      {
+        alias: 'accounts', schema: 'sf', table: 'accounts', x: 10, y: 0, dataSource: 'bossa_sfdb',
+      },
+    ]);
+    expect(b.def.tables.map((t) => tableConnection(b.def, t))).toEqual(['bossa', 'bossa_sfdb']);
+    const cols = [{ name: 'id', type: 'integer', nullable: false, primaryKey: true }];
+    const c = addDraftTable(b.def, 'bossa_sfdb', 'sf', 'leads', cols, 0, 0);
+    expect(c.error).toBeUndefined();
+    expect(c.def.tables[2].dataSource).toBe('bossa_sfdb');
+    const d = addDraftTable(c.def, 'bossa', 'public', 'items', cols, 0, 0);
+    expect('dataSource' in d.def.tables[3]).toBe(false);
+    // The model keeps its connection while it has tables, even another one's.
+    const e = removeTable(b.def, 'orders');
+    expect(e.dataSource).toBe('bossa');
+    expect(tableConnection(e, e.tables[0])).toBe('bossa_sfdb');
+  });
+
+  it('drops the table connection when it equals the model one', () => {
+    const a = addTable(emptyDefinition(), 'bossa', 'public', 'orders', 0, 0).def;
+    const b = setTableConnection(a, 'orders', 'bossa_sfdb');
+    expect(b.tables[0].dataSource).toBe('bossa_sfdb');
+    expect(b.dataSource).toBe('bossa');
+    const c = setTableConnection(b, 'orders', 'bossa');
+    expect('dataSource' in c.tables[0]).toBe(false);
+    expect(c.tables[0]).toEqual(a.tables[0]);
+    // An empty field is the model's connection.
+    expect(tableConnection(a, { ...a.tables[0], dataSource: '' })).toBe('bossa');
   });
 
   it('does not mutate inputs in addTable and connect', () => {
@@ -135,7 +169,7 @@ describe('draft tables', () => {
     expect(drafts(a.def)).toHaveLength(1);
     const b = addDraftTable(a.def, 'ds', 'other', 'users', cols, 0, 0);
     expect(b.def.tables.map((t) => t.alias)).toEqual(['users', 'users_2']);
-    expect(addDraftTable(a.def, 'x', 'public', 't', cols, 0, 0).error).toMatch(/one connection/);
+    expect(addDraftTable(a.def, 'x', 'public', 't', cols, 0, 0).def.tables[1].dataSource).toBe('x');
   });
 
   it('refuses a draft with a bad name or duplicate columns', () => {

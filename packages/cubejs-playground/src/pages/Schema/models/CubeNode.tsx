@@ -21,6 +21,9 @@ export type CubeNodeData = {
   // Friendly titles by member name: shown in place of the names.
   titles?: Record<string, string>;
   issues: number;
+  // Read together with its cube joins from more than one connection: built
+  // federated.
+  federated?: boolean;
   // Sized by hand: the box fills the node's fixed size.
   fixedSize?: boolean;
   onResize: (nodeId: string, box: { x: number; y: number; width: number; height: number }) => void;
@@ -106,6 +109,15 @@ export const CubeNode = memo(({
         <div data-slot="model-cube-name" className="tw:min-w-0 tw:flex-1 tw:truncate tw:text-center tw:font-bold">
           {cube.name}
         </div>
+        {data.federated ? (
+          <span
+            data-slot="model-cube-connections"
+            title="Built federated over its connections"
+            className="tw:shrink-0 tw:rounded-sm tw:bg-background/60 tw:px-1 tw:text-[10px]"
+          >
+            Multiple connections
+          </span>
+        ) : null}
         {data.issues > 0 ? (
           <span
             data-slot="model-cube-issues"

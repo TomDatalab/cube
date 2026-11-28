@@ -13,7 +13,8 @@ import { cn } from '@/lib/utils';
 import { Dialect, dialectSpec, typesOf } from './dialect';
 import type { Issue } from './validate';
 import {
-  DraftColumn, ModelDefinition, ModelTable, renameTable, setColor, setTableTransparency, setTableComment,
+  DraftColumn, ModelDefinition, ModelTable, renameTable, setColor, setTableConnection, setTableTransparency,
+  setTableComment, tableConnection,
 } from './modelGraph';
 import {
   addColumn, moveColumn, removeColumn, renameColumn, setChecks, setColumn, setIndexes, setPrimaryKeyName,
@@ -30,6 +31,8 @@ export type TablePropertiesProps = {
   alias: string;
   dialect: Dialect;
   columnsOf(t: ModelTable): Columns;
+  // The organization's connections, a table may be read from any of them.
+  connections?: string[];
   issues: Issue[];
   onChange(next: ModelDefinition): void;
   onRenamed(from: string, to: string): void;
@@ -233,7 +236,7 @@ export function IssuesSection({ issues, heading = 'Table issues' }: { issues: Is
 // keys, Indexes, Checks, Additional SQL scripts, Format and Table issues.
 // A table of the database shows its columns read-only.
 export function TableProperties({
-  def, alias, dialect, columnsOf, issues, onChange, onRenamed, focusKey, onSqlPreview,
+  def, alias, dialect, columnsOf, connections = [], issues, onChange, onRenamed, focusKey, onSqlPreview,
 }: TablePropertiesProps) {
   const [details, setDetails] = useState<number | null>(null);
   const columnList = useRef<HTMLUListElement>(null);
@@ -266,6 +269,19 @@ export function TableProperties({
       >
         <TableName def={def} alias={alias} onChange={onChange} onRenamed={onRenamed} />
         <Value label="Source">{`${table.schema}.${table.table}${draft ? ' (new)' : ''}`}</Value>
+        <Field label="Connection" htmlFor="model-table-connection">
+          <select
+            id="model-table-connection"
+            aria-label="Table connection"
+            className="tw:h-7 tw:w-full tw:min-w-0 tw:rounded-md tw:border tw:bg-background tw:px-1 tw:text-xs tw:text-foreground"
+            value={tableConnection(def, table)}
+            onChange={(e) => onChange(setTableConnection(def, alias, e.target.value))}
+          >
+            {[...new Set([...connections, tableConnection(def, table)].filter(Boolean))].map((c) => (
+              <option key={c} value={c}>{c}</option>
+            ))}
+          </select>
+        </Field>
         <Field label="Comment" htmlFor="model-table-comment">
           <DraftText
             key={alias}

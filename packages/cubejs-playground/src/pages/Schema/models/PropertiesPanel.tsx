@@ -42,6 +42,10 @@ export type PropertiesPanelProps = {
   onChange(next: ModelDefinition): void;
   onName(name: string): void;
   dialect: Dialect;
+  // The dialect of a table's own connection.
+  dialectOf?(t: ModelTable): Dialect;
+  // The organization's connections.
+  connections?: string[];
   issues: Issue[];
   // Bumped to focus the selected table's first column.
   focusKey?: number;
@@ -286,6 +290,10 @@ function ModelSettings({ def, onChange }: Pick<PropertiesPanelProps, 'def' | 'on
 // The right pane: the properties of what is selected, or of the model.
 export function PropertiesPanel(props: PropertiesPanelProps) {
   const { selected } = props;
+  const tableDialect = (alias: string): Dialect => {
+    const t = props.def.tables.find((x) => x.alias === alias);
+    return t && props.dialectOf ? props.dialectOf(t) : props.dialect;
+  };
   return (
     <aside
       data-slot="model-properties"
@@ -304,8 +312,9 @@ export function PropertiesPanel(props: PropertiesPanelProps) {
         <TableProperties
           def={props.def}
           alias={selected.alias}
-          dialect={props.dialect}
+          dialect={tableDialect(selected.alias)}
           columnsOf={props.columnsOf}
+          connections={props.connections}
           issues={props.issues.filter((i) => i.target.kind === 'table' && i.target.alias === selected.alias)}
           onChange={props.onChange}
           onRenamed={props.onRenamed}

@@ -375,14 +375,13 @@ describe('ModelEditor', () => {
     expect(onBuilt).not.toHaveBeenCalled();
   });
 
-  it('disables the tables of another connection in the panel', async () => {
+  it('offers the tables of every connection in the panel', async () => {
     await render();
     const events = panelItem('events');
-    expect(events.getAttribute('aria-disabled')).toBe('true');
-    expect(events.getAttribute('draggable')).toBe('false');
-    expect(events.getAttribute('title')).toContain('warehouse');
+    expect(events.getAttribute('aria-disabled')).toBe(null);
+    expect(events.getAttribute('draggable')).toBe('true');
+    expect(events.getAttribute('title')).toBe('other.public.events');
     const products = panelItem('products');
-    expect(products.getAttribute('aria-disabled')).toBe(null);
     expect(products.getAttribute('draggable')).toBe('true');
   });
 
@@ -3310,6 +3309,105 @@ describe('ModelEditor', () => {
       await render();
       expect(document.body.textContent).not.toContain('Read-only mode');
       expect(tool('New note').disabled).toBe(true);
+    });
+  });
+
+  describe('several connections', () => {
+    // orders on the model's connection, events on another, linked; the
+    // joined cube on orders reads both.
+    const federated = (): ModelDefinition => ({
+      ...saved(),
+      tables: [saved().tables[0], {
+        alias: 'events', schema: 'public', table: 'events', x: 300, y: 0, dataSource: 'other',
+      }],
+      joins: [{
+        from: { alias: 'orders', column: 'customer_id' },
+        to: { alias: 'events', column: 'id' },
+        relationship: 'many_to_one',
+        join: 'left',
+      }],
+    });
+    const badge = (alias: string) => node(alias).querySelector('[data-slot="model-table-connection"]');
+
+    it('shows the Multiple connections badge and the table connection badge', async () => {
+      api.model.mockResolvedValueOnce(view(federated()));
+      await render();
+      expect(badge('orders')).toBeNull();
+      expect(badge('events')!.textContent).toBe('other');
+      expect(badge('events')!.className).not.toContain('destructive');
+      // Its columns come from its own connection.
+      expect(node('events').textContent).not.toContain('Not in the connection');
+      expect(node('events').querySelector('[data-column="id"]')).not.toBeNull();
+      expect(node('cube:c1').querySelector('[data-slot="model-cube-connections"]')!.textContent).toBe('Multiple connections');
+      await select('events');
+      const field = document.querySelector('#model-table-connection') as HTMLSelectElement;
+      expect(document.querySelector('label[for="model-table-connection"]')!.textContent).toBe('Connection');
+      expect(field.value).toBe('other');
+      expect([...field.options].map((o) => o.value)).toEqual(['warehouse', 'other', 'lake']);
+      // Back on the model's connection, the table drops the field.
+      await act(async () => {
+        field.value = 'warehouse';
+        field.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      expect(badge('events')).toBeNull();
+      expect(node('events').textContent).toContain('Not in the connection');
+    });
+
+    it('hints the federated table names on an sql cube over two connections', async () => {
+      const hint = 'Federated SQL: name tables as "connection"."schema"."table"';
+      const def = federated();
+      def.cubes = [{ ...def.cubes![0], source: { kind: 'sql', sql: 'select 1', tables: ['orders', 'events'] } }];
+      api.model.mockResolvedValueOnce(view(def));
+      await render();
+      await select('cube:c1');
+      expect(document.body.textContent).toContain(hint);
+      const one = federated();
+      one.cubes = [{ ...one.cubes![0], source: { kind: 'sql', sql: 'select 1', tables: ['orders'] } }];
+      api.model.mockResolvedValueOnce(view(one));
+      await act(async () => root.unmount());
+      root = createRoot(document.body.appendChild(document.createElement('div')));
+      await render();
+      await select('cube:c1');
+      expect(document.body.textContent).not.toContain(hint);
+      expect(node('cube:c1').querySelector('[data-slot="model-cube-connections"]')).toBeNull();
+    });
+
+    it('groups Create in database by connection', async () => {
+      const note = 'A referência orders_fk liga conexões diferentes: sem chave estrangeira no banco';
+      api.model.mockResolvedValueOnce(view(withDraft()));
+      api.createTables.mockResolvedValueOnce({
+        groups: [
+          { dataSource: 'bossa', statements: ['CREATE TABLE a.one (id integer)'], notes: [] },
+          { dataSource: 'bossa_sfdb', statements: ['CREATE TABLE b.two (id integer)'], notes: [note] },
+        ],
+        statements: ['CREATE TABLE a.one (id integer)'],
+        notes: [],
+      });
+      await render();
+      await act(async () => tool('Create in database').click());
+      const groups = [...document.querySelectorAll('[data-slot="model-create-group"]')];
+      expect(groups.map((g) => g.querySelector('h3')!.textContent)).toEqual(['Connection bossa', 'Connection bossa_sfdb']);
+      expect(groups[0].querySelector('[data-slot="model-create-statements"]')!.textContent).toBe('CREATE TABLE a.one (id integer);');
+      expect(groups[0].querySelector('[data-slot="model-create-notes"]')).toBeNull();
+      expect(groups[1].querySelector('[data-slot="model-create-statements"]')!.textContent).toBe('CREATE TABLE b.two (id integer);');
+      expect(groups[1].querySelector('[data-slot="model-create-notes"]')!.textContent).toContain(note);
+      expect(document.body.textContent).toContain('This changes the database of bossa, bossa_sfdb');
+    });
+
+    it('marks a table whose connection no longer exists', async () => {
+      const def = federated();
+      def.tables[1] = { ...def.tables[1], dataSource: 'bossa_old' };
+      api.model.mockResolvedValue(view(def));
+      // While the organization's connections load, nothing is missing yet.
+      const props = {
+        api, org: { id: 'o1', slug: 'acme', name: 'Acme' }, modelId: 'm1', tables: undefined, onBuilt,
+      };
+      await act(async () => root.render(createElement(ModelEditor as any, props)));
+      expect(badge('events')!.textContent).toBe('bossa_old');
+      await act(async () => root.render(createElement(ModelEditor as any, { ...props, tables })));
+      expect(badge('events')!.textContent).toBe('bossa_old (missing)');
+      expect(badge('events')!.className).toContain('tw:text-destructive');
+      expect(badge('orders')).toBeNull();
     });
   });
 

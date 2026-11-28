@@ -1,4 +1,4 @@
-import type { ModelDefinition } from './modelGraph';
+import type { ModelDefinition, ModelTable } from './modelGraph';
 
 // The dialect a connection designs tables in, by its id (`postgres`,
 // `clickhouse`, `snowflake`…), as the server names it; null for a connection
@@ -194,13 +194,16 @@ export function toDialect(dialect: Dialect, type: string): string {
 
 // The draft columns' portable types written in the dialect; the same
 // definition when nothing changes.
-export function convertDrafts(def: ModelDefinition, dialect: Dialect): ModelDefinition {
-  if (!dialectSpec(dialect)) {
-    return def;
-  }
+export function convertDrafts(
+  def: ModelDefinition,
+  dialect: Dialect | ((t: ModelTable) => Dialect)
+): ModelDefinition {
+  // Each table in its own connection's dialect, when given one per table.
+  const of = typeof dialect === 'function' ? dialect : () => dialect;
   let changed = false;
   const tables = def.tables.map((t) => {
-    if (!t.draft?.columns.some((c) => toDialect(dialect, c.type) !== c.type)) {
+    const d = of(t);
+    if (!dialectSpec(d) || !t.draft?.columns.some((c) => toDialect(d, c.type) !== c.type)) {
       return t;
     }
     changed = true;
@@ -208,7 +211,7 @@ export function convertDrafts(def: ModelDefinition, dialect: Dialect): ModelDefi
       ...t,
       draft: {
         ...t.draft,
-        columns: t.draft.columns.map((c) => ({ ...c, type: toDialect(dialect, c.type) })),
+        columns: t.draft.columns.map((c) => ({ ...c, type: toDialect(d, c.type) })),
       },
     };
   });

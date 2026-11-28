@@ -78,6 +78,9 @@ export type ModelTable = {
   width?: number;
   height?: number;
   shortcuts?: Shortcut[];
+  // The connection the table is read from; absent (or empty) is the
+  // model's `dataSource`, and a save drops it when it is the model's.
+  dataSource?: string;
 };
 
 export type End = { alias: string; column: string };
@@ -357,24 +360,106 @@ export function addTable(
   x: number,
   y: number
 ): { def: ModelDefinition; error?: string } {
-  if (def.tables.length > 0 && def.dataSource !== ds) {
-    return {
-      def,
-      error: `Tables of one connection only: this model reads ${def.dataSource}`,
-    };
-  }
   const taken = new Set(def.tables.map((t) => t.alias));
   let alias = table;
   for (let n = 2; taken.has(alias); n++) {
     alias = `${table}_${n}`;
   }
+  return { def: withNewTable(def, ds, { alias, schema, table, x, y }) };
+}
+
+// The table's connection: its own, else the model's.
+export function tableConnection(def: ModelDefinition, t: ModelTable): string {
+  return t.dataSource || def.dataSource;
+}
+
+// `t` added to the model, read from `ds`: the first table gives the model
+// its connection; a table of another connection keeps its own.
+function withNewTable(def: ModelDefinition, ds: string, t: ModelTable): ModelDefinition {
+  const dataSource = def.tables.length === 0 ? ds : def.dataSource;
+  const table = ds && ds !== dataSource ? { ...t, dataSource: ds } : t;
+  return { ...def, dataSource, tables: [...def.tables, table] };
+}
+
+// Reads the table from `ds`; the model's connection drops the field.
+export function setTableConnection(def: ModelDefinition, alias: string, ds: string): ModelDefinition {
   return {
-    def: {
-      ...def,
-      dataSource: ds,
-      tables: [...def.tables, { alias, schema, table, x, y }],
-    },
+    ...def,
+    tables: def.tables.map((t) => {
+      if (t.alias !== alias) {
+        return t;
+      }
+      const { dataSource: _drop, ...rest } = t;
+      return !ds || ds === def.dataSource ? rest : { ...rest, dataSource: ds };
+    }),
   };
+}
+
+// The aliases `def.joins` reach from `primary`, as the server's `walk`.
+function reachable(def: ModelDefinition, primary: string): string[] {
+  const seen = new Set([primary]);
+  const queue = [primary];
+  while (queue.length) {
+    const alias = queue.shift() as string;
+    for (const j of def.joins) {
+      for (const [a, b] of [[j.from.alias, j.to.alias], [j.to.alias, j.from.alias]]) {
+        if (a === alias && !seen.has(b)) {
+          seen.add(b);
+          queue.push(b);
+        }
+      }
+    }
+  }
+  return [...seen];
+}
+
+// The connections one cube reads, as the server's `cube_connections`: its
+// table's, those of the tables its joins reach, or of the tables an `sql`
+// cube names; the model's when it names none.
+function ownConnections(def: ModelDefinition, cube: CubeNode): Set<string> {
+  const { kind, table, tables } = cube.source;
+  let aliases: string[];
+  if (kind === 'sql') {
+    aliases = tables ?? [];
+  } else if (kind === 'table') {
+    aliases = table ? [table] : [];
+  } else {
+    aliases = table ? reachable(def, table) : [];
+  }
+  const found = new Set(aliases
+    .map((a) => def.tables.find((t) => t.alias === a))
+    .filter((t): t is ModelTable => t !== undefined)
+    .map((t) => tableConnection(def, t))
+    .filter((ds) => ds !== ''));
+  return found.size === 0 && def.dataSource ? new Set([def.dataSource]) : found;
+}
+
+// The connections `cube` is built over, sorted: every cube linked to it by
+// cube joins reads with it (the server's `cube_targets`), so more than one
+// makes it federated.
+export function cubeConnections(def: ModelDefinition, cube: CubeNode): string[] {
+  const cubes = def.cubes ?? [];
+  const component = new Set([cube.id]);
+  const queue = [cube.id];
+  while (queue.length) {
+    const id = queue.shift() as string;
+    for (const j of def.cubeJoins ?? []) {
+      const known = cubes.some((c) => c.id === j.from) && cubes.some((c) => c.id === j.to);
+      for (const [a, b] of [[j.from, j.to], [j.to, j.from]]) {
+        if (known && a === id && !component.has(b)) {
+          component.add(b);
+          queue.push(b);
+        }
+      }
+    }
+  }
+  const all = new Set<string>();
+  for (const c of cubes.some((x) => x.id === cube.id) ? cubes : [...cubes, cube]) {
+    if (component.has(c.id)) {
+      ownConnections(def, c).forEach((ds) => all.add(ds));
+    }
+  }
+  return [...all].sort();
 }
 
 export function removeTable(def: ModelDefinition, alias: string): ModelDefinition {
@@ -556,12 +641,6 @@ export function addDraftTable(
   x: number,
   y: number
 ): { def: ModelDefinition; error?: string } {
-  if (def.tables.length > 0 && def.dataSource !== ds) {
-    return {
-      def,
-      error: `Tables of one connection only: this model reads ${def.dataSource}`,
-    };
-  }
   const problem = draftProblem(schema, table, columns, def);
   if (problem) {
     return { def, error: problem };
@@ -572,11 +651,9 @@ export function addDraftTable(
     alias = `${table}_${n}`;
   }
   return {
-    def: {
-      ...def,
-      dataSource: ds,
-      tables: [...def.tables, { alias, schema, table, x, y, draft: { columns } }],
-    },
+    def: withNewTable(def, ds, {
+      alias, schema, table, x, y, draft: { columns },
+    }),
   };
 }
 

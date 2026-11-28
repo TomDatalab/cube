@@ -29,13 +29,16 @@ const nextColumn = (): DraftColumn => ({
 // schema (one of the connection's or typed) and its columns. `onSave`
 // answers the reason it is refused, or null once it is taken.
 export function TableDialog({
-  open, initial, dataSource, connections, schemasOf, onSave, onClose,
+  open, initial, dataSource, editing = false, connections, schemasOf, onSave, onClose,
 }: {
   open: boolean;
   // The table edited; absent for a new one.
   initial?: { schema: string; table: string; columns: DraftColumn[] };
-  // The model's connection; empty while the model has no table.
+  // The model's connection; empty while the model has no table. A new
+  // table starts on it and may go to any other.
   dataSource: string;
+  // An existing table: its connection is changed in its properties.
+  editing?: boolean;
   connections: string[];
   schemasOf(ds: string): string[];
   onSave(value: TableDraft): string | null;
@@ -48,7 +51,7 @@ export function TableDialog({
   const [columns, setColumns] = useState<DraftColumn[]>([firstColumn()]);
   const [error, setError] = useState<string | null>(null);
 
-  const connection = dataSource || ds;
+  const connection = editing ? dataSource : ds;
   const schemas = connection ? schemasOf(connection) : [];
 
   useEffect(() => {
@@ -94,7 +97,7 @@ export function TableDialog({
     >
       <div className="tw:flex tw:flex-col tw:gap-4">
         <div className="tw:flex tw:flex-wrap tw:items-start tw:gap-3">
-          {!dataSource && connections.length > 0 ? (
+          {!editing && connections.length > 0 ? (
             <Field label="Connection" htmlFor="table-connection" className="tw:w-44">
               <SimpleSelect
                 id="table-connection"

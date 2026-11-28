@@ -285,14 +285,12 @@ function StructureTree({
 
 // A table of the connection: dragged to the canvas, its columns on demand.
 function TableItem({
-  ds, schema, table, columns, disabled, dataSource, readOnly,
+  ds, schema, table, columns, readOnly,
 }: {
   ds: string;
   schema: string;
   table: string;
   columns: Columns;
-  disabled: boolean;
-  dataSource: string;
   // Someone else edits the model: nothing is dragged to it.
   readOnly: boolean;
 }) {
@@ -314,16 +312,11 @@ function TableItem({
         </button>
         <div
           data-slot="model-table-item"
-          draggable={!disabled && !readOnly}
-          aria-disabled={disabled || undefined}
-          title={disabled
-            ? `Tables of one connection only: this model reads ${dataSource}`
-            : `${ds}.${schema}.${table}`}
-          className={disabled
-            ? 'tw:min-w-0 tw:flex-1 tw:cursor-not-allowed tw:truncate tw:rounded tw:px-1 tw:py-0.5 tw:text-muted-foreground tw:opacity-50'
-            : 'tw:min-w-0 tw:flex-1 tw:cursor-grab tw:truncate tw:rounded tw:px-1 tw:py-0.5 tw:hover:bg-accent'}
+          draggable={!readOnly}
+          title={`${ds}.${schema}.${table}`}
+          className="tw:min-w-0 tw:flex-1 tw:cursor-grab tw:truncate tw:rounded tw:px-1 tw:py-0.5 tw:hover:bg-accent"
           onDragStart={(e) => {
-            if (disabled || readOnly) {
+            if (readOnly) {
               e.preventDefault();
               return;
             }
@@ -348,14 +341,12 @@ function TableItem({
   );
 }
 
-// The connections' tables, ds › schema › table, matching the search.
+// The connections' tables, ds › schema › table, matching the search. A
+// model may read tables of any of them.
 function DatabaseTables({
-  tables, dataSource, locked, readOnly,
+  tables, readOnly,
 }: {
   tables: OrgDetail['tables'];
-  dataSource: string;
-  // The model has tables: only its connection's can join it.
-  locked: boolean;
   readOnly: boolean;
 }) {
   const [search, setSearch] = useState('');
@@ -376,38 +367,33 @@ function DatabaseTables({
       <p className="tw:m-0 tw:text-xs tw:text-muted-foreground">Drag a table onto the canvas</p>
       {tree.length === 0 ? <EmptyState>No table matches</EmptyState> : null}
       <ul className="tw:m-0 tw:list-none tw:p-0 tw:text-sm">
-        {tree.map(({ ds, schemas }) => {
-          const disabled = locked && ds !== dataSource;
-          return (
-            <li key={ds} className="tw:mb-2">
-              <div className="tw:flex tw:items-center tw:gap-1 tw:font-medium">
-                <Database aria-hidden className="tw:size-3.5" />
-                {ds}
-              </div>
-              <ul className="tw:m-0 tw:list-none tw:p-0 tw:pl-3">
-                {schemas.map(({ schema, tables: names }) => (
-                  <li key={schema}>
-                    <div className="tw:text-muted-foreground">{schema}</div>
-                    <ul className="tw:m-0 tw:list-none tw:p-0 tw:pl-3">
-                      {names.map(({ name: table, columns }) => (
-                        <TableItem
-                          key={table}
-                          ds={ds}
-                          schema={schema}
-                          table={table}
-                          columns={columns}
-                          disabled={disabled}
-                          dataSource={dataSource}
-                          readOnly={readOnly}
-                        />
-                      ))}
-                    </ul>
-                  </li>
-                ))}
-              </ul>
-            </li>
-          );
-        })}
+        {tree.map(({ ds, schemas }) => (
+          <li key={ds} className="tw:mb-2">
+            <div className="tw:flex tw:items-center tw:gap-1 tw:font-medium">
+              <Database aria-hidden className="tw:size-3.5" />
+              {ds}
+            </div>
+            <ul className="tw:m-0 tw:list-none tw:p-0 tw:pl-3">
+              {schemas.map(({ schema, tables: names }) => (
+                <li key={schema}>
+                  <div className="tw:text-muted-foreground">{schema}</div>
+                  <ul className="tw:m-0 tw:list-none tw:p-0 tw:pl-3">
+                    {names.map(({ name: table, columns }) => (
+                      <TableItem
+                        key={table}
+                        ds={ds}
+                        schema={schema}
+                        table={table}
+                        columns={columns}
+                        readOnly={readOnly}
+                      />
+                    ))}
+                  </ul>
+                </li>
+              ))}
+            </ul>
+          </li>
+        ))}
       </ul>
     </div>
   );
@@ -415,8 +401,6 @@ function DatabaseTables({
 
 export type StructurePanelProps = StructureTreeProps & {
   tables: OrgDetail['tables'];
-  dataSource: string;
-  locked: boolean;
   issues: Issue[];
   onPickIssue(issue: Issue): void;
   // Someone else edits the model: the tree still picks, nothing is added.
@@ -461,7 +445,7 @@ function IssueList({ issues, onPick }: { issues: Issue[]; onPick(issue: Issue): 
 // The left pane, as Redgate's: Model structure, then our Database tables,
 // then Model explorer and Issues (later phases).
 export function StructurePanel({
-  tables, dataSource, locked, issues, onPickIssue, readOnly = false, ...tree
+  tables, issues, onPickIssue, readOnly = false, ...tree
 }: StructurePanelProps) {
   const [width, setWidth] = useResizable('cubePlayground.modelLeftWidth', PANE_WIDTH.initial, PANE_WIDTH.min, PANE_WIDTH.max);
   const [open, setOpen] = useState({ structure: true, tables: true, issues: false });
@@ -484,7 +468,7 @@ export function StructurePanel({
         open={open.tables}
         onToggle={() => setOpen((was) => ({ ...was, tables: !was.tables }))}
       >
-        <DatabaseTables tables={tables} dataSource={dataSource} locked={locked} readOnly={readOnly} />
+        <DatabaseTables tables={tables} readOnly={readOnly} />
       </Section>
       <Section title="Model explorer" open={false} disabled onToggle={() => {}} />
       <Section

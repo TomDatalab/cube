@@ -3,7 +3,7 @@ import {
 } from './cubes';
 import { Dialect, validType } from './dialect';
 import {
-  DIMENSION_TYPES, IDENTIFIER, MEASURE_FORMATS, MEASURE_TYPES, ModelDefinition, ModelJoin, ModelTable,
+  DIMENSION_TYPES, IDENTIFIER, MEASURE_FORMATS, MEASURE_TYPES, ModelDefinition, ModelJoin, ModelTable, tableConnection,
 } from './modelGraph';
 import { referenceEnds } from './physical';
 
@@ -251,13 +251,16 @@ function pairsOf(j: ModelJoin): { child: string; parent: string }[] {
 export function issues(
   def: ModelDefinition,
   columnsOf: (t: ModelTable) => Columns,
-  dialect: Dialect
+  dialect: Dialect,
+  // The dialect of a table's own connection; the model's when absent.
+  dialectOf: (t: ModelTable) => Dialect = () => dialect
 ): Issue[] {
   const off = def.settings?.validation ?? {};
   const out: Issue[] = [];
-  const add = (rule: string, target: IssueTarget, message: string) => {
+  // `checked` is the dialect the message is about.
+  const add = (rule: string, target: IssueTarget, message: string, checked: Dialect = dialect) => {
     const meta = RULES.find((r) => r.id === rule);
-    if (off[rule] === false || (meta?.dialect && !dialect)) {
+    if (off[rule] === false || (meta?.dialect && !checked)) {
       return;
     }
     out.push({
@@ -302,6 +305,7 @@ export function issues(
       add('table.hasPk', target, `Table ${t.alias} has no primary key`);
     }
 
+    const tableDialect = dialectOf(t);
     const seen = new Set<string>();
     for (const c of draft.columns) {
       const what = `Column ${t.alias}.${c.name}`;
@@ -320,8 +324,8 @@ export function issues(
         if (c.type.includes('%')) {
           add('column.percent', target, `${what} has a % placeholder in its type`);
         }
-        if (!validType(dialect, c.type)) {
-          add('column.supportedType', target, `${what}: ${c.type} is not a ${dialect} type`);
+        if (!validType(tableDialect, c.type)) {
+          add('column.supportedType', target, `${what}: ${c.type} is not a ${tableDialect} type`, tableDialect);
         }
       }
       if (c.primaryKey && c.nullable) {
@@ -453,8 +457,9 @@ export function issues(
 
   const cubes = def.cubes ?? [];
   const cubeNames = new Set<string>();
-  const columnsAt: ColumnsOf = (schema, table) => {
-    const t = def.tables.find((x) => x.schema === schema && x.table === table);
+  const columnsAt: ColumnsOf = (schema, table, ds) => {
+    const t = def.tables.find((x) => x.schema === schema && x.table === table
+      && (ds === undefined || tableConnection(def, x) === ds));
     return t ? columnsOf(t) : undefined;
   };
   for (const cube of cubes) {

@@ -146,6 +146,32 @@ describe('validate', () => {
     expect(RULES.filter((r) => r.dialect).map((r) => r.id)).toEqual(['column.supportedType', 'viewColumn.supportedType']);
   });
 
+  it('checks a draft with its own connection dialect', () => {
+    const draft = (alias: string, dataSource: string | undefined, type: string): ModelTable => ({
+      alias,
+      schema: 's',
+      table: alias,
+      x: 0,
+      y: 0,
+      ...(dataSource ? { dataSource } : {}),
+      draft: { columns: [{ name: 'id', type, nullable: false, primaryKey: true }] },
+    });
+    const def: ModelDefinition = {
+      dataSource: 'pg',
+      tables: [draft('a', undefined, 'jsonb'), draft('b', 'my', 'datetime'), draft('c', 'my', 'jsonb')],
+      joins: [],
+    };
+    const dialects: Record<string, string> = { pg: 'postgres', my: 'mysql' };
+    const found = issues(def, columnsOf, 'postgres', (t) => dialects[t.dataSource ?? def.dataSource])
+      .filter((i) => i.rule === 'column.supportedType')
+      .map((i) => i.message);
+    expect(found).toEqual(['Column c.id: jsonb is not a mysql type']);
+    // A connection with no dialect checks no type of its tables.
+    const none = issues(def, columnsOf, 'postgres', (t) => (t.dataSource ? null : 'postgres'))
+      .filter((i) => i.rule === 'column.supportedType');
+    expect(none).toEqual([]);
+  });
+
   it('every rule has a group, a label and a severity', () => {
     expect(RULES.length).toBeGreaterThanOrEqual(34);
     RULES.forEach((r) => {

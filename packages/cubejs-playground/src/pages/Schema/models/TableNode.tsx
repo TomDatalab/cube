@@ -23,6 +23,10 @@ export type TableNodeData = {
   missing: boolean;
   // Designed in the model, not in the database yet.
   draft: boolean;
+  // The table's connection, when it is not the model's.
+  connection?: string;
+  // That connection is not one of the organization's any more.
+  connectionMissing?: boolean;
   color?: TableColor;
   // The column rows' color; none is the card.
   bodyColor?: TableColor;
@@ -174,6 +178,18 @@ export const TableNode = memo(({
             </div>
           ) : null}
         </div>
+        {data.connection ? (
+          <span
+            data-slot="model-table-connection"
+            title={data.connectionMissing ? 'This connection no longer exists' : 'Read from this connection'}
+            className={cn(
+              'tw:max-w-24 tw:shrink-0 tw:truncate tw:rounded-sm tw:bg-background/60 tw:px-1 tw:text-[10px]',
+              data.connectionMissing ? 'tw:text-destructive' : 'tw:text-foreground/70'
+            )}
+          >
+            {data.connectionMissing ? `${data.connection} (missing)` : data.connection}
+          </span>
+        ) : null}
         {data.draft ? <span className="tw:text-[10px] tw:text-foreground/70">new</span> : null}
         {data.readOnly ? null : (
           <button

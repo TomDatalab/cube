@@ -7,7 +7,7 @@ import {
   setMember, snake,
 } from '../pages/Schema/models/cubes';
 import {
-  CubeNode, ModelDefinition, addTable, connect, emptyDefinition, removeTable, renameTable,
+  CubeNode, ModelDefinition, addTable, connect, cubeConnections, emptyDefinition, removeTable, renameTable,
 } from '../pages/Schema/models/modelGraph';
 import { nodeIdOf, removeObjects } from '../pages/Schema/models/objects';
 
@@ -359,5 +359,46 @@ describe('changing a cube join', () => {
     const moved = moveCubeJoinEnd(def, 'cj1', 'from', 'c3', ['x']).cubeJoins![0];
     expect(moved).toEqual(expect.objectContaining({ from: 'c3', on: [{ from: 'x', to: 'b' }] }));
     expect(moved).not.toHaveProperty('fromSide');
+  });
+});
+
+describe('cube connections', () => {
+  const cube = (id: string, source: CubeNode['source']): CubeNode => ({
+    id, name: id, source, dimensions: [], measures: [], segments: [], x: 0, y: 0,
+  });
+  const federated = (): ModelDefinition => {
+    let { def } = addTable(emptyDefinition(), 'bossa', 'public', 'fiberconnection', 0, 0);
+    def = addTable(def, 'bossa_sfdb', 'public', 'fibercable', 0, 0).def;
+    def = addTable(def, 'bossa', 'public', 'site', 0, 0).def;
+    def = addTable(def, 'bossa', 'public', 'lonely', 0, 0).def;
+    def = connect(def, { alias: 'fiberconnection', column: 'cable_id' }, { alias: 'fibercable', column: 'id' }, 'many_to_one', 'left');
+    return {
+      ...def,
+      cubes: [
+        cube('c1', { kind: 'joined', table: 'fiberconnection' }),
+        cube('c2', { kind: 'table', table: 'site' }),
+        cube('c3', { kind: 'table', table: 'lonely' }),
+        cube('c4', { kind: 'sql', sql: 'select 1' }),
+        cube('c5', { kind: 'sql', sql: 'select 1', tables: ['fibercable'] }),
+      ],
+      cubeJoins: [{
+        id: 'j1', from: 'c2', to: 'c1', relationship: 'many_to_one', on: [], points: [],
+      }],
+    };
+  };
+
+  it('marks a cube over two connections, and its cube-join component', () => {
+    const def = federated();
+    const of = (id: string) => cubeConnections(def, def.cubes!.find((c) => c.id === id)!);
+    expect(of('c1')).toEqual(['bossa', 'bossa_sfdb']);
+    // site reads bossa only, but is cube-joined to c1.
+    expect(of('c2')).toEqual(['bossa', 'bossa_sfdb']);
+    expect(of('c3')).toEqual(['bossa']);
+    // An sql cube naming no table reads the model's connection.
+    expect(of('c4')).toEqual(['bossa']);
+    expect(of('c5')).toEqual(['bossa_sfdb']);
+    // A table cube reads its table only, not what the table links to.
+    const one = { ...def, cubes: [cube('c6', { kind: 'table', table: 'fiberconnection' })], cubeJoins: [] };
+    expect(cubeConnections(one, one.cubes[0])).toEqual(['bossa']);
   });
 });

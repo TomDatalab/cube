@@ -26,9 +26,9 @@ import { problemLines } from '../editor';
 import type { OrgDetail } from '../tree';
 import { JoinChoice, JoinDialog } from './JoinDialog';
 import {
-  End, ModelDefinition, Place, Point, REL_LABEL, addDraftTable, addTable, canConnect, connect, drafts,
-  emptyDefinition, joinLabel, layout, noteFormat, removeJoin, removeTable, setJoin, showAllJoins,
-  updateDraftTable, updateJoin, withFormat,
+  End, ModelDefinition, ModelTable, Place, Point, REL_LABEL, addDraftTable, addTable, canConnect, connect,
+  cubeConnections, drafts, emptyDefinition, joinLabel, layout, noteFormat, removeJoin, removeTable, setJoin,
+  showAllJoins, tableConnection, updateDraftTable, updateJoin, withFormat,
 } from './modelGraph';
 import { TableFlowNode, TableNode, columnAt } from './TableNode';
 import { NoteFlowNode, NoteNode } from './NoteNode';
@@ -83,7 +83,7 @@ import { StructurePanel, TABLE_MIME } from './StructurePanel';
 import { PropertiesPanel, Selected } from './PropertiesPanel';
 import { ModelToolbar } from './ModelToolbar';
 import { TableDialog, TableDraft } from './TableDialog';
-import { CreateTablesDialog } from './CreateTablesDialog';
+import { CreateGroup, CreateTablesDialog } from './CreateTablesDialog';
 import { useEditLock } from './useEditLock';
 import { LockErrorBanner, ReadOnlyBanner } from './ReadOnlyBanner';
 import { ReadOnlyContext } from './PanelParts';
@@ -177,6 +177,8 @@ type CreateAsk = {
   statements: string[];
   // What the connection's database leaves out.
   notes?: string[];
+  // Each connection's statements and notes.
+  groups?: CreateGroup[];
   version: number;
   error: string | null;
   created?: string[];
@@ -376,7 +378,7 @@ function Editor({
     const read = definitionOf(m.definition);
     // Old models' portable types as the connection's dialect writes them;
     // the next save stores them.
-    history.reset(ensureIds(convertDrafts(read, known[read.dataSource] ?? null)));
+    history.reset(ensureIds(convertDrafts(read, (t) => known[tableConnection(read, t)] ?? null)));
     setDirty(false);
     setLoaded(true);
   };
@@ -479,26 +481,36 @@ function Editor({
     edited();
   };
 
+  // A table's columns in its connection (the model's when none is given).
   const columnsOf = useCallback(
-    (schema: string, table: string): Columns | undefined => tables?.[def.dataSource]?.[schema]?.[table],
+    (schema: string, table: string, ds?: string): Columns | undefined => (
+      tables?.[ds || def.dataSource]?.[schema]?.[table]
+    ),
     [tables, def.dataSource]
   );
   const missing = def.tables
-    .filter((t) => !t.draft && !columnsOf(t.schema, t.table))
+    .filter((t) => !t.draft && !columnsOf(t.schema, t.table, tableConnection(def, t)))
     .map((t) => `${t.schema}.${t.table}`);
 
-  const columnsOfTable = (t: ModelDefinition['tables'][number]) => (t.draft
+  const columnsOfTable = (t: ModelTable) => (t.draft
     ? t.draft.columns.map((c) => ({ name: c.name, type: c.type }))
-    : columnsOf(t.schema, t.table) ?? []);
+    : columnsOf(t.schema, t.table, tableConnection(def, t)) ?? []);
   const dialect: Dialect = dialects[def.dataSource] ?? null;
-  // What the connection's database takes: Generate SQL and Create in database.
-  const spec = dialectSpec(dialect);
-  const canSql = Boolean(spec?.canSql);
-  const canCreate = Boolean(spec?.canCreate);
+  // Each table is designed in its own connection's dialect.
+  const dialectOf = (t: ModelTable): Dialect => dialects[tableConnection(def, t)] ?? null;
+  // The organization's connections; none known while they load.
+  const connections = tables ? Object.keys(tables) : undefined;
+  // What the connections' databases take: Generate SQL and Create in
+  // database, offered when one of the model's connections takes it.
+  const specs = [...new Set([def.dataSource, ...def.tables.map((t) => tableConnection(def, t))])]
+    .map((ds) => dialectSpec(dialects[ds] ?? null));
+  const spec = specs[0];
+  const canSql = specs.some((s) => s?.canSql);
+  const canCreate = specs.some((s) => s?.canCreate);
   const sqlReason = spec ? spec.reason ?? null : 'This connection has no SQL dialect for tables';
   // The same definition, the same problems: validation runs once per edit.
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  const problemsFound = useMemo(() => issues(def, columnsOfTable, dialect), [def, dialect, tables]);
+  const problemsFound = useMemo(() => issues(def, columnsOfTable, dialect, dialectOf), [def, dialects, tables]);
 
   const [collapsedTables, toggleTable] = useCollapsedTables(modelId);
   // The column picked by a click to start a link; a click on a column of
@@ -605,7 +617,8 @@ function Editor({
       const tableNodes = def.tables.flatMap((t) => {
         const columns = t.draft
           ? t.draft.columns.map((c) => ({ name: c.name, type: c.type }))
-          : columnsOf(t.schema, t.table);
+          : columnsOf(t.schema, t.table, tableConnection(def, t));
+        const connection = tableConnection(def, t);
         const cubeKey = cubeKeyOf(def, t.alias);
         const keys = [
           ...(cubeKey ? [cubeKey] : []),
@@ -627,6 +640,10 @@ function Editor({
           columns: columns ?? [],
           missing: !columns,
           draft: Boolean(t.draft),
+          ...(connection !== def.dataSource ? {
+            connection,
+            connectionMissing: Boolean(tables) && !Object.prototype.hasOwnProperty.call(tables, connection),
+          } : {}),
           color: t.color,
           bodyColor: t.bodyColor,
           colorTransparency: t.colorTransparency,
@@ -682,6 +699,7 @@ function Editor({
             measures: shown.measures.map((m) => m.name),
             titles: memberTitles(c),
             issues: problemsFound.filter((i) => i.target.kind === 'cube' && i.target.id === c.id).length,
+            federated: cubeConnections(def, c).length > 1,
             fixedSize: c.width !== undefined || c.height !== undefined,
             onResize,
             readOnly,
@@ -692,7 +710,7 @@ function Editor({
     });
   }, [
     def, columnsOf, onRemove, onResize, collapsedTables, toggleTable, picked, onPick, selection, problemsFound,
-    readOnly,
+    readOnly, tables,
   ]);
 
   const onSetSide = useCallback((index: number, end: 'from' | 'to', side: Side) => {
@@ -1260,7 +1278,9 @@ function Editor({
     setBusy('create');
     try {
       const result = await api.createTables(modelId, current, true, lock.token);
-      setCreateAsk({ statements: result.statements ?? [], notes: result.notes, version: current, error: null });
+      setCreateAsk({
+        statements: result.statements ?? [], notes: result.notes, groups: result.groups, version: current, error: null,
+      });
     } catch (e: any) {
       if (!refused(e)) {
         notify.error(conflict(e));
@@ -1300,20 +1320,22 @@ function Editor({
         } else {
           // What is still to create, at the version the run saved.
           const nextVersion = result.model?.version ?? createAsk.version;
-          let { statements } = createAsk;
+          let { statements, notes, groups } = createAsk;
           if (result.model) {
             try {
-              statements = (await api.createTables(modelId, nextVersion, true, lock.token)).statements ?? [];
+              const left = await api.createTables(modelId, nextVersion, true, lock.token);
+              statements = left.statements ?? [];
+              notes = left.notes;
+              groups = left.groups;
             } catch (e: any) {
-              statements = [];
               setCreateAsk({
-                statements, version: nextVersion, error: `${result.error}\n${conflict(e)}`, created: result.created,
+                statements: [], version: nextVersion, error: `${result.error}\n${conflict(e)}`, created: result.created,
               });
               return;
             }
           }
           setCreateAsk({
-            statements, version: nextVersion, error: result.error, created: result.created,
+            statements, notes, groups, version: nextVersion, error: result.error, created: result.created,
           });
         }
       } else {
@@ -1508,7 +1530,8 @@ function Editor({
       setRefFrom(alias);
       return;
     }
-    const result = addReference(def, refFrom, alias, columnsOfTable, dialect);
+    const child = def.tables.find((t) => t.alias === alias);
+    const result = addReference(def, refFrom, alias, columnsOfTable, child ? dialectOf(child) : dialect);
     setRefFrom(null);
     setTool('select');
     if (result.id) {
@@ -1760,8 +1783,6 @@ function Editor({
               }
             }}
             tables={tables}
-            dataSource={def.dataSource}
-            locked={def.tables.length > 0}
             readOnly={readOnly}
           />
         ) : null}
@@ -1862,6 +1883,8 @@ function Editor({
                 edited();
               }}
               dialect={dialect}
+              dialectOf={dialectOf}
+              connections={connections}
               issues={problemsFound}
               focusKey={focusKey}
               // A table by its alias, a view by its id.
@@ -1940,7 +1963,8 @@ function Editor({
         initial={editedTable?.draft
           ? { schema: editedTable.schema, table: editedTable.table, columns: editedTable.draft.columns }
           : undefined}
-        dataSource={def.dataSource}
+        dataSource={editedTable ? tableConnection(def, editedTable) : def.dataSource}
+        editing={tableEdit?.kind === 'edit'}
         connections={Object.keys(tables || {})}
         schemasOf={(ds) => Object.keys(tables?.[ds] ?? {})}
         onSave={saveTable}
@@ -1987,6 +2011,7 @@ function Editor({
         dataSource={def.dataSource}
         statements={createAsk?.statements ?? []}
         notes={createAsk?.notes}
+        groups={createAsk?.groups}
         error={createAsk?.error}
         created={createAsk?.created}
         running={busy === 'create'}

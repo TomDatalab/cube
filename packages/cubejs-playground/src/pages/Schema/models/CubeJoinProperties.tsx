@@ -6,7 +6,7 @@ import { Field } from '@/components/kit';
 import {
   dimensionNames, moveCubeJoinEnd, setCubeJoin, swapCubeJoin,
 } from './cubes';
-import { REL_LABEL } from './modelGraph';
+import { REL_LABEL, tableConnection } from './modelGraph';
 import type { ModelDefinition, ModelTable, Relationship } from './modelGraph';
 import { Section } from './PanelParts';
 import { IssuesSection } from './TableProperties';
@@ -38,8 +38,9 @@ export function CubeJoinProperties({
   }
   const from = def.cubes?.find((c) => c.id === join.from);
   const to = def.cubes?.find((c) => c.id === join.to);
-  const lookup = (schema: string, table: string) => {
-    const t = def.tables.find((x) => x.schema === schema && x.table === table);
+  const lookup = (schema: string, table: string, ds?: string) => {
+    const t = def.tables.find((x) => x.schema === schema && x.table === table
+      && (ds === undefined || tableConnection(def, x) === ds));
     return t ? columnsOf(t) : undefined;
   };
   const fromNames = from ? dimensionNames(def, from, lookup) : [];

@@ -11,7 +11,7 @@ import {
 } from './cubes';
 import type { MemberGroup } from './cubes';
 import {
-  DIMENSION_TYPES, MEASURE_FORMATS, MEASURE_TYPES, SOURCE_KINDS,
+  DIMENSION_TYPES, MEASURE_FORMATS, MEASURE_TYPES, SOURCE_KINDS, cubeConnections, tableConnection,
 } from './modelGraph';
 import type { CubeSource, ModelDefinition, ModelTable } from './modelGraph';
 import {
@@ -176,8 +176,9 @@ export function CubeProperties({
       }));
     }
   };
-  const lookup = (schema: string, table: string) => {
-    const t = def.tables.find((x) => x.schema === schema && x.table === table);
+  const lookup = (schema: string, table: string, ds?: string) => {
+    const t = def.tables.find((x) => x.schema === schema && x.table === table
+      && (ds === undefined || tableConnection(def, x) === ds));
     return t ? columnsOf(t) : undefined;
   };
   const generate = () => {
@@ -368,6 +369,11 @@ export function CubeProperties({
                 onCommit={(sql) => onChange(setCubeSource(def, id, { ...source, sql }))}
               />
             </Field>
+            {cubeConnections(def, cube).length > 1 ? (
+              <p data-slot="model-cube-federated-hint" className="tw:m-0 tw:text-xs tw:text-muted-foreground">
+                Federated SQL: name tables as &quot;connection&quot;.&quot;schema&quot;.&quot;table&quot;
+              </p>
+            ) : null}
             <div className="tw:flex tw:flex-col tw:gap-1">
               <span className="tw:text-xs tw:text-muted-foreground">Reads from</span>
               {def.tables.map((t) => (

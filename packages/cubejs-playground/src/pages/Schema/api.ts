@@ -253,6 +253,9 @@ export function modelApi(rbac: Rbac, basePath = '/cube') {
       statements?: string[];
       // What the database leaves out of the tables, said once.
       notes?: string[];
+      // Each connection's statements and notes, by connection name;
+      // `statements` and `notes` are the model's own connection's.
+      groups?: { dataSource: string; statements: string[]; notes?: string[] }[];
       model?: CubeModelView;
       created?: string[];
       error?: string;
