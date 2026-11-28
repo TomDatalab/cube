@@ -107,13 +107,45 @@ fn db_type_of<'a>(state: &'a AppState, ds: &str) -> &'a str {
         .unwrap_or("")
 }
 
+/// The type of the configured data source `ds`, when there is one.
+fn db_type_known(state: &AppState, ds: &str) -> Option<String> {
+    state
+        .config
+        .data_sources
+        .iter()
+        .find(|(n, _)| n == ds)
+        .map(|(_, t)| t.clone())
+}
+
+/// 400 unless every connection `def` reads ([`cube_model::connections`]) is
+/// one of organization `org`'s.
+async fn check_connections(store: &Store, org: uuid::Uuid, def: &Definition) -> Result<(), ApiError> {
+    let own = store
+        .connections_of_organization(org)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?;
+    match cube_model::connections(def)
+        .into_iter()
+        .find(|ds| !own.iter().any(|c| &c.name == ds))
+    {
+        Some(ds) => Err(ApiError::bad_request(format!(
+            "A conexão {ds} não é desta organização"
+        ))),
+        None => Ok(()),
+    }
+}
+
 /// `value` as a [`Definition`] whose shape [`cube_model::validate`] accepts,
-/// its draft types those of its connection's dialect, as stored.
-fn definition(state: &AppState, value: Value) -> Result<Value, ApiError> {
-    let def: Definition = serde_json::from_value(value)
+/// every connection it reads one of organization `org`'s, its draft types
+/// those of their connection's dialect; as stored, a table on the model's
+/// own connection without it.
+async fn definition(state: &AppState, org: uuid::Uuid, value: Value) -> Result<Value, ApiError> {
+    let mut def: Definition = serde_json::from_value(value)
         .map_err(|e| ApiError::bad_request(format!("Definição inválida: {e}")))?;
+    cube_model::normalize_connections(&mut def);
     cube_model::validate(&def).map_err(ApiError::bad_request)?;
-    cube_model::validate_types(&def, db_type_of(state, &def.data_source))
+    check_connections(&super::rbac_of(state)?.store, org, &def).await?;
+    cube_model::validate_types(&def, &|ds| db_type_known(state, ds))
         .map_err(ApiError::bad_request)?;
     serde_json::to_value(&def).map_err(|e| ApiError::bad_request(e.to_string()))
 }
@@ -353,7 +385,7 @@ pub async fn create(
     let org = scope.organization.ok_or_else(not_found)?;
     let request = body(request)?;
     let name = model_name(&request.name)?;
-    let definition = definition(&state, request.definition)?;
+    let definition = definition(&state, org, request.definition).await?;
     let model = rbac
         .store
         .create_cube_model(org, &name, &definition, &actor)
@@ -404,10 +436,10 @@ pub async fn update(
     let rbac = super::rbac_of(&state)?;
     let request = body(request)?;
     let name = request.name.as_deref().map(model_name).transpose()?;
-    let definition = request
-        .definition
-        .map(|value| definition(&state, value))
-        .transpose()?;
+    let definition = match request.definition {
+        Some(value) => Some(definition(&state, model.organization_id, value).await?),
+        None => None,
+    };
     let updated = rbac
         .store
         .update_cube_model(
@@ -732,13 +764,17 @@ fn clear_drafts(def: &mut Definition, created: &[String]) {
     }
 }
 
-/// `{version, dryRun?}`: `admin` on the organization. `dryRun` answers
-/// `{statements}` and runs nothing. Otherwise, with the permission
-/// `/v1/execute` asks, runs one `CREATE TABLE` per draft table, stopping at
-/// the first error, clears `draft` on the tables created and saves the model:
-/// `{model, created, error?, detail}`. 409 when the version is stale or a
-/// draft names a table the database already has (checked before any
-/// statement runs).
+/// `{version, dryRun?}`: `admin` on the organization. Each connection with
+/// drafts is planned in its own dialect, with its own tables
+/// ([`crate::rbac::ddl::create_plan_by_connection`]). `dryRun` answers
+/// `{groups: [{dataSource, statements, notes}], statements, notes}` and runs
+/// nothing; `statements` and `notes` are the model's own connection's group,
+/// for clients that read one. Otherwise, with the permission `/v1/execute`
+/// asks on each of those connections, runs each group on its connection, by
+/// connection name, stopping at the first error, clears `draft` on the
+/// tables created and saves the model: `{model, created, error?, detail,
+/// notes, groups}`. 409 when the version is stale or a draft names a table
+/// its connection already has (checked before any statement runs).
 pub async fn create_tables(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -750,42 +786,42 @@ pub async fn create_tables(
     check_lock(&super::rbac_of(&state)?.store, model.id, &headers).await?;
     let request = body(request)?;
     let rbac = super::rbac_of(&state)?;
-    let mut def: Definition = serde_json::from_value(model.definition.clone())
+    let def: Definition = serde_json::from_value(model.definition.clone())
         .map_err(|e| ApiError::bad_request(format!("Definição inválida: {e}")))?;
     if request.version != model.version {
         return Err(ApiError::new(StatusCode::CONFLICT, STALE));
     }
-    let ds = def.data_source.clone();
-    let ds = ds.as_str();
-    let own = rbac
-        .store
-        .connections_of_organization(model.organization_id)
-        .await
-        .map_err(|e| store_error(e, "Conflict"))?;
-    if !own.iter().any(|c| c.name == ds) {
-        return Err(ApiError::bad_request(format!(
-            "A conexão {ds} não é desta organização"
-        )));
-    }
-    let db_type = state
-        .config
-        .data_sources
-        .iter()
-        .find(|(n, _)| n == ds)
-        .map(|(_, t)| t.as_str())
-        .unwrap_or("");
-    let (statements, notes) =
-        crate::rbac::ddl::create_plan(&def, db_type).map_err(ApiError::bad_request)?;
-    if statements.is_empty() {
+    check_connections(&rbac.store, model.organization_id, &def).await?;
+    let plan = crate::rbac::ddl::create_plan_by_connection(&def, &|ds| db_type_known(&state, ds))
+        .map_err(ApiError::bad_request)?;
+    if plan.iter().all(|(_, statements, _)| statements.is_empty()) {
         return Err(ApiError::bad_request("Não há tabelas novas para criar"));
     }
+    let groups: Vec<Value> = plan
+        .iter()
+        .map(|(ds, statements, notes)| {
+            let sql: Vec<&str> = statements.iter().map(|s| s.sql.as_str()).collect();
+            json!({ "dataSource": ds, "statements": sql, "notes": notes })
+        })
+        .collect();
+    let own = plan.iter().find(|(ds, _, _)| *ds == def.data_source);
+    let own_statements: Vec<&str> = own
+        .map(|(_, statements, _)| statements.iter().map(|s| s.sql.as_str()).collect())
+        .unwrap_or_default();
+    let own_notes: Vec<String> = own.map(|(_, _, notes)| notes.clone()).unwrap_or_default();
     if request.dry_run {
-        let sql: Vec<&str> = statements.iter().map(|s| s.sql.as_str()).collect();
-        return Ok(Json(json!({ "statements": sql, "notes": notes })));
+        return Ok(Json(json!({
+            "groups": groups,
+            "statements": own_statements,
+            "notes": own_notes,
+        })));
     }
-    crate::rbac::enforce::authorize_execute(&state, &ctx, Some(ds)).await?;
+    for (ds, _, _) in &plan {
+        crate::rbac::enforce::authorize_execute(&state, &ctx, Some(ds)).await?;
+    }
 
-    // Not while a data source is being deleted; see `generate_schema`.
+    // Not while a data source is being deleted; see `generate_schema`. Held
+    // over every connection's check and run.
     let _guard = crate::handlers::data_sources::WRITE.lock().await;
     // The lock may have been waited for: a request already stale runs nothing.
     let current = rbac
@@ -797,23 +833,34 @@ pub async fn create_tables(
     if current.version != request.version {
         return Err(ApiError::new(StatusCode::CONFLICT, STALE));
     }
-    let existing = crate::handlers::playground::data_source_schema(ds).await?;
-    for table in def.tables.iter().filter(|t| t.draft.is_some()) {
-        if existing
-            .get(&table.schema)
-            .is_some_and(|tables| tables.contains_key(&table.table))
+    for (ds, _, _) in &plan {
+        let existing = crate::handlers::playground::data_source_schema(ds).await?;
+        for table in def
+            .tables
+            .iter()
+            .filter(|t| t.draft.is_some() && cube_model::table_connection(&def, t) == ds)
         {
-            return Err(ApiError::new(
-                StatusCode::CONFLICT,
-                format!("A tabela {}.{} já existe no banco", table.schema, table.table),
-            ));
+            if existing
+                .get(&table.schema)
+                .is_some_and(|tables| tables.contains_key(&table.table))
+            {
+                return Err(ApiError::new(
+                    StatusCode::CONFLICT,
+                    format!("A tabela {}.{} já existe no banco", table.schema, table.table),
+                ));
+            }
         }
     }
 
+    // Every statement in run order, with its connection.
+    let statements: Vec<(&str, &crate::rbac::ddl::Statement)> = plan
+        .iter()
+        .flat_map(|(ds, statements, _)| statements.iter().map(move |s| (ds.as_str(), s)))
+        .collect();
     let mut created: Vec<String> = Vec::new();
     let mut error: Option<String> = None;
     let mut ran = 0;
-    for statement in &statements {
+    for (ds, statement) in &statements {
         let sql = &statement.sql;
         // A draft's CREATE TABLE names its table; anything else, its first line.
         let name = statement
@@ -864,7 +911,7 @@ pub async fn create_tables(
         let rest: Vec<&str> = statements
             .iter()
             .skip(ran + 1)
-            .map(|s| s.sql.as_str())
+            .map(|(_, s)| s.sql.as_str())
             .collect();
         if !rest.is_empty() {
             message.push_str(&format!(
@@ -925,7 +972,8 @@ pub async fn create_tables(
         "model": view_of(&rbac.store, &model).await?,
         "created": created,
         "detail": detail,
-        "notes": notes,
+        "notes": own_notes,
+        "groups": groups,
     });
     if let Some(error) = error {
         out["error"] = json!(error);
@@ -988,16 +1036,7 @@ pub async fn sql(
         .map_err(|e| ApiError::bad_request(format!("Definição inválida: {e}")))?;
     cube_model::validate(&def).map_err(ApiError::bad_request)?;
     let ds = def.data_source.as_str();
-    let own = rbac
-        .store
-        .connections_of_organization(model.organization_id)
-        .await
-        .map_err(|e| store_error(e, "Conflict"))?;
-    if !own.iter().any(|c| c.name == ds) {
-        return Err(ApiError::bad_request(format!(
-            "A conexão {ds} não é desta organização"
-        )));
-    }
+    check_connections(&rbac.store, model.organization_id, &def).await?;
     let db_type = db_type_of(&state, ds);
     match crate::rbac::dialects::of(db_type) {
         None => {
@@ -1011,7 +1050,8 @@ pub async fn sql(
             }
         }
     }
-    cube_model::validate_types(&def, db_type).map_err(ApiError::bad_request)?;
+    cube_model::validate_types(&def, &|ds| db_type_known(&state, ds))
+        .map_err(ApiError::bad_request)?;
     let columns = crate::handlers::playground::data_source_schema(ds).await?;
     let comments = def
         .settings

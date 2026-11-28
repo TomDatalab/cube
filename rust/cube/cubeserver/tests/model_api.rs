@@ -1352,11 +1352,17 @@ api_test!(cube_models_crud_and_scope, |store| {
         Some(json!({ "name": "Pedidos", "definition": model_def("sofiadb") }))).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
 
-    // A connection of no one's: refused before any column is read.
+    // A connection of no one's: refused on save, and by build before any
+    // column is read (a model saved before the check).
     let foreign = new_model(&env, &token, on, "Fora").await;
     let (status, body) = call(&env, Method::PUT, &token, &format!("/cube/v1/cube-models/{foreign}"),
         Some(json!({ "definition": model_def("outra"), "version": 1 }))).await;
-    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "A conexão outra não é desta organização");
+    store
+        .update_cube_model(foreign.parse().unwrap(), None, Some(&model_def("outra")), 1, "olga")
+        .await
+        .unwrap();
     let (status, body) = build(&env, &token, &foreign, json!({})).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"], "A conexão outra não é desta organização");
@@ -1744,6 +1750,36 @@ build_test!(an_old_build_record_moves_to_cube_model_cubes, |store, url| {
     assert_eq!(row.get::<_, uuid::Uuid>(0), file);
 });
 
+api_test!(a_table_on_another_organizations_connection_is_refused, |store| {
+    let (env, token, on) = models_env(&store).await;
+    let admin = login(&env, ADMIN, ADMIN_PASSWORD).await;
+    let (_, beta, _) = owner_org(&env, &store, &admin, "paula", "Beta").await;
+    store
+        .create_connection("betadb", beta, cubeserver::rbac::store::ConnectionOrigin::Created)
+        .await
+        .unwrap();
+    let list = format!("/cube/v1/organizations/{on}/cube-models");
+    let mut def = model_def("sofiadb");
+    def["tables"][1]["dataSource"] = json!("betadb");
+    let (status, body) = call(&env, Method::POST, &token, &list,
+        Some(json!({ "name": "Misto", "definition": def.clone() }))).await;
+    assert_eq!((status, &body["error"]), (StatusCode::BAD_REQUEST, &json!("A conexão betadb não é desta organização")), "{body}");
+
+    let id = new_model(&env, &token, on, "Misto").await;
+    let one = format!("/cube/v1/cube-models/{id}");
+    let (status, body) = call(&env, Method::PUT, &token, &one,
+        Some(json!({ "definition": def, "version": 1 }))).await;
+    assert_eq!((status, &body["error"]), (StatusCode::BAD_REQUEST, &json!("A conexão betadb não é desta organização")), "{body}");
+
+    // The model's own connection, named on a table, is saved without it.
+    let mut own = model_def("sofiadb");
+    own["tables"][1]["dataSource"] = json!("sofiadb");
+    let (status, body) = call(&env, Method::PUT, &token, &one,
+        Some(json!({ "definition": own, "version": 1 }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["definition"]["tables"][1].get("dataSource").is_none(), "{body}");
+});
+
 /// `model_def` with a draft table `shop.<table>` (id, name) added.
 fn draft_def(table: &str) -> Value {
     let mut def = model_def("sofiadb");
@@ -1792,6 +1828,11 @@ build_test!(create_tables_dry_run_lists_statements, |store, url| {
     assert_eq!(body["statements"], json!([
         "CREATE TABLE \"shop\".\"items\" (\"id\" integer NOT NULL, \"order\" text, PRIMARY KEY (\"id\"))"
     ]));
+    assert_eq!(body["groups"], json!([{
+        "dataSource": "sofiadb",
+        "statements": body["statements"].clone(),
+        "notes": body["notes"].clone(),
+    }]));
     assert!(!table_exists(&url, "items").await);
     let (status, body) = create_tables(&env, &token, &id, json!({ "version": 7, "dryRun": true })).await;
     assert_eq!((status, &body["error"]), (StatusCode::CONFLICT, &json!(STALE_MODEL)), "{body}");

@@ -989,6 +989,32 @@ pub fn create_plan(def: &Definition, db_type: &str) -> Result<(Vec<Statement>, V
     Ok((out, g.notes))
 }
 
+/// [`create_plan`] for each connection with drafts, ordered by name: each
+/// planned with only that connection's tables, in its dialect (an unknown
+/// connection's type is ""), so a reference across connections is no
+/// foreign key.
+pub fn create_plan_by_connection(
+    def: &Definition,
+    db_type_of: &dyn Fn(&str) -> Option<String>,
+) -> Result<Vec<(String, Vec<Statement>, Vec<String>)>, String> {
+    let with_drafts: std::collections::BTreeSet<&str> = def
+        .tables
+        .iter()
+        .filter(|t| t.draft.is_some())
+        .map(|t| super::cube_model::table_connection(def, t))
+        .collect();
+    let mut out = Vec::new();
+    for connection in with_drafts {
+        let mut part = def.clone();
+        part.tables
+            .retain(|t| super::cube_model::table_connection(def, t) == connection);
+        let db_type = db_type_of(connection).unwrap_or_default();
+        let (statements, notes) = create_plan(&part, &db_type)?;
+        out.push((connection.to_string(), statements, notes));
+    }
+    Ok(out)
+}
+
 fn optional(text: Option<&String>) -> Option<&str> {
     text.map(|s| s.as_str()).filter(|s| !s.trim().is_empty())
 }
@@ -1687,5 +1713,42 @@ mod tests {
         assert!(sql.contains("select 1"), "{sql}");
         let table = gen(&def, &ScriptOptions { only: Some(vec!["orders".into()]), ..Default::default() }).unwrap();
         assert!(table.contains("CREATE TABLE") && !table.contains("select 1"), "{table}");
+    }
+
+    #[test]
+    fn create_in_database_is_planned_per_connection() {
+        let mut on_ch = items();
+        on_ch.alias = "events".into();
+        on_ch.table = "events".into();
+        on_ch.data_source = Some("ch".into());
+        let mut def = with(vec![items(), on_ch, existing("customers")]);
+        // A reference across connections is no foreign key.
+        def.joins = vec![ModelJoin {
+            from: End { alias: "events".into(), column: "id".into() },
+            to: End { alias: "items".into(), column: "id".into() },
+            relationship: "many_to_one".into(),
+            join: "left".into(),
+            ..Default::default()
+        }];
+        let types = |ds: &str| match ds {
+            "pg" => Some("postgres".to_string()),
+            "ch" => Some("clickhouse".to_string()),
+            _ => None,
+        };
+        let groups = create_plan_by_connection(&def, &types).unwrap();
+        let names: Vec<&str> = groups.iter().map(|(c, _, _)| c.as_str()).collect();
+        assert_eq!(names, vec!["ch", "pg"]);
+        let (_, ch, _) = &groups[0];
+        assert!(ch.iter().all(|s| s.table.as_deref() != Some("shop.items")), "{ch:?}");
+        assert!(ch[0].sql.starts_with("CREATE TABLE `shop`.`events`"), "{}", ch[0].sql);
+        assert!(ch.iter().all(|s| !s.sql.contains("FOREIGN KEY")), "{ch:?}");
+        let (_, pg, _) = &groups[1];
+        assert!(pg.iter().any(|s| s.sql.starts_with("CREATE TABLE \"shop\".\"items\"")), "{pg:?}");
+        assert!(pg.iter().all(|s| !s.sql.contains("events")), "{pg:?}");
+        // A connection with no draft has no group.
+        let plain = with(vec![items()]);
+        let groups = create_plan_by_connection(&plain, &types).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].0, "pg");
     }
 }

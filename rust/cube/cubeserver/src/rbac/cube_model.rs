@@ -454,6 +454,10 @@ pub struct ModelTable {
     pub alias: String,
     pub schema: String,
     pub table: String,
+    /// The connection the table is read from; none is the model's own
+    /// ([`table_connection`]), and the model's own is never written here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub data_source: Option<String>,
     pub x: f64,
     pub y: f64,
     /// The header's color, a palette name from [`COLORS`]; none means the
@@ -683,12 +687,39 @@ pub fn valid_type(dialect: Option<&str>, ty: &str) -> bool {
     }
 }
 
-/// Every draft column's type in the connection's dialect, or among the
-/// portable types for a connection with none.
-pub fn validate_types(def: &Definition, db_type: &str) -> Result<(), String> {
-    let d = dialect(db_type);
+/// The connection `t` is read from: its own, else the model's.
+pub fn table_connection<'a>(def: &'a Definition, t: &'a ModelTable) -> &'a str {
+    t.data_source.as_deref().unwrap_or(&def.data_source)
+}
+
+/// Every connection the model reads: its own and each table's.
+pub fn connections(def: &Definition) -> BTreeSet<String> {
+    std::iter::once(def.data_source.clone())
+        .chain(def.tables.iter().filter_map(|t| t.data_source.clone()))
+        .collect()
+}
+
+/// Drops a table's connection when it is the model's own, so a model whose
+/// tables are all on its connection is saved as before.
+pub fn normalize_connections(def: &mut Definition) {
+    for table in &mut def.tables {
+        if table.data_source.as_deref() == Some(def.data_source.as_str()) {
+            table.data_source = None;
+        }
+    }
+}
+
+/// Every draft column's type in the dialect of its table's connection, and
+/// every view column's in the model's, or among the portable types for a
+/// connection with none (or whose type `db_type_of` does not know).
+pub fn validate_types(
+    def: &Definition,
+    db_type_of: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), String> {
+    let dialect_of = |ds: &str| db_type_of(ds).and_then(|t| dialect(&t));
     for table in &def.tables {
         let Some(draft) = &table.draft else { continue };
+        let d = dialect_of(table_connection(def, table));
         for column in &draft.columns {
             if !valid_type(d, &column.kind) {
                 return Err(format!(
@@ -698,6 +729,7 @@ pub fn validate_types(def: &Definition, db_type: &str) -> Result<(), String> {
             }
         }
     }
+    let d = dialect_of(&def.data_source);
     for view in &def.views {
         for column in &view.columns {
             if !valid_type(d, &column.kind) {
@@ -1306,7 +1338,9 @@ fn read_tables<'a>(
                 .ok_or_else(|| {
                     format!(
                         "A tabela {}.{} não existe na conexão {}",
-                        table.schema, table.table, def.data_source
+                        table.schema,
+                        table.table,
+                        table_connection(def, table)
                     )
                 })
         })
@@ -3152,9 +3186,9 @@ mod tests {
         let mut value = physical_json();
         value["tables"][0]["draft"]["columns"][1]["type"] = "jsonb".into();
         let def: Definition = serde_json::from_value(value).unwrap();
-        let e = validate_types(&def, "mysql").unwrap_err();
+        let e = validate_types(&def, &|_| Some("mysql".into())).unwrap_err();
         assert_eq!(e, "Tipo inválido para shop.items.sku: jsonb");
-        validate_types(&serde_json::from_value(physical_json()).unwrap(), "postgres").unwrap();
+        validate_types(&serde_json::from_value(physical_json()).unwrap(), &|_| Some("postgres".into())).unwrap();
     }
 
     fn objects_json() -> serde_json::Value {
@@ -3277,11 +3311,11 @@ mod tests {
         let mut value = objects_json();
         value["views"][0]["columns"][0]["type"] = "jsonb".into();
         let def: Definition = serde_json::from_value(value.clone()).unwrap();
-        validate_types(&def, "postgres").unwrap();
+        validate_types(&def, &|_| Some("postgres".into())).unwrap();
         value["views"][0]["columns"][0]["type"] = "int".into();
         let def: Definition = serde_json::from_value(value).unwrap();
         assert_eq!(
-            validate_types(&def, "postgres").unwrap_err(),
+            validate_types(&def, &|_| Some("postgres".into())).unwrap_err(),
             "Tipo inválido para recent.id: int"
         );
     }
@@ -3497,5 +3531,65 @@ mod tests {
         }))
         .unwrap();
         assert!(!serde_json::to_string(&plain).unwrap().contains("bold"));
+    }
+
+    #[test]
+    fn a_table_without_connection_uses_the_models() {
+        let mut value = physical_json();
+        value["dataSource"] = "pg".into();
+        value["tables"][1]["dataSource"] = "ch".into();
+        let def: Definition = serde_json::from_value(value).unwrap();
+        assert_eq!(def.tables[0].data_source, None);
+        assert_eq!(table_connection(&def, &def.tables[0]), "pg");
+        assert_eq!(table_connection(&def, &def.tables[1]), "ch");
+        assert_eq!(
+            connections(&def).into_iter().collect::<Vec<_>>(),
+            vec!["ch".to_string(), "pg".to_string()]
+        );
+        let plain: Definition = serde_json::from_value(physical_json()).unwrap();
+        assert_eq!(connections(&plain).into_iter().collect::<Vec<_>>(), vec!["default".to_string()]);
+    }
+
+    #[test]
+    fn the_models_own_connection_is_not_written_on_its_tables() {
+        // An old definition round-trips unchanged.
+        let old = physical_json();
+        let mut def: Definition = serde_json::from_value(old.clone()).unwrap();
+        normalize_connections(&mut def);
+        assert_eq!(serde_json::to_value(&def).unwrap(), old);
+        // A table naming the model's own connection is saved without it.
+        let mut value = physical_json();
+        value["tables"][0]["dataSource"] = "default".into();
+        value["tables"][1]["dataSource"] = "ch".into();
+        let mut def: Definition = serde_json::from_value(value).unwrap();
+        normalize_connections(&mut def);
+        let saved = serde_json::to_value(&def).unwrap();
+        assert!(saved["tables"][0].get("dataSource").is_none(), "{saved}");
+        assert_eq!(saved["tables"][1]["dataSource"], "ch");
+    }
+
+    #[test]
+    fn drafts_are_checked_with_their_connections_dialect() {
+        let mut value = physical_json();
+        value["dataSource"] = "lite".into();
+        value["tables"][0]["draft"]["columns"][1]["type"] = "LowCardinality(String)".into();
+        value["tables"][0]["draft"]["columns"][2]["type"] = "integer".into();
+        let types = |ds: &str| match ds {
+            "lite" => Some("sqlite".to_string()),
+            "ch" => Some("clickhouse".to_string()),
+            _ => None,
+        };
+        let def: Definition = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(
+            validate_types(&def, &types).unwrap_err(),
+            "Tipo inválido para shop.items.sku: LowCardinality(String)"
+        );
+        value["tables"][0]["dataSource"] = "ch".into();
+        let def: Definition = serde_json::from_value(value.clone()).unwrap();
+        validate_types(&def, &types).unwrap();
+        // An unknown connection checks the portable types, as before.
+        value["tables"][0]["dataSource"] = "gone".into();
+        let def: Definition = serde_json::from_value(value).unwrap();
+        assert!(validate_types(&def, &types).is_err());
     }
 }
