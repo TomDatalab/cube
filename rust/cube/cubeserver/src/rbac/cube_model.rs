@@ -1235,21 +1235,140 @@ struct Shaped {
     renamed: HashMap<String, String>,
 }
 
+/// What a build reads: each connection's columns (keyed by plain schema
+/// name) and type, and the organization's federated data source.
+#[derive(Clone, Debug, Default)]
+pub struct BuildSources {
+    /// By connection.
+    pub columns: HashMap<String, cubedriver::DatabaseStructure>,
+    /// By connection.
+    pub db_types: HashMap<String, String>,
+    /// The organization's federated data source.
+    pub federated: String,
+}
+
+/// Where a cube is built: the data source it names, that source's type
+/// (`federated` for the federated one) and the connections its component
+/// of cube joins reads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CubeTarget {
+    pub data_source: String,
+    pub db_type: String,
+    pub sources: BTreeSet<String>,
+}
+
+impl CubeTarget {
+    fn federated(&self) -> bool {
+        self.db_type == super::federation::FEDERATED_DB_TYPE
+    }
+
+    /// The dialect its identifiers are quoted in: the federated source runs
+    /// Postgres SQL.
+    fn quote(&self, ident: &str) -> String {
+        quote(if self.federated() { "postgres" } else { &self.db_type }, ident)
+    }
+
+    /// How its SQL names `table`: `"conn"."schema"."table"` when federated,
+    /// else `"schema"."table"`.
+    fn table_ref(&self, def: &Definition, table: &ModelTable) -> String {
+        let q = |ident: &str| self.quote(ident);
+        if self.federated() {
+            format!("{}.{}.{}", q(table_connection(def, table)), q(&table.schema), q(&table.table))
+        } else {
+            format!("{}.{}", q(&table.schema), q(&table.table))
+        }
+    }
+}
+
+/// The connections `cube` reads: those of its table, of the tables its
+/// joins reach, or of the tables an `sql` cube names; the model's when it
+/// names none.
+fn cube_connections(def: &Definition, cube: &CubeNode) -> BTreeSet<String> {
+    let aliases: Vec<&str> = match cube.source.kind.as_str() {
+        "sql" => cube.source.tables.iter().map(String::as_str).collect(),
+        "table" => cube.source.table.as_deref().into_iter().collect(),
+        _ => cube.source.table.as_deref().map(|p| walk(def, p).0).unwrap_or_default(),
+    };
+    let found: BTreeSet<String> = aliases
+        .iter()
+        .filter_map(|a| def.tables.iter().find(|t| t.alias == *a))
+        .map(|t| table_connection(def, t).to_string())
+        .filter(|ds| !ds.is_empty())
+        .collect();
+    if found.is_empty() && !def.data_source.is_empty() {
+        BTreeSet::from([def.data_source.clone()])
+    } else {
+        found
+    }
+}
+
+/// Where each cube of `def` is built, index-aligned with `def.cubes`. The
+/// cubes linked by cube joins read together, so a component reading more
+/// than one connection is built on the federated data source.
+pub fn cube_targets(def: &Definition, sources: &BuildSources) -> Vec<CubeTarget> {
+    let index: HashMap<&str, usize> = def
+        .cubes
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id.as_str(), i))
+        .collect();
+    let mut parent: Vec<usize> = (0..def.cubes.len()).collect();
+    fn root(parent: &mut [usize], mut i: usize) -> usize {
+        while parent[i] != i {
+            parent[i] = parent[parent[i]];
+            i = parent[i];
+        }
+        i
+    }
+    for join in &def.cube_joins {
+        if let (Some(&a), Some(&b)) = (index.get(join.from.as_str()), index.get(join.to.as_str())) {
+            let (a, b) = (root(&mut parent, a), root(&mut parent, b));
+            parent[a] = b;
+        }
+    }
+    let mut component: HashMap<usize, BTreeSet<String>> = HashMap::new();
+    for (i, cube) in def.cubes.iter().enumerate() {
+        let r = root(&mut parent, i);
+        component.entry(r).or_default().extend(cube_connections(def, cube));
+    }
+    (0..def.cubes.len())
+        .map(|i| {
+            let read = component[&root(&mut parent, i)].clone();
+            if read.len() > 1 {
+                return CubeTarget {
+                    data_source: sources.federated.clone(),
+                    db_type: super::federation::FEDERATED_DB_TYPE.to_string(),
+                    sources: read,
+                };
+            }
+            let data_source = read.iter().next().cloned().unwrap_or_else(|| def.data_source.clone());
+            CubeTarget {
+                db_type: sources.db_types.get(&data_source).cloned().unwrap_or_default(),
+                data_source,
+                sources: read,
+            }
+        })
+        .collect()
+}
+
 /// One YAML per cube of `def`, in `def.cubes` order, checked against the
-/// connection's `columns` (keyed by plain schema name). A cube join is
-/// written on its `from` cube.
+/// columns of each table's connection in `sources`. A cube reading one
+/// connection is built on it, one reading several (with the cubes joined
+/// to it) on the federated data source. A cube join is written on its
+/// `from` cube.
 pub fn build_all(
     name: &str,
     model_id: Uuid,
     def: &Definition,
-    columns: &cubedriver::DatabaseStructure,
-    db_type: &str,
+    sources: &BuildSources,
 ) -> Result<Vec<BuiltCube>, String> {
     validate(def)?;
+    let targets = cube_targets(def, sources);
     let shaped = def
         .cubes
         .iter()
-        .map(|cube| shape(def, cube, columns, db_type))
+        .zip(&targets)
+        .map(|(cube, target)| shape(def, cube, sources, target))
         .collect::<Result<Vec<_>, _>>()?;
 
     let index: HashMap<&str, usize> = def
@@ -1291,11 +1410,20 @@ pub fn build_all(
         .iter()
         .zip(shaped)
         .zip(joins)
-        .map(|((cube, shaped), joins)| {
+        .zip(&targets)
+        .map(|(((cube, shaped), joins), target)| {
             let mut out = Mapping::new();
             out.insert("name".into(), cube.name.as_str().into());
-            if def.data_source != "default" {
-                out.insert("data_source".into(), def.data_source.as_str().into());
+            if target.data_source != "default" {
+                out.insert("data_source".into(), target.data_source.as_str().into());
+            }
+            if target.federated() {
+                let mut meta = Mapping::new();
+                meta.insert(
+                    "federatedSources".into(),
+                    Yaml::Sequence(target.sources.iter().map(|s| s.as_str().into()).collect()),
+                );
+                out.insert("meta".into(), Yaml::Mapping(meta));
             }
             out.insert(shaped.source.0.into(), shaped.source.1.into());
             for (key, text) in [("title", &cube.title), ("description", &cube.description)] {
@@ -1327,12 +1455,13 @@ pub fn build_all(
         .collect()
 }
 
-/// The columns of the tables a cube reads: a draft refuses the build, and a
-/// table missing from the connection too.
+/// The columns of the tables a cube reads, each from its connection's: a
+/// draft refuses the build, and a table missing from its connection, or on
+/// a connection that is gone, too.
 fn read_tables<'a>(
     def: &Definition,
     tables: &[&'a ModelTable],
-    columns: &'a cubedriver::DatabaseStructure,
+    sources: &'a BuildSources,
 ) -> Result<Vec<&'a Vec<cubedriver::SchemaColumn>>, String> {
     if let Some(t) = tables.iter().find(|t| t.draft.is_some()) {
         return Err(format!(
@@ -1343,6 +1472,13 @@ fn read_tables<'a>(
     tables
         .iter()
         .map(|table| {
+            let ds = table_connection(def, table);
+            let columns = sources.columns.get(ds).ok_or_else(|| {
+                format!(
+                    "A tabela {}.{} usa a conexão {ds}, que não existe mais",
+                    table.schema, table.table
+                )
+            })?;
             columns
                 .get(&table.schema)
                 .and_then(|t| t.get(&table.table))
@@ -1466,11 +1602,11 @@ fn segments(cube: &CubeNode) -> Result<Vec<Yaml>, String> {
 fn shape(
     def: &Definition,
     cube: &CubeNode,
-    columns: &cubedriver::DatabaseStructure,
-    db_type: &str,
+    sources: &BuildSources,
+    target: &CubeTarget,
 ) -> Result<Shaped, String> {
     let name = cube.name.as_str();
-    let q = |ident: &str| quote(db_type, ident);
+    let q = |ident: &str| target.quote(ident);
     let auto = cube.dimensions.is_empty() && cube.measures.is_empty();
     let missing = |c: &str| format!("A coluna {c} não existe no cubo {name}");
     // validate: a cube's tables are aliases of the model.
@@ -1498,8 +1634,8 @@ fn shape(
         "table" => {
             let alias = primary()?;
             let table = table_of(alias);
-            let cols = read_tables(def, &[table], columns)?[0];
-            let source = ("sql_table", format!("{}.{}", q(&table.schema), q(&table.table)));
+            let cols = read_tables(def, &[table], sources)?[0];
+            let source = ("sql_table", target.table_ref(def, table));
             if auto {
                 if let Some(key) = &cube.source.primary_key {
                     let column = cols
@@ -1543,7 +1679,7 @@ fn shape(
                 shaped
             }
         }
-        _ => joined(def, cube, columns, db_type, primary()?, auto)?,
+        _ => joined(def, cube, sources, target, primary()?, auto)?,
     };
     shaped.segments = segments(cube)?;
     titled(&mut shaped, &cube.member_titles);
@@ -1668,28 +1804,10 @@ struct Step<'a> {
 
 /// A `joined` cube: the tables `def.joins` reach from `primary`, walked
 /// breadth-first, in one SELECT of their typed columns.
-fn joined(
-    def: &Definition,
-    cube: &CubeNode,
-    columns: &cubedriver::DatabaseStructure,
-    db_type: &str,
-    primary: &str,
-    auto: bool,
-) -> Result<Shaped, String> {
-    let name = cube.name.as_str();
-    let primary_key = if auto {
-        Some(
-            cube.source
-                .primary_key
-                .as_deref()
-                .ok_or_else(|| format!("Escolha a chave primária do cubo {name}"))?,
-        )
-    } else {
-        None
-    };
-
-    // validate made the links a forest; a table this walk does not reach is
-    // not part of the cube.
+/// The tables `def.joins` reach from `primary`, breadth-first, and the
+/// joins oriented from it. validate made the links a forest; a table this
+/// walk does not reach is not part of the cube.
+fn walk<'a>(def: &'a Definition, primary: &'a str) -> (Vec<&'a str>, Vec<Step<'a>>) {
     let mut order = vec![primary];
     let mut visited = HashSet::from([primary]);
     let mut steps = Vec::new();
@@ -1723,12 +1841,36 @@ fn joined(
             steps.push(step);
         }
     }
+    (order, steps)
+}
+
+fn joined(
+    def: &Definition,
+    cube: &CubeNode,
+    sources: &BuildSources,
+    target: &CubeTarget,
+    primary: &str,
+    auto: bool,
+) -> Result<Shaped, String> {
+    let name = cube.name.as_str();
+    let primary_key = if auto {
+        Some(
+            cube.source
+                .primary_key
+                .as_deref()
+                .ok_or_else(|| format!("Escolha a chave primária do cubo {name}"))?,
+        )
+    } else {
+        None
+    };
+
+    let (order, steps) = walk(def, primary);
 
     let read: Vec<&ModelTable> = order
         .iter()
         .map(|alias| def.tables.iter().find(|t| t.alias == *alias).unwrap())
         .collect();
-    let cols = read_tables(def, &read, columns)?;
+    let cols = read_tables(def, &read, sources)?;
     let tables: HashMap<&str, (&ModelTable, &Vec<cubedriver::SchemaColumn>)> = order
         .iter()
         .zip(read.iter().zip(cols))
@@ -1758,7 +1900,7 @@ fn joined(
     }
     let multiplies = steps.iter().any(|s| s.relationship == "one_to_many");
 
-    let q = |ident: &str| quote(db_type, ident);
+    let q = |ident: &str| target.quote(ident);
     let mut taken = BTreeSet::from(["count".to_string()]);
     let mut select = Vec::new();
     // (alias, column) → its name in the SELECT.
@@ -1790,7 +1932,7 @@ fn joined(
 
     let from = |alias: &str| {
         let (table, _) = tables[alias];
-        format!("{}.{} AS {}", q(&table.schema), q(&table.table), q(alias))
+        format!("{} AS {}", target.table_ref(def, table), q(alias))
     };
     let mut sql = vec![
         format!("SELECT {}", select.join(", ")),
@@ -1924,8 +2066,17 @@ mod tests {
         }
     }
 
+    /// Every connection of `def` with `columns`, of type `db_type`.
+    fn single(def: &Definition, columns: cubedriver::DatabaseStructure, db_type: &str) -> BuildSources {
+        BuildSources {
+            columns: connections(def).into_iter().map(|c| (c, columns.clone())).collect(),
+            db_types: connections(def).into_iter().map(|c| (c, db_type.to_string())).collect(),
+            federated: "acme__federado".into(),
+        }
+    }
+
     fn build_def(def: &Definition) -> Result<Vec<BuiltCube>, String> {
-        build_all("Sales", Uuid::nil(), def, &columns(), "postgres")
+        build_all("Sales", Uuid::nil(), def, &single(def, columns(), "postgres"))
     }
 
     /// A converted model: `def` upgraded into cube `sales`, then built.
@@ -2766,7 +2917,7 @@ mod tests {
         def.primary_key = Some("tags".into());
         upgrade(&mut def, "sales");
         assert_eq!(
-            build_all("Sales", Uuid::nil(), &def, &db, "postgres").unwrap_err(),
+            build_all("Sales", Uuid::nil(), &def, &single(&def, db.clone(), "postgres")).unwrap_err(),
             "A chave primária tags não tem tipo no Cube"
         );
     }
@@ -2881,7 +3032,7 @@ mod tests {
         def.primary_key = Some("id".into());
         def.joins = vec![join(("o", "id"), ("i", "id"), "many_to_one", "left")];
         upgrade(&mut def, "m");
-        let err = build_all("m", Uuid::nil(), &def, &columns(), "postgres").unwrap_err();
+        let err = build_all("m", Uuid::nil(), &def, &single(&def, columns(), "postgres")).unwrap_err();
         assert_eq!(
             err,
             "A tabela public.items ainda não existe no banco: use Criar no banco"
@@ -3609,5 +3760,238 @@ mod tests {
         value["tables"][0]["dataSource"] = "gone".into();
         let def: Definition = serde_json::from_value(value).unwrap();
         assert!(validate_types(&def, &types).is_err());
+    }
+
+    /// Built before cubes could span connections (captured from the build of
+    /// the time): a model on one connection must keep building these bytes.
+    const BEFORE_ORDERS_MYSQL: &str = "# Built from model Sales (00000000-0000-0000-0000-000000000000): Build cube rewrites this file\ncubes:\n- name: orders\n  data_source: pg\n  sql_table: '`public`.`orders`'\n  joins:\n  - name: customers\n    relationship: many_to_one\n    sql: '{CUBE.customer_id} = {customers.id}'\n  dimensions:\n  - name: id\n    sql: '{CUBE}.`id`'\n    type: number\n    primary_key: true\n  - name: customer_id\n    sql: '{CUBE}.`customer_id`'\n    type: number\n  - name: order_id\n    sql: '{CUBE}.`Order ID`'\n    type: string\n  - name: order_id_2\n    sql: '{CUBE}.`order_id`'\n    type: number\n  measures:\n  - name: count\n    type: count\n";
+    const BEFORE_CUSTOMERS_MYSQL: &str = "# Built from model Sales (00000000-0000-0000-0000-000000000000): Build cube rewrites this file\ncubes:\n- name: customers\n  data_source: pg\n  sql_table: '`public`.`customers`'\n  dimensions:\n  - name: id\n    sql: '{CUBE}.`id`'\n    type: number\n    primary_key: true\n  - name: region\n    sql: '{CUBE}.`region`'\n    type: string\n  measures:\n  - name: count\n    type: count\n";
+    const BEFORE_SALES_MYSQL: &str = "# Built from model Sales (00000000-0000-0000-0000-000000000000): Build cube rewrites this file\ncubes:\n- name: sales\n  data_source: my\n  sql: |-\n    SELECT `orders`.`id` AS `orders_id`, `orders`.`customer_id` AS `orders_customer_id`, `orders`.`Order ID` AS `orders_order_id`, `orders`.`order_id` AS `orders_order_id_2`, `customers`.`id` AS `customers_id`, `customers`.`region` AS `customers_region`\n    FROM `public`.`orders` AS `orders`\n    LEFT JOIN `public`.`customers` AS `customers` ON `orders`.`customer_id` = `customers`.`id`\n  dimensions:\n  - name: orders_id\n    sql: '{CUBE}.`orders_id`'\n    type: number\n    primary_key: true\n  - name: orders_customer_id\n    sql: '{CUBE}.`orders_customer_id`'\n    type: number\n  - name: orders_order_id\n    sql: '{CUBE}.`orders_order_id`'\n    type: string\n  - name: orders_order_id_2\n    sql: '{CUBE}.`orders_order_id_2`'\n    type: number\n  - name: customers_id\n    sql: '{CUBE}.`customers_id`'\n    type: number\n  - name: customers_region\n    sql: '{CUBE}.`customers_region`'\n    type: string\n  measures:\n  - name: count\n    type: count\n";
+
+    #[test]
+    fn single_connection_models_build_exactly_as_before() {
+        let def = Definition { data_source: "pg".into(), ..two_cubes() };
+        let built = build_all("Sales", Uuid::nil(), &def, &single(&def, columns(), "mysql")).unwrap();
+        assert_eq!(built[0].content, BEFORE_ORDERS_MYSQL);
+        assert_eq!(built[1].content, BEFORE_CUSTOMERS_MYSQL);
+
+        let mut def = Definition { data_source: "my".into(), ..orders_customers() };
+        upgrade(&mut def, "sales");
+        let built = build_all("Sales", Uuid::nil(), &def, &single(&def, columns(), "mysql")).unwrap();
+        assert_eq!(built[0].content, BEFORE_SALES_MYSQL);
+
+        let targets = cube_targets(&def, &single(&def, columns(), "mysql"));
+        assert_eq!(
+            targets,
+            vec![CubeTarget {
+                data_source: "my".into(),
+                db_type: "mysql".into(),
+                sources: BTreeSet::from(["my".to_string()]),
+            }]
+        );
+    }
+
+    fn schema_of(schema: &str, tables: &[(&str, Vec<SchemaColumn>)]) -> cubedriver::DatabaseStructure {
+        let mut db = cubedriver::DatabaseStructure::new();
+        db.insert(
+            schema.to_string(),
+            tables.iter().map(|(t, c)| (t.to_string(), c.clone())).collect(),
+        );
+        db
+    }
+
+    fn on(alias: &str, schema: &str, name: &str, ds: Option<&str>) -> ModelTable {
+        ModelTable {
+            schema: schema.into(),
+            data_source: ds.map(Into::into),
+            ..table(alias, name)
+        }
+    }
+
+    /// fibercable on bossa_sfdb (ClickHouse) joined to fiberconnection on
+    /// the model's bossa (SQLite), in one joined cube `fiber`.
+    fn fiber() -> (Definition, BuildSources) {
+        let mut cube = cube_node("c1", "fiber", "joined", Some("fibercable"));
+        cube.source.primary_key = Some("id".into());
+        let def = Definition {
+            data_source: "bossa".into(),
+            tables: vec![
+                on("fibercable", "dfos", "fibercable", Some("bossa_sfdb")),
+                on("fiberconnection", "dfos", "fiberconnection", None),
+            ],
+            joins: vec![join(("fibercable", "id"), ("fiberconnection", "cable_id"), "one_to_many", "left")],
+            cubes: vec![cube],
+            ..Default::default()
+        };
+        let sources = BuildSources {
+            columns: HashMap::from([
+                (
+                    "bossa_sfdb".to_string(),
+                    schema_of("dfos", &[("fibercable", vec![col("id", "int"), col("name", "text")])]),
+                ),
+                (
+                    "bossa".to_string(),
+                    schema_of("dfos", &[("fiberconnection", vec![col("id", "int"), col("cable_id", "int")])]),
+                ),
+            ]),
+            db_types: HashMap::from([
+                ("bossa_sfdb".to_string(), "clickhouse".to_string()),
+                ("bossa".to_string(), "sqlite".to_string()),
+            ]),
+            federated: "bossa__federado".into(),
+        };
+        (def, sources)
+    }
+
+    #[test]
+    fn a_cube_over_two_connections_is_federated() {
+        let (def, sources) = fiber();
+        assert_eq!(
+            cube_targets(&def, &sources),
+            vec![CubeTarget {
+                data_source: "bossa__federado".into(),
+                db_type: "federated".into(),
+                sources: BTreeSet::from(["bossa".to_string(), "bossa_sfdb".to_string()]),
+            }]
+        );
+        let built = build_all("Fiber", Uuid::nil(), &def, &sources).unwrap();
+        let content = &built[0].content;
+        assert!(
+            content.contains(
+                "- name: fiber\n  data_source: bossa__federado\n  meta:\n    federatedSources:\n    - bossa\n    - bossa_sfdb\n  sql: |-\n"
+            ),
+            "{content}"
+        );
+        let fiber = cube(content);
+        assert_eq!(
+            sql(&fiber),
+            "SELECT \"fibercable\".\"id\" AS \"fibercable_id\", \"fibercable\".\"name\" AS \"fibercable_name\", \"fiberconnection\".\"id\" AS \"fiberconnection_id\", \"fiberconnection\".\"cable_id\" AS \"fiberconnection_cable_id\"\n\
+             FROM \"bossa_sfdb\".\"dfos\".\"fibercable\" AS \"fibercable\"\n\
+             LEFT JOIN \"bossa\".\"dfos\".\"fiberconnection\" AS \"fiberconnection\" ON \"fibercable\".\"id\" = \"fiberconnection\".\"cable_id\""
+        );
+        let meta: Yaml = serde_yaml::from_str("{federatedSources: [bossa, bossa_sfdb]}").unwrap();
+        assert_eq!(fiber["meta"], meta);
+        assert_eq!(member(&fiber, "dimensions", "fibercable_name")["sql"].as_str(), Some("{CUBE}.\"fibercable_name\""));
+    }
+
+    #[test]
+    fn cube_joins_spread_federation_to_the_component() {
+        // a (lite) — cube join — b (lite ⋈ ch); c (lite) alone; s, an sql
+        // cube reading x (ch).
+        let mut a = cube_node("ca", "a", "table", Some("a"));
+        a.source.primary_key = Some("id".into());
+        let mut b = cube_node("cb", "b", "joined", Some("b1"));
+        b.source.primary_key = Some("id".into());
+        let mut c = cube_node("cc", "c", "table", Some("c"));
+        c.source.primary_key = Some("id".into());
+        let mut s = cube_node("cs", "s", "sql", None);
+        s.source.sql = Some("select id from x".into());
+        s.source.tables = vec!["x".into()];
+        s.dimensions = vec![dimension("id", "number", None, Some("{CUBE}.id"))];
+        let def = Definition {
+            data_source: "lite".into(),
+            tables: vec![
+                on("a", "main", "a", None),
+                on("b1", "main", "b1", None),
+                on("b2", "default", "b2", Some("ch")),
+                on("c", "main", "c", None),
+                on("x", "default", "x", Some("ch")),
+            ],
+            joins: vec![join(("b1", "id"), ("b2", "id"), "one_to_one", "inner")],
+            cubes: vec![a, b, c, s],
+            cube_joins: vec![CubeJoin {
+                id: "cj1".into(),
+                from: "ca".into(),
+                to: "cb".into(),
+                relationship: "many_to_one".into(),
+                on: vec![ColumnPair { from: "id".into(), to: "b1_id".into() }],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let id = || vec![col("id", "int")];
+        let sources = BuildSources {
+            columns: HashMap::from([
+                ("lite".to_string(), schema_of("main", &[("a", id()), ("b1", id()), ("c", id())])),
+                ("ch".to_string(), schema_of("default", &[("b2", id()), ("x", id())])),
+            ]),
+            db_types: HashMap::from([
+                ("lite".to_string(), "sqlite".to_string()),
+                ("ch".to_string(), "clickhouse".to_string()),
+            ]),
+            federated: "acme__federado".into(),
+        };
+        let both = BTreeSet::from(["ch".to_string(), "lite".to_string()]);
+        let federated = CubeTarget {
+            data_source: "acme__federado".into(),
+            db_type: "federated".into(),
+            sources: both,
+        };
+        assert_eq!(
+            cube_targets(&def, &sources),
+            vec![
+                federated.clone(),
+                federated,
+                CubeTarget {
+                    data_source: "lite".into(),
+                    db_type: "sqlite".into(),
+                    sources: BTreeSet::from(["lite".to_string()]),
+                },
+                CubeTarget {
+                    data_source: "ch".into(),
+                    db_type: "clickhouse".into(),
+                    sources: BTreeSet::from(["ch".to_string()]),
+                },
+            ]
+        );
+        let built = build_all("M", Uuid::nil(), &def, &sources).unwrap();
+        let a = yaml_of(&built, "a");
+        assert_eq!(a["data_source"].as_str(), Some("acme__federado"));
+        // SQLite's tables are in schema `main`, as its driver reports them.
+        assert_eq!(a["sql_table"].as_str(), Some("\"lite\".\"main\".\"a\""));
+        assert_eq!(a["meta"]["federatedSources"][1].as_str(), Some("lite"));
+        assert_eq!(a["joins"][0]["name"].as_str(), Some("b"));
+        let b = yaml_of(&built, "b");
+        assert!(sql(&b).contains("FROM \"lite\".\"main\".\"b1\" AS \"b1\"\nINNER JOIN \"ch\".\"default\".\"b2\" AS \"b2\""), "{}", sql(&b));
+        let c = yaml_of(&built, "c");
+        assert_eq!(c["data_source"].as_str(), Some("lite"));
+        assert_eq!(c["sql_table"].as_str(), Some("\"main\".\"c\""));
+        assert!(c["meta"].is_null());
+        let s = yaml_of(&built, "s");
+        assert_eq!(s["data_source"].as_str(), Some("ch"));
+        assert!(s["meta"].is_null());
+    }
+
+    #[test]
+    fn a_model_back_on_one_connection_builds_plain_again() {
+        let (mut def, mut sources) = fiber();
+        def.tables[0].data_source = None;
+        sources.columns.remove("bossa_sfdb");
+        sources.columns.insert(
+            "bossa".into(),
+            schema_of(
+                "dfos",
+                &[
+                    ("fibercable", vec![col("id", "int"), col("name", "text")]),
+                    ("fiberconnection", vec![col("id", "int"), col("cable_id", "int")]),
+                ],
+            ),
+        );
+        assert_eq!(cube_targets(&def, &sources)[0].data_source, "bossa");
+        let built = build_all("Fiber", Uuid::nil(), &def, &sources).unwrap();
+        let fiber = cube(&built[0].content);
+        assert_eq!(fiber["data_source"].as_str(), Some("bossa"));
+        assert!(fiber["meta"].is_null());
+        assert!(sql(&fiber).contains("FROM \"dfos\".\"fibercable\" AS \"fibercable\"\nLEFT JOIN \"dfos\".\"fiberconnection\""), "{}", sql(&fiber));
+    }
+
+    #[test]
+    fn a_table_on_a_removed_connection_fails_the_build() {
+        let (def, mut sources) = fiber();
+        sources.columns.remove("bossa_sfdb");
+        assert_eq!(
+            build_all("Fiber", Uuid::nil(), &def, &sources).unwrap_err(),
+            "A tabela dfos.fibercable usa a conexão bossa_sfdb, que não existe mais"
+        );
     }
 }

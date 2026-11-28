@@ -7,6 +7,8 @@
 //! its models, as they do its model files; a model of another organization
 //! answers 404. Deleting a model keeps its cube files.
 
+use std::collections::BTreeSet;
+
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -127,6 +129,28 @@ async fn check_connections(store: &Store, org: uuid::Uuid, def: &Definition) -> 
         ))),
         None => Ok(()),
     }
+}
+
+/// Why a table of `def` cannot be built from its connection: not one of the
+/// organization's (`own`), or gone from every organization (`gone`).
+fn foreign_connection(
+    def: &Definition,
+    own: &BTreeSet<String>,
+    gone: &BTreeSet<String>,
+) -> Option<String> {
+    def.tables.iter().find_map(|t| {
+        let ds = cube_model::table_connection(def, t);
+        if ds.is_empty() || own.contains(ds) {
+            None
+        } else if gone.contains(ds) {
+            Some(format!(
+                "A tabela {}.{} usa a conexão {ds}, que não existe mais",
+                t.schema, t.table
+            ))
+        } else {
+            Some(format!("A conexão {ds} não é desta organização"))
+        }
+    })
 }
 
 /// `value` as a [`Definition`] whose shape [`cube_model::validate`] accepts,
@@ -524,19 +548,42 @@ pub async fn build(
             "A conexão {ds} não é desta organização"
         )));
     }
+    let own: BTreeSet<String> = own.into_iter().map(|c| c.name).collect();
+    let mut gone = BTreeSet::new();
+    for other in cube_model::connections(&def).difference(&own) {
+        let exists = rbac
+            .store
+            .connection(other)
+            .await
+            .map_err(|e| store_error(e, "Conflict"))?
+            .is_some();
+        if !exists {
+            gone.insert(other.clone());
+        }
+    }
+    if let Some(e) = foreign_connection(&def, &own, &gone) {
+        return Err(ApiError::bad_request(e));
+    }
     let writer = writer(&state)?;
 
     // Not while a data source is being deleted; see `generate_schema`.
     let _guard = crate::handlers::data_sources::WRITE.lock().await;
-    let columns = crate::handlers::playground::data_source_schema(ds).await?;
-    let db_type = db_type_of(&state, ds);
+    let mut sources = cube_model::BuildSources {
+        federated: crate::rbac::federation::federated_name(&scope.slug),
+        ..Default::default()
+    };
+    for conn in cube_model::connections(&def) {
+        let columns = crate::handlers::playground::data_source_schema(&conn).await?;
+        sources.db_types.insert(conn.clone(), db_type_of(&state, &conn).to_string());
+        sources.columns.insert(conn, columns);
+    }
     let records = rbac
         .store
         .cube_model_cubes(model.id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     cube_model::upgrade(&mut def, &conversion_name(&model, &records));
-    let built = cube_model::build_all(&model.name, model.id, &def, &columns, db_type)
+    let built = cube_model::build_all(&model.name, model.id, &def, &sources)
         .map_err(ApiError::bad_request)?;
     if built.is_empty() && records.is_empty() {
         return Err(ApiError::bad_request("Crie um cubo antes do build"));
@@ -983,6 +1030,34 @@ pub async fn create_tables(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_on_a_removed_connection_fails_the_build() {
+        let table = |alias: &str, ds: Option<&str>| {
+            let mut t = json!({ "alias": alias, "schema": "dfos", "table": alias, "x": 0, "y": 0 });
+            if let Some(ds) = ds {
+                t["dataSource"] = json!(ds);
+            }
+            t
+        };
+        let def: Definition = serde_json::from_value(json!({
+            "dataSource": "bossa",
+            "tables": [table("fiberconnection", None), table("fibercable", Some("bossa_sfdb"))],
+            "joins": [],
+        }))
+        .unwrap();
+        let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
+        assert_eq!(
+            foreign_connection(&def, &set(&["bossa"]), &set(&["bossa_sfdb"])).as_deref(),
+            Some("A tabela dfos.fibercable usa a conexão bossa_sfdb, que não existe mais")
+        );
+        // Still a connection, of another organization.
+        assert_eq!(
+            foreign_connection(&def, &set(&["bossa"]), &set(&[])).as_deref(),
+            Some("A conexão bossa_sfdb não é desta organização")
+        );
+        assert_eq!(foreign_connection(&def, &set(&["bossa", "bossa_sfdb"]), &set(&[])), None);
+    }
 
     #[test]
     fn clear_drafts_acts_on_the_current_definition() {
