@@ -92,7 +92,7 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["loggin
 # (duckdb alone adds ~10 minutes of C++ compilation).
 default = [
     "athena", "cratedb", "databricks", "dremio", "duckdb", "hive", "ksql",
-    "materialize", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
+    "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "prestodb", "questdb", "sqlite", "trino", "vertica",
 ]
 prestodb = []
@@ -110,6 +110,7 @@ dremio = []
 ksql = ["dep:rskafka", "dep:regex"]
 sqlite = ["dep:rusqlite"]
 duckdb = ["dep:duckdb"]
+minio = ["duckdb", "dep:aws-sdk-s3"]
 databricks = []
 hive = ["dep:thrift"]
 

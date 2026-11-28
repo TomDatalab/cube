@@ -15,6 +15,7 @@ import logoMongodb from '../img/db/mongodb.svg';
 import logoDruid from '../img/db/druid.svg';
 import logoQuestdb from '../img/db/questdb.svg';
 import logoMaterialize from '../img/db/materialize.svg';
+import logoMinio from '../img/db/minio.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -157,6 +158,28 @@ Specify the Firebolt Service Account <a href="https://docs.firebolt.io/godocs/Gu
       ...BASE_CRED,
       { env: 'CUBEJS_DB_CATALOG', title: 'Catalog' },
       { env: 'CUBEJS_DB_SCHEMA', title: 'Schema' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'MinIO',
+        driver: 'minio',
+        logo: logoMinio,
+        instructions: `
+Each folder of the bucket is a table: its Parquet, CSV, JSON, Delta Lake or Iceberg files, Hive-style
+partition folders (<code>ano=2026/</code>) included. Leave the bucket empty to list every bucket.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Endpoint (host or http://host:9000)' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (9000)' },
+      { env: 'CUBEJS_DB_NAME', title: 'Bucket' },
+      { env: 'CUBEJS_DB_USER', title: 'Access Key' },
+      { env: 'CUBEJS_DB_PASS', title: 'Secret Key' },
+      { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
+      { env: 'CUBEJS_DB_MINIO_REGION', title: 'Region (us-east-1)' },
     ],
   },
   {

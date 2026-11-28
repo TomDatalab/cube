@@ -40,6 +40,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "dremio",
     "druid",
     "duckdb",
+    "minio",
     "cubestore",
     "ksql",
     "questdb",
@@ -95,6 +96,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "sqlite",
     #[cfg(feature = "duckdb")]
     "duckdb",
+    #[cfg(feature = "minio")]
+    "minio",
 ];
 
 /// Why the generic `jdbc` type is gone: it loads JDBC jars into a JVM, which
@@ -289,6 +292,10 @@ impl DriverFactory {
                 duckdb.apply_env_source(env)?;
                 Ok(Arc::new(crate::duckdb::DuckDbDriver::new(duckdb)?))
             }
+            #[cfg(feature = "minio")]
+            "minio" => Ok(Arc::new(crate::minio::MinioDriver::new(
+                crate::minio::MinioConfig::from_env_source(config, env)?,
+            )?)),
             "jdbc" => Err(DriverError::DroppedDriver {
                 db_type: "jdbc".to_string(),
                 reason: JDBC_DROPPED_REASON.to_string(),
@@ -361,6 +368,10 @@ mod tests {
         // driver ("Please specify CUBEJS_DB_URL").
         if db_type == "druid" {
             config.data_source.url = Some("http://localhost:8888".to_string());
+        }
+        // MinIO needs its endpoint (or a host) to point the S3 client at.
+        if db_type == "minio" {
+            config.data_source.host = Some("localhost".to_string());
         }
         // Oracle builds its connect string from host and service name.
         if db_type == "oracle" {

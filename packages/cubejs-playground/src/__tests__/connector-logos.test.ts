@@ -8,6 +8,7 @@ const CONNECTORS = [
   'postgres', 'mysql', 'clickhouse', 'bigquery', 'snowflake', 'mssql', 'redshift', 'druid', 'firebolt',
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
+  'minio',
 ];
 
 describe('connector logos', () => {

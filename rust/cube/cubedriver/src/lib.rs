@@ -56,7 +56,7 @@ pub use pinot::{PinotConfig, PinotDriver};
 pub mod athena;
 #[cfg(feature = "mysqlauroraserverless")]
 pub mod mysql_aurora_serverless;
-#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless")))]
+#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless", feature = "minio")))]
 mod aws_test_server;
 #[cfg(feature = "dremio")]
 pub mod dremio;
@@ -66,6 +66,10 @@ pub mod ksql;
 pub mod sqlite;
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
+#[cfg(feature = "minio")]
+pub mod minio;
+#[cfg(feature = "minio")]
+pub use minio::{MinioConfig, MinioDriver};
 
 #[cfg(feature = "cratedb")]
 pub mod crate_db;

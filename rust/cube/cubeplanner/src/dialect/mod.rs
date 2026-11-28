@@ -120,7 +120,7 @@ pub enum Dialect {
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 29] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 30] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -148,6 +148,7 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 29] = [
     ("questdb", Dialect::QuestDb),
     ("pinot", Dialect::Pinot),
     ("duckdb", Dialect::DuckDb),
+    ("minio", Dialect::DuckDb),
     ("databricks-jdbc", Dialect::Databricks),
     ("databricks", Dialect::Databricks),
 ];
@@ -338,7 +339,7 @@ impl FromStr for Dialect {
             "ksql" => Ok(Self::Ksql),
             "questdb" => Ok(Self::QuestDb),
             "pinot" => Ok(Self::Pinot),
-            "duckdb" => Ok(Self::DuckDb),
+            "duckdb" | "minio" => Ok(Self::DuckDb),
             other => Err(crate::PlannerError::unsupported(format!(
                 "Unknown SQL dialect `{other}`. Supported dialects: {}",
                 Dialect::ALL

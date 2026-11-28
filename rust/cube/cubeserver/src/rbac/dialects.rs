@@ -131,6 +131,9 @@ pub enum Suffix {
     Iceberg,
     /// ksqlDB's Kafka topic.
     Kafka,
+    /// MinIO: no CREATE TABLE; a table is a folder, made by writing an
+    /// empty Parquet file with its columns into it.
+    ParquetFile,
 }
 
 /// Dropping a table when the script starts with drops.
@@ -142,6 +145,8 @@ pub enum Drop {
     OracleBlock,
     /// `DROP TABLE` (no IF EXISTS).
     Plain,
+    /// No drop: writing the table again replaces its file (MinIO).
+    None,
 }
 
 /// One database's dialect.
@@ -577,6 +582,28 @@ pub const DIALECTS: &[Dialect] = &[
         ..BASE
     },
     Dialect {
+        id: "minio",
+        label: "MinIO",
+        db_types: &["minio"],
+        types: DUCKDB_TYPES,
+        portable: ["VARCHAR", "INTEGER", "BIGINT", "DECIMAL(18,4)", "BOOLEAN", "DATE", "TIMESTAMP"],
+        text: "VARCHAR",
+        key: Key::None,
+        unique: false,
+        check: false,
+        not_null: false,
+        default: false,
+        fk: Fk::None,
+        actions: Actions::None,
+        index: Index::None,
+        comments: Comments::None,
+        auto: Auto::None,
+        views: false,
+        suffix: Suffix::ParquetFile,
+        drop: Drop::None,
+        ..BASE
+    },
+    Dialect {
         id: "databricks",
         label: "Databricks",
         db_types: &["databricks-jdbc"],
@@ -906,7 +933,7 @@ mod tests {
             "postgres", "mysql", "clickhouse", "bigquery", "snowflake", "mssql", "redshift", "druid",
             "firebolt", "cubestore", "crate", "materialize", "questdb", "vertica", "mongobi",
             "prestodb", "trino", "pinot", "athena", "mysqlauroraserverless", "dremio", "ksql",
-            "databricks-jdbc", "hive", "oracle", "sqlite", "duckdb",
+            "databricks-jdbc", "hive", "oracle", "sqlite", "duckdb", "minio",
         ] {
             assert!(of(db_type).is_some(), "{db_type}");
         }

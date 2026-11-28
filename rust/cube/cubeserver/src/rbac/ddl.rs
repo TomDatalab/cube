@@ -382,6 +382,7 @@ impl<'a> Gen<'a> {
                     self.literal(&table.table)
                 ));
             }
+            Suffix::ParquetFile => {}
             Suffix::None => match (d.comments, &comment) {
                 (Comments::MySql, Some(c)) => out.push_str(&format!(" COMMENT={c}")),
                 (Comments::Inline, Some(c)) => out.push_str(&format!(" COMMENT {c}")),
@@ -481,6 +482,10 @@ impl<'a> Gen<'a> {
         if d.key == Key::OnColumn {
             keys_for_suffix.clear();
         }
+        if d.suffix == Suffix::ParquetFile {
+            let columns = draft.columns.iter().map(|c| (c.name.clone(), d.column_type(&c.kind)));
+            return (self.parquet_file(table, columns.collect()), after);
+        }
         let suffix = self.table_suffix(table, &keys_for_suffix, has_default);
         let mut sql = format!(
             "CREATE TABLE {} ({})",
@@ -503,6 +508,10 @@ impl<'a> Gen<'a> {
         columns: &[cubedriver::SchemaColumn],
         key: Option<&str>,
     ) -> String {
+        if self.d.suffix == Suffix::ParquetFile {
+            let columns = columns.iter().map(|c| (c.name.clone(), c.type_.clone()));
+            return self.parquet_file(table, columns.collect());
+        }
         let mut parts: Vec<String> = columns
             .iter()
             .map(|c| format!("{} {}", self.q(&c.name), c.type_))
@@ -652,8 +661,24 @@ impl<'a> Gen<'a> {
         ))
     }
 
+    /// MinIO's table: an empty Parquet file with its columns in the folder
+    /// `s3://<schema>/<table>/`, the schema being the bucket.
+    fn parquet_file(&self, table: &ModelTable, columns: Vec<(String, String)>) -> String {
+        let select: Vec<String> = columns
+            .iter()
+            .map(|(name, ty)| format!("CAST(NULL AS {ty}) AS {}", self.q(name)))
+            .collect();
+        let url = format!("s3://{}/{}/{}.parquet", table.schema, table.table, table.table);
+        format!(
+            "COPY (SELECT {} LIMIT 0) TO {} (FORMAT parquet)",
+            select.join(", "),
+            self.literal(&url)
+        )
+    }
+
     fn drop_table(&self, kind: &str, name: String) -> String {
         match self.d.drop {
+            Drop::None => String::new(),
             Drop::IfExists => format!("DROP {kind} IF EXISTS {name}"),
             Drop::Plain => format!("DROP {kind} {name}"),
             Drop::OracleBlock => {
@@ -1011,7 +1036,13 @@ pub fn script(
         out.push(format!("{};\n", sql.trim_end().trim_end_matches(';')))
     };
 
-    if opts.drop {
+    if opts.drop && g.d.drop == Drop::None {
+        g.note(format!(
+            "O {} não apaga tabelas: criar de novo substitui o arquivo da pasta",
+            g.label()
+        ));
+    }
+    if opts.drop && g.d.drop != Drop::None {
         if let Some(s) = optional(scripts.and_then(|s| s.drop_before.as_ref())) {
             push(&mut out, s);
         }
@@ -1318,6 +1349,7 @@ mod tests {
             ("dremio", &["CREATE TABLE \"shop\".\"orders\""], &["PRIMARY KEY"]),
             ("firebolt", &["PRIMARY INDEX \"id\""], &["PRIMARY KEY", "FOREIGN KEY"]),
             ("cubestore", &[" INDEX \"ix_created\" (\"created_at\")", "DROP TABLE \"shop\"", "não tem chave primária"], &["CREATE VIEW", "IF EXISTS", "UNIQUE KEY"]),
+            ("minio", &["COPY (SELECT CAST(NULL AS ", " LIMIT 0) TO 's3://shop/orders/orders.parquet' (FORMAT parquet)", "não apaga tabelas", "não tem views", "não tem chaves estrangeiras"], &["CREATE TABLE", "DROP", "FOREIGN KEY", "CREATE INDEX", "COMMENT", "NOT NULL"]),
             ("ksql", &["\"id\" BIGINT PRIMARY KEY", "WITH (KAFKA_TOPIC = 'orders', PARTITIONS = 1, VALUE_FORMAT = 'JSON')"], &["\"shop\".", "CREATE VIEW"]),
         ];
         for (db, has, lacks) in cases {

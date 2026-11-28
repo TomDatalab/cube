@@ -24,6 +24,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "jdbc",
     "ksql",
     "materialize",
+    "minio",
     "mongobi",
     "mssql",
     "mysql",
