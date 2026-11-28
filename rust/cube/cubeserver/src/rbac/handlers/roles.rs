@@ -448,7 +448,7 @@ pub async fn model_members(
         &meta,
         &connections,
         |cube| sources.graph().is_view(cube),
-        |cube| sources.data_sources_of_cube(cube),
+        |cube| sources.connections_of_cube(cube),
     );
     Ok(Json(json!({ "cubes": cubes })))
 }

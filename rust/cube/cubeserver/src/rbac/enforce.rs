@@ -367,12 +367,21 @@ fn check_queries(
         }
         for member in members {
             let cube = member.split('.').next().unwrap_or(&member);
-            let of_cube = sources.data_sources_of_cube(cube);
-            let allowed_here = match sources.data_source_of(&member) {
-                Some(data_source) => {
-                    allowed.contains(data_source)
-                        && !of_cube.is_empty()
-                        && of_cube.is_subset(allowed)
+            // A federated cube (or a view member from one) needs every
+            // connection it reads; its own data source is never required.
+            let source_cube = sources.source_cube_of(&member);
+            if let Some(missing) = sources
+                .federated_sources_of_cube(source_cube)
+                .and_then(|reads| reads.iter().find(|conn| !allowed.contains(*conn)))
+            {
+                return Err(ApiError::forbidden(format!(
+                    "Permission denied: cube {source_cube} reads the connection {missing}, which is not available to you"
+                )));
+            }
+            let of_cube = sources.connections_of_cube(cube);
+            let allowed_here = match sources.connections_of(&member) {
+                Some(reads) => {
+                    reads.is_subset(allowed) && !of_cube.is_empty() && of_cube.is_subset(allowed)
                 }
                 // Not placeable on a data source at all.
                 None => false,
@@ -626,8 +635,7 @@ impl RbacMetaService {
                 let Some(name) = cube.get("name").and_then(Value::as_str) else {
                     return false;
                 };
-                let of_cube = sources.data_sources_of_cube(name);
-                !of_cube.is_empty() && of_cube.is_subset(allowed)
+                cube_allowed(sources, name, allowed)
             });
         }
         if let Some(effective) = effective.filter(|e| !e.blocked.is_empty()) {
@@ -642,6 +650,13 @@ impl RbacMetaService {
         }
         Ok(meta)
     }
+}
+
+/// Whether `/v1/meta` shows a cube or view: every connection it reads (a
+/// federated cube's sources included) is allowed. Unknown names are not.
+fn cube_allowed(sources: &DataSources, name: &str, allowed: &BTreeSet<String>) -> bool {
+    let of_cube = sources.connections_of_cube(name);
+    !of_cube.is_empty() && of_cube.is_subset(allowed)
 }
 
 /// Removes from one cube of the meta every member `blocked` names, and every
@@ -881,6 +896,119 @@ mod tests {
         assert_eq!(err.status, StatusCode::FORBIDDEN);
         // Platform admins are not checked at all.
         assert!(check_queries(&sources, &Access::All, &[query]).is_ok());
+    }
+
+    const FEDERATED_MODEL: &str = r#"
+cubes:
+  - name: deals
+    data_source: bossa__federado
+    sql_table: '"bossa"."public"."deals"'
+    meta:
+      federatedSources: [bossa, bossa_sfdb]
+    measures:
+      - name: count
+        type: count
+  - name: orders
+    data_source: bossa
+    sql_table: orders
+    measures:
+      - name: count
+        type: count
+
+views:
+  - name: pipeline
+    cubes:
+      - join_path: deals
+        includes: [count]
+"#;
+
+    fn federated_sources() -> DataSources {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("model.yml"), FEDERATED_MODEL).unwrap();
+        DataSources::load(dir.path(), &cubemodel::TemplateContext::default()).unwrap()
+    }
+
+    fn only(names: &[&str]) -> Access {
+        Access::Only(names.iter().map(|n| n.to_string()).collect())
+    }
+
+    fn check(sources: &DataSources, access: &Access, measure: &str) -> Result<(), ApiError> {
+        check_queries(
+            sources,
+            access,
+            &[normalized(json!({ "measures": [measure] }))],
+        )
+    }
+
+    #[test]
+    fn a_federated_cube_needs_every_source() {
+        let sources = federated_sources();
+        let access = only(&["bossa"]);
+        for measure in ["deals.count", "pipeline.count"] {
+            let err = check(&sources, &access, measure).unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN);
+            assert_eq!(
+                err.body.error,
+                "Permission denied: cube deals reads the connection bossa_sfdb, which is not available to you",
+                "{measure}"
+            );
+        }
+        // `/v1/meta` hides the cube and the view over it.
+        assert!(!cube_allowed(
+            &sources,
+            "deals",
+            &BTreeSet::from(["bossa".to_string()])
+        ));
+        assert!(!cube_allowed(
+            &sources,
+            "pipeline",
+            &BTreeSet::from(["bossa".to_string()])
+        ));
+    }
+
+    #[test]
+    fn access_to_all_sources_is_enough() {
+        let sources = federated_sources();
+        // The federated data source itself is never required.
+        let access = only(&["bossa", "bossa_sfdb"]);
+        for measure in ["deals.count", "pipeline.count", "orders.count"] {
+            assert!(check(&sources, &access, measure).is_ok(), "{measure}");
+        }
+        let allowed = BTreeSet::from(["bossa".to_string(), "bossa_sfdb".to_string()]);
+        assert!(cube_allowed(&sources, "deals", &allowed));
+        assert!(cube_allowed(&sources, "pipeline", &allowed));
+    }
+
+    #[test]
+    fn plain_cubes_keep_todays_check() {
+        let sources = federated_sources();
+        let err = check(&sources, &only(&["bossa_sfdb"]), "orders.count").unwrap_err();
+        assert_eq!(
+            err.body.error,
+            "Permission denied: cube orders is not available in this workspace"
+        );
+        assert!(check(&sources, &only(&["bossa"]), "orders.count").is_ok());
+        // Allowing the federated data source by name opens nothing.
+        let err = check(&sources, &only(&["bossa__federado"]), "deals.count").unwrap_err();
+        assert_eq!(
+            err.body.error,
+            "Permission denied: cube deals reads the connection bossa, which is not available to you"
+        );
+        assert!(cube_allowed(
+            &sources,
+            "orders",
+            &BTreeSet::from(["bossa".to_string()])
+        ));
+        assert!(!cube_allowed(
+            &sources,
+            "orders",
+            &BTreeSet::from(["bossa_sfdb".to_string()])
+        ));
+        assert!(!cube_allowed(
+            &sources,
+            "nowhere",
+            &BTreeSet::from(["bossa".to_string()])
+        ));
     }
 
     #[test]

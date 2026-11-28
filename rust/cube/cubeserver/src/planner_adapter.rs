@@ -461,6 +461,8 @@ pub struct DataSources {
     cubes: HashMap<String, String>,
     /// What each member reads, for the role restrictions.
     graph: MemberGraph,
+    /// Federated cube → the connections it reads (`meta.federatedSources`).
+    federated: HashMap<String, BTreeSet<String>>,
 }
 
 impl DataSources {
@@ -482,11 +484,78 @@ impl DataSources {
             })
             .collect();
 
+        let federated = model
+            .cube_list()
+            .into_iter()
+            .filter(|cube| !cube.is_view)
+            .filter_map(|cube| {
+                let sources = cube.meta.as_ref()?.get("federatedSources")?.as_array()?;
+                let sources: BTreeSet<String> = sources
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect();
+                Some((cube.name.clone(), sources))
+            })
+            .collect();
+
         Ok(Self {
             members: cubesqlbridge::member_to_data_source(&model),
             cubes,
             graph: MemberGraph::build(&model),
+            federated,
         })
+    }
+
+    /// The connections a federated cube reads (its `meta.federatedSources`);
+    /// `None` for a cube without them, and for a view.
+    pub fn federated_sources_of_cube(&self, cube: &str) -> Option<&BTreeSet<String>> {
+        self.federated.get(cube)
+    }
+
+    /// The cube a member (`cube.member`, optionally with a granularity)
+    /// comes from: a view's member answers its source cube.
+    pub fn source_cube_of<'a>(&'a self, name: &'a str) -> &'a str {
+        let mut path = name.split('.');
+        let cube = path.next().unwrap_or(name);
+        let Some(member) = path.next() else {
+            return cube;
+        };
+        let member = &name[..cube.len() + 1 + member.len()];
+        self.graph
+            .source_member(member)
+            .and_then(|source| source.split('.').next())
+            .unwrap_or(cube)
+    }
+
+    /// The connections one member reads: those of its federated cube, else
+    /// its data source. `None` when the model cannot place it.
+    pub fn connections_of(&self, name: &str) -> Option<BTreeSet<String>> {
+        let data_source = self.data_source_of(name)?;
+        Some(
+            self.federated_sources_of_cube(self.source_cube_of(name))
+                .cloned()
+                .unwrap_or_else(|| BTreeSet::from([data_source.to_string()])),
+        )
+    }
+
+    /// [`Self::data_sources_of_cube`] with each federated cube's data source
+    /// replaced by the connections it reads: what access to the cube or
+    /// view needs. Empty for a name the model does not know.
+    pub fn connections_of_cube(&self, cube: &str) -> BTreeSet<String> {
+        if let Some(data_source) = self.cubes.get(cube) {
+            return self
+                .federated_sources_of_cube(cube)
+                .cloned()
+                .unwrap_or_else(|| BTreeSet::from([data_source.clone()]));
+        }
+        let prefix = format!("{cube}.");
+        self.members
+            .keys()
+            .filter(|member| member.starts_with(&prefix))
+            .filter_map(|member| self.connections_of(member))
+            .flatten()
+            .collect()
     }
 
     /// The member dependency graph of the same model.
@@ -788,6 +857,57 @@ views:
             BTreeSet::from(["default".to_string()])
         );
         assert!(sources.data_sources_of_cube("nowhere").is_empty());
+    }
+
+    #[test]
+    fn a_federated_cube_lists_the_connections_it_reads() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("model.yml"),
+            r#"
+cubes:
+  - name: deals
+    data_source: bossa__federado
+    sql_table: deals
+    meta:
+      federatedSources: [bossa_sfdb, bossa]
+    measures:
+      - name: count
+        type: count
+  - name: orders
+    data_source: bossa
+    sql_table: orders
+    meta:
+      owner: sales
+    measures:
+      - name: count
+        type: count
+views:
+  - name: pipeline
+    cubes:
+      - join_path: deals
+        includes: [count]
+"#,
+        )
+        .unwrap();
+        let sources =
+            DataSources::load(dir.path(), &cubemodel::TemplateContext::default()).unwrap();
+        let both = BTreeSet::from(["bossa".to_string(), "bossa_sfdb".to_string()]);
+        assert_eq!(sources.federated_sources_of_cube("deals"), Some(&both));
+        assert_eq!(sources.federated_sources_of_cube("orders"), None);
+        assert_eq!(sources.federated_sources_of_cube("pipeline"), None);
+        assert_eq!(sources.connections_of_cube("deals"), both);
+        assert_eq!(sources.connections_of_cube("pipeline"), both);
+        assert_eq!(
+            sources.connections_of_cube("orders"),
+            BTreeSet::from(["bossa".to_string()])
+        );
+        assert!(sources.connections_of_cube("nowhere").is_empty());
+        // The raw data source stays the federated one: that is where it plans.
+        assert_eq!(
+            sources.data_source_of("deals.count"),
+            Some("bossa__federado")
+        );
     }
 
     /// The statement `sql` and `dry_run` return is the one the request's
