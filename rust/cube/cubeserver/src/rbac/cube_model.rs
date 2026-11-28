@@ -456,7 +456,11 @@ pub struct ModelTable {
     pub table: String,
     /// The connection the table is read from; none is the model's own
     /// ([`table_connection`]), and the model's own is never written here.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "empty_as_none"
+    )]
     pub data_source: Option<String>,
     pub x: f64,
     pub y: f64,
@@ -687,15 +691,22 @@ pub fn valid_type(dialect: Option<&str>, ty: &str) -> bool {
     }
 }
 
+/// An empty string read as none.
+fn empty_as_none<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    Ok(Option::<String>::deserialize(d)?.filter(|s| !s.is_empty()))
+}
+
 /// The connection `t` is read from: its own, else the model's.
 pub fn table_connection<'a>(def: &'a Definition, t: &'a ModelTable) -> &'a str {
     t.data_source.as_deref().unwrap_or(&def.data_source)
 }
 
-/// Every connection the model reads: its own and each table's.
+/// Every connection the model reads: its own and each table's. A model
+/// with no connection yet (`""`) reads none of its own.
 pub fn connections(def: &Definition) -> BTreeSet<String> {
     std::iter::once(def.data_source.clone())
         .chain(def.tables.iter().filter_map(|t| t.data_source.clone()))
+        .filter(|ds| !ds.is_empty())
         .collect()
 }
 
@@ -703,7 +714,7 @@ pub fn connections(def: &Definition) -> BTreeSet<String> {
 /// tables are all on its connection is saved as before.
 pub fn normalize_connections(def: &mut Definition) {
     for table in &mut def.tables {
-        if table.data_source.as_deref() == Some(def.data_source.as_str()) {
+        if table.data_source.as_deref().is_some_and(|ds| ds.is_empty() || ds == def.data_source) {
             table.data_source = None;
         }
     }
@@ -3548,6 +3559,13 @@ mod tests {
         );
         let plain: Definition = serde_json::from_value(physical_json()).unwrap();
         assert_eq!(connections(&plain).into_iter().collect::<Vec<_>>(), vec!["default".to_string()]);
+        // A model with no connection yet reads none; a table's "" is none.
+        let mut value = physical_json();
+        value["dataSource"] = "".into();
+        value["tables"][1]["dataSource"] = "".into();
+        let def: Definition = serde_json::from_value(value).unwrap();
+        assert_eq!(def.tables[1].data_source, None);
+        assert!(connections(&def).is_empty());
     }
 
     #[test]

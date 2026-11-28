@@ -96,25 +96,19 @@ fn model_name(name: &str) -> Result<String, ApiError> {
     Ok(name.to_string())
 }
 
-/// The type of the configured data source `ds`, or "" when there is none.
-fn db_type_of<'a>(state: &'a AppState, ds: &str) -> &'a str {
+/// The type of the configured data source `ds`, when there is one.
+fn db_type_known<'a>(state: &'a AppState, ds: &str) -> Option<&'a str> {
     state
         .config
         .data_sources
         .iter()
         .find(|(n, _)| n == ds)
         .map(|(_, t)| t.as_str())
-        .unwrap_or("")
 }
 
-/// The type of the configured data source `ds`, when there is one.
-fn db_type_known(state: &AppState, ds: &str) -> Option<String> {
-    state
-        .config
-        .data_sources
-        .iter()
-        .find(|(n, _)| n == ds)
-        .map(|(_, t)| t.clone())
+/// [`db_type_known`], or "" when there is none.
+fn db_type_of<'a>(state: &'a AppState, ds: &str) -> &'a str {
+    db_type_known(state, ds).unwrap_or("")
 }
 
 /// 400 unless every connection `def` reads ([`cube_model::connections`]) is
@@ -145,7 +139,7 @@ async fn definition(state: &AppState, org: uuid::Uuid, value: Value) -> Result<V
     cube_model::normalize_connections(&mut def);
     cube_model::validate(&def).map_err(ApiError::bad_request)?;
     check_connections(&super::rbac_of(state)?.store, org, &def).await?;
-    cube_model::validate_types(&def, &|ds| db_type_known(state, ds))
+    cube_model::validate_types(&def, &|ds| db_type_known(state, ds).map(str::to_string))
         .map_err(ApiError::bad_request)?;
     serde_json::to_value(&def).map_err(|e| ApiError::bad_request(e.to_string()))
 }
@@ -755,10 +749,14 @@ fn cubes_declared(content: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Drops `draft` from the tables of `def` named in `created` (`schema.table`).
-fn clear_drafts(def: &mut Definition, created: &[String]) {
+/// Drops `draft` from the tables of `def` named in `created`, each its
+/// connection and `schema.table`.
+fn clear_drafts(def: &mut Definition, created: &[(String, String)]) {
+    let model = def.data_source.clone();
     for table in def.tables.iter_mut() {
-        if created.contains(&format!("{}.{}", table.schema, table.table)) {
+        let connection = table.data_source.as_deref().unwrap_or(&model);
+        let name = format!("{}.{}", table.schema, table.table);
+        if created.iter().any(|(c, n)| c == connection && *n == name) {
             table.draft = None;
         }
     }
@@ -792,7 +790,7 @@ pub async fn create_tables(
         return Err(ApiError::new(StatusCode::CONFLICT, STALE));
     }
     check_connections(&rbac.store, model.organization_id, &def).await?;
-    let plan = crate::rbac::ddl::create_plan_by_connection(&def, &|ds| db_type_known(&state, ds))
+    let plan = crate::rbac::ddl::create_plan_by_connection(&def, &|ds| db_type_known(&state, ds).map(str::to_string))
         .map_err(ApiError::bad_request)?;
     if plan.iter().all(|(_, statements, _)| statements.is_empty()) {
         return Err(ApiError::bad_request("Não há tabelas novas para criar"));
@@ -857,7 +855,8 @@ pub async fn create_tables(
         .iter()
         .flat_map(|(ds, statements, _)| statements.iter().map(move |s| (ds.as_str(), s)))
         .collect();
-    let mut created: Vec<String> = Vec::new();
+    // Each table created, with its connection.
+    let mut created: Vec<(String, String)> = Vec::new();
     let mut error: Option<String> = None;
     let mut ran = 0;
     for (ds, statement) in &statements {
@@ -886,7 +885,7 @@ pub async fn create_tables(
                 ran += 1;
                 if statement.creates {
                     if let Some(table) = &statement.table {
-                        created.push(table.clone());
+                        created.push((ds.to_string(), table.clone()));
                     }
                 }
             }
@@ -959,7 +958,7 @@ pub async fn create_tables(
         if !saved {
             let note = format!(
                 "Tabelas criadas ({}), mas o model não pôde ser atualizado (foi apagado ou mudou); abra de novo",
-                created.join(", ")
+                created.iter().map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", ")
             );
             error = Some(match error {
                 Some(e) => format!("{e}; {note}"),
@@ -970,7 +969,7 @@ pub async fn create_tables(
     let detail = detail_of(&state, &scope).await?;
     let mut out = json!({
         "model": view_of(&rbac.store, &model).await?,
-        "created": created,
+        "created": created.iter().map(|(_, n)| n).collect::<Vec<_>>(),
         "detail": detail,
         "notes": own_notes,
         "groups": groups,
@@ -995,9 +994,31 @@ mod tests {
         let mut def: Definition = serde_json::from_value(json!({
             "dataSource": "d", "tables": [table("a"), table("b")], "joins": [],
         })).unwrap();
-        clear_drafts(&mut def, &["shop.a".to_string(), "shop.gone".to_string()]);
+        clear_drafts(&mut def, &[("d".into(), "shop.a".into()), ("d".into(), "shop.gone".into())]);
         assert!(def.tables[0].draft.is_none());
         assert!(def.tables[1].draft.is_some());
+    }
+
+    #[test]
+    fn clear_drafts_tells_connections_apart() {
+        let table = |alias: &str, ds: Option<&str>| {
+            let mut t = json!({
+                "alias": alias, "schema": "shop", "table": "items", "x": 0, "y": 0,
+                "draft": { "columns": [{ "name": "id", "type": "integer", "nullable": false, "primaryKey": true }] },
+            });
+            if let Some(ds) = ds {
+                t["dataSource"] = json!(ds);
+            }
+            t
+        };
+        let mut def: Definition = serde_json::from_value(json!({
+            "dataSource": "d", "tables": [table("a", None), table("b", Some("e"))], "joins": [],
+        })).unwrap();
+        clear_drafts(&mut def, &[("e".into(), "shop.items".into())]);
+        assert!(def.tables[0].draft.is_some());
+        assert!(def.tables[1].draft.is_none());
+        clear_drafts(&mut def, &[("d".into(), "shop.items".into())]);
+        assert!(def.tables[0].draft.is_none());
     }
 }
 
@@ -1035,24 +1056,39 @@ pub async fn sql(
     let def: Definition = serde_json::from_value(request.definition)
         .map_err(|e| ApiError::bad_request(format!("Definição inválida: {e}")))?;
     cube_model::validate(&def).map_err(ApiError::bad_request)?;
-    let ds = def.data_source.as_str();
     check_connections(&rbac.store, model.organization_id, &def).await?;
-    let db_type = db_type_of(&state, ds);
-    match crate::rbac::dialects::of(db_type) {
-        None => {
-            return Err(ApiError::bad_request(format!(
-                "Gerar SQL não é suportado para conexões {db_type}"
-            )))
+    // The model's connection first: its refusal reads as before.
+    let mut written: Vec<&str> = vec![def.data_source.as_str()];
+    for table in &def.tables {
+        let ds = cube_model::table_connection(&def, table);
+        if !written.contains(&ds) {
+            written.push(ds);
         }
-        Some(d) => {
-            if let Some(why) = d.no_sql {
-                return Err(ApiError::bad_request(why));
+    }
+    for ds in &written {
+        let db_type = db_type_of(&state, ds);
+        match crate::rbac::dialects::of(db_type) {
+            None => {
+                return Err(ApiError::bad_request(format!(
+                    "Gerar SQL não é suportado para conexões {db_type}"
+                )))
+            }
+            Some(d) => {
+                if let Some(why) = d.no_sql {
+                    return Err(ApiError::bad_request(why));
+                }
             }
         }
     }
-    cube_model::validate_types(&def, &|ds| db_type_known(&state, ds))
+    cube_model::validate_types(&def, &|ds| db_type_known(&state, ds).map(str::to_string))
         .map_err(ApiError::bad_request)?;
-    let columns = crate::handlers::playground::data_source_schema(ds).await?;
+    let mut columns = std::collections::BTreeMap::new();
+    for ds in &written {
+        columns.insert(
+            ds.to_string(),
+            crate::handlers::playground::data_source_schema(ds).await?,
+        );
+    }
     let comments = def
         .settings
         .as_ref()
@@ -1065,7 +1101,12 @@ pub async fn sql(
         only: request.options.only,
         comments,
     };
-    let script = crate::rbac::ddl::script(&def, &columns, db_type, &options)
-        .map_err(ApiError::bad_request)?;
+    let script = crate::rbac::ddl::script_by_connection(
+        &def,
+        &columns,
+        &|ds| db_type_known(&state, ds).map(str::to_string),
+        &options,
+    )
+    .map_err(ApiError::bad_request)?;
     Ok(Json(json!({ "script": script })))
 }

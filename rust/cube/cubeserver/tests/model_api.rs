@@ -1780,6 +1780,38 @@ api_test!(a_table_on_another_organizations_connection_is_refused, |store| {
     assert!(body["definition"]["tables"][1].get("dataSource").is_none(), "{body}");
 });
 
+api_test!(a_model_with_no_connection_yet_is_saved, |store| {
+    let (env, token, on) = models_env(&store).await;
+    let list = format!("/cube/v1/organizations/{on}/cube-models");
+    let (status, body) = call(&env, Method::POST, &token, &list,
+        Some(json!({ "name": "Novo", "definition": { "dataSource": "", "tables": [], "joins": [] } }))).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let id = body["id"].as_str().unwrap();
+    let only_objects = json!({
+        "dataSource": "", "tables": [], "joins": [],
+        "notes": [{ "id": "n1", "x": 1.0, "y": 2.0, "width": 200.0, "height": 100.0, "z": 3, "text": "hello", "color": "amber" }],
+        "areas": [{ "id": "a1", "name": "Sales", "x": 0.0, "y": 0.0, "width": 400.0, "height": 300.0, "z": 1 }],
+    });
+    let (status, body) = call(&env, Method::PUT, &token, &format!("/cube/v1/cube-models/{id}"),
+        Some(json!({ "definition": only_objects, "version": 1 }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["definition"]["notes"][0]["text"], "hello");
+    // A table's empty connection is the model's.
+    let mut def = model_def("sofiadb");
+    def["tables"][1]["dataSource"] = json!("");
+    let (status, body) = call(&env, Method::PUT, &token, &format!("/cube/v1/cube-models/{id}"),
+        Some(json!({ "definition": def, "version": 2 }))).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(body["definition"]["tables"][1].get("dataSource").is_none(), "{body}");
+    // Build still refuses a model with no connection.
+    store
+        .update_cube_model(id.parse().unwrap(), None, Some(&json!({ "dataSource": "", "tables": [], "joins": [] })), 3, "olga")
+        .await
+        .unwrap();
+    let (status, body) = build(&env, &token, id, json!({})).await;
+    assert_eq!((status, &body["error"]), (StatusCode::BAD_REQUEST, &json!("A conexão  não é desta organização")), "{body}");
+});
+
 /// `model_def` with a draft table `shop.<table>` (id, name) added.
 fn draft_def(table: &str) -> Value {
     let mut def = model_def("sofiadb");

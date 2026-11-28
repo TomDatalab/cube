@@ -1009,10 +1009,77 @@ pub fn create_plan_by_connection(
         part.tables
             .retain(|t| super::cube_model::table_connection(def, t) == connection);
         let db_type = db_type_of(connection).unwrap_or_default();
-        let (statements, notes) = create_plan(&part, &db_type)?;
+        let (statements, mut notes) = create_plan(&part, &db_type)?;
+        for note in cross_connection_notes(def, connection) {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
         out.push((connection.to_string(), statements, notes));
     }
     Ok(out)
+}
+
+/// A note for each reference whose child is a draft on `connection` and
+/// whose parent is on another connection: no foreign key is written for it.
+fn cross_connection_notes(def: &Definition, connection: &str) -> Vec<String> {
+    let find = |alias: &str| def.tables.iter().find(|t| t.alias == alias);
+    def.joins
+        .iter()
+        .filter_map(|j| {
+            let (parent, child, _) = reference_ends(j);
+            let (parent, child) = (find(parent)?, find(child)?);
+            let (pc, cc) = (
+                super::cube_model::table_connection(def, parent),
+                super::cube_model::table_connection(def, child),
+            );
+            (child.draft.is_some() && cc == connection && pc != cc).then(|| {
+                format!(
+                    "A referência {} → {} liga conexões diferentes: sem chave estrangeira no banco",
+                    j.from.alias, j.to.alias
+                )
+            })
+        })
+        .collect()
+}
+
+/// [`script`] of a model whose tables are on several connections: one
+/// section per connection, by name, each in its dialect with that
+/// connection's tables (`columns` by connection) under `-- Conexão {name}`;
+/// the views and the model's scripts go with the model's own connection. A
+/// model on one connection gets exactly [`script`].
+pub fn script_by_connection(
+    def: &Definition,
+    columns: &std::collections::BTreeMap<String, DatabaseStructure>,
+    db_type_of: &dyn Fn(&str) -> Option<String>,
+    opts: &ScriptOptions,
+) -> Result<String, String> {
+    let empty = DatabaseStructure::new();
+    let columns_of = |ds: &str| columns.get(ds).unwrap_or(&empty);
+    let connections: std::collections::BTreeSet<&str> = std::iter::once(def.data_source.as_str())
+        .chain(def.tables.iter().map(|t| super::cube_model::table_connection(def, t)))
+        .collect();
+    if connections.len() == 1 {
+        let ds = def.data_source.as_str();
+        return script(def, columns_of(ds), &db_type_of(ds).unwrap_or_default(), opts);
+    }
+    validate(def)?;
+    let mut sections = Vec::new();
+    for connection in connections {
+        let mut part = def.clone();
+        part.tables
+            .retain(|t| super::cube_model::table_connection(def, t) == connection);
+        if connection != def.data_source {
+            part.views.clear();
+            if let Some(settings) = part.settings.as_mut() {
+                settings.scripts = None;
+            }
+        }
+        let db_type = db_type_of(connection).unwrap_or_default();
+        let body = script_unchecked(&part, columns_of(connection), &db_type, opts)?;
+        sections.push(format!("-- Conexão {connection}\n{body}"));
+    }
+    Ok(sections.join("\n"))
 }
 
 fn optional(text: Option<&String>) -> Option<&str> {
@@ -1028,8 +1095,20 @@ pub fn script(
     db_type: &str,
     opts: &ScriptOptions,
 ) -> Result<String, String> {
-    let mut g = Gen::new(db_type, opts.comments)?;
+    Gen::new(db_type, opts.comments)?;
     validate(def)?;
+    script_unchecked(def, columns, db_type, opts)
+}
+
+/// [`script`] without checking the model's shape (a part of a checked
+/// model may name tables it does not have).
+fn script_unchecked(
+    def: &Definition,
+    columns: &DatabaseStructure,
+    db_type: &str,
+    opts: &ScriptOptions,
+) -> Result<String, String> {
+    let mut g = Gen::new(db_type, opts.comments)?;
     let included: Vec<&ModelTable> = def
         .tables
         .iter()
@@ -1745,10 +1824,42 @@ mod tests {
         let (_, pg, _) = &groups[1];
         assert!(pg.iter().any(|s| s.sql.starts_with("CREATE TABLE \"shop\".\"items\"")), "{pg:?}");
         assert!(pg.iter().all(|s| !s.sql.contains("events")), "{pg:?}");
+        let note = "A referência events → items liga conexões diferentes: sem chave estrangeira no banco";
+        assert!(groups.iter().any(|(_, _, notes)| notes.iter().any(|n| n == note)), "{groups:?}");
         // A connection with no draft has no group.
         let plain = with(vec![items()]);
         let groups = create_plan_by_connection(&plain, &types).unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0].0, "pg");
+    }
+
+    #[test]
+    fn a_script_has_one_section_per_connection() {
+        let types = |ds: &str| match ds {
+            "pg" => Some("postgres".to_string()),
+            "ch" => Some("clickhouse".to_string()),
+            _ => None,
+        };
+        let opts = ScriptOptions { comments: true, ..Default::default() };
+        let columns = std::collections::BTreeMap::from([("pg".to_string(), structure())]);
+        // One connection: exactly the script of today, no header.
+        let def = orders_customers();
+        assert_eq!(
+            script_by_connection(&def, &columns, &types, &opts).unwrap(),
+            script(&def, &structure(), "postgres", &opts).unwrap()
+        );
+        // Two: a section each, by name, in its own dialect.
+        let mut def = orders_customers();
+        def.tables[1].data_source = Some("ch".into());
+        let out = script_by_connection(&def, &columns, &types, &opts).unwrap();
+        let ch_at = out.find("-- Conexão ch\n").expect(&out);
+        let pg_at = out.find("-- Conexão pg\n").expect(&out);
+        assert!(ch_at < pg_at, "{out}");
+        let (ch, pg) = (&out[ch_at..pg_at], &out[pg_at..]);
+        assert!(ch.contains("CREATE TABLE `shop`.`orders`"), "{ch}");
+        assert!(!ch.contains("customers"), "{ch}");
+        assert!(pg.contains("CREATE TABLE \"shop\".\"customers\""), "{pg}");
+        assert!(!pg.contains("orders"), "{pg}");
+        assert!(!out.contains("FOREIGN KEY"), "{out}");
     }
 }
