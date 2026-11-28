@@ -240,6 +240,16 @@ async fn joins_sqlite_with_postgres() {
         vec!["id", "insertion_loss_db"]
     );
 
+    // An uncast text parameter against a Postgres double, pushed down.
+    let sql = format!(
+        r#"SELECT f.id FROM "pg"."{}"."fiberconnection" f WHERE f.insertion_loss_db > $1 ORDER BY 1"#,
+        schema.name
+    );
+    assert_eq!(
+        rows(&fed, &sql, &[json!("0.3")]).await,
+        vec![vec![json!("c2")], vec![json!("c3")]]
+    );
+
     fed.test_connection().await.unwrap();
     assert!(fed.read_only());
     // As the Postgres driver quotes.
@@ -458,5 +468,85 @@ async fn a_source_table_over_the_limit_is_a_clear_error() {
         )
         .await,
         vec![vec![json!("50000")]]
+    );
+}
+
+/// The parameter shapes the planner emits: `$n::numeric`, an uncast `$n`
+/// against a text column, and `$n::boolean`; all bound as text.
+#[tokio::test]
+async fn planner_parameter_shapes_bind() {
+    let (_dir, path) = sqlite_db().await;
+    let fed = federated(&["lite"], lite_only(&path), 64);
+    let ids = |v: &[&str]| v.iter().map(|id| vec![json!(id)]).collect::<Vec<_>>();
+    let cases: [(&str, Value, Vec<Vec<Value>>); 5] = [
+        (
+            r#"SELECT "c".id FROM "lite"."main"."fibercable" AS "c" WHERE ("c".fiber_count > $1::numeric) ORDER BY 1"#,
+            json!("20"),
+            ids(&["c2", "c3"]),
+        ),
+        (
+            r#"SELECT "c".id FROM "lite"."main"."fibercable" AS "c" WHERE ("c".manufacturer = $1) ORDER BY 1"#,
+            json!("Furukawa"),
+            ids(&["c1", "c2"]),
+        ),
+        (
+            r#"SELECT "c".id FROM "lite"."main"."fibercable" AS "c" WHERE ("c".fiber_count > $1) ORDER BY 1"#,
+            json!("20"),
+            ids(&["c2", "c3"]),
+        ),
+        (
+            r#"SELECT "c".id FROM "lite"."main"."fibercable" AS "c" WHERE (("c".fiber_count > 20) = $1::boolean) ORDER BY 1"#,
+            json!("true"),
+            ids(&["c2", "c3"]),
+        ),
+        (
+            r#"SELECT "c".id FROM "lite"."main"."fibercable" AS "c" WHERE (("c".fiber_count > 20) = $1::boolean) ORDER BY 1"#,
+            json!("false"),
+            ids(&["c1", "c4"]),
+        ),
+    ];
+    for (sql, param, want) in cases {
+        assert_eq!(
+            rows(&fed, sql, &[param.clone()]).await,
+            want,
+            "{sql} {param}"
+        );
+    }
+}
+
+/// A child without `db_type` would get the wrong pushdown (SQLite dates
+/// compared as text): it is refused, and not cached.
+#[tokio::test]
+async fn a_child_without_db_type_is_refused() {
+    let (_dir, path) = sqlite_db().await;
+    let mut children: HashMap<&'static str, Arc<dyn Fn() -> Arc<dyn Driver> + Send + Sync>> =
+        HashMap::new();
+    children.insert(
+        "lite",
+        Arc::new(move || {
+            let mut config = DriverConfig::default();
+            config.data_source.database = Some(path.clone());
+            DriverFactory::create("sqlite", config).unwrap()
+        }),
+    );
+    let (children, built) = factory(children);
+    let fed = federated(&["lite"], children, 64);
+    let message = "Federação: a conexão lite não informa o tipo do banco (CUBEJS_DB_TYPE)";
+    for _ in 0..2 {
+        let err = fed
+            .query(
+                r#"SELECT count(*) FROM "lite"."main"."fibercable""#,
+                &[],
+                &QueryOptions::default(),
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(err, DriverError::Config(_)), "{err:?}");
+        assert_eq!(err.to_string(), message);
+    }
+    assert_eq!(built.load(Ordering::SeqCst), 2, "not cached");
+    assert_eq!(
+        fed.test_connection().await.unwrap_err().to_string(),
+        message
     );
 }

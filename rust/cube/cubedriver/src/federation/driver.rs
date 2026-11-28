@@ -88,11 +88,27 @@ impl FederatedDriver {
 
     /// The child driver of `connection`, made on first use.
     async fn child(&self, connection: &str) -> Result<Arc<dyn Driver>> {
-        let mut made = self.made.lock().await;
-        if let Some(driver) = made.get(connection) {
+        if let Some(driver) = self.made.lock().await.get(connection) {
             return Ok(driver.clone());
         }
+        // Built without the lock: a slow source does not hold up the others.
         let driver = (self.children)(connection.to_string()).await?;
+        // The pushdown depends on the source's type (SQLite compares dates
+        // as text), so a child without it is refused, never cached.
+        if driver.config().data_source.db_type.is_none() {
+            let _ = driver.release().await;
+            return Err(DriverError::Config(format!(
+                "Federação: a conexão {connection} não informa o tipo do banco (CUBEJS_DB_TYPE)"
+            )));
+        }
+        let mut made = self.made.lock().await;
+        if let Some(existing) = made.get(connection) {
+            // Another query built it meanwhile: keep the first one.
+            let existing = existing.clone();
+            drop(made);
+            let _ = driver.release().await;
+            return Ok(existing);
+        }
         made.insert(connection.to_string(), driver.clone());
         Ok(driver)
     }
@@ -219,9 +235,11 @@ impl FederatedDriver {
                 )));
             }
             let driver = self.child(catalog).await.map_err(|e| {
-                DriverError::Query(format!(
-                    "Federação: a conexão {catalog} falhou ao ler {schema}.{table}: {e}"
-                ))
+                own_message(e).unwrap_or_else(|e| {
+                    DriverError::Query(format!(
+                        "Federação: a conexão {catalog} falhou ao ler {schema}.{table}: {e}"
+                    ))
+                })
             })?;
             let columns = self
                 .columns(catalog, driver.as_ref(), schema, table)
@@ -279,6 +297,15 @@ impl FederatedDriver {
     }
 }
 
+/// `Ok(e)` for this driver's own configuration errors, which already name
+/// the connection and pass as they are; `Err(e)` for anything to wrap.
+fn own_message(e: DriverError) -> std::result::Result<DriverError, DriverError> {
+    match e {
+        DriverError::Config(m) if m.starts_with("Federação: ") => Ok(DriverError::Config(m)),
+        other => Err(other),
+    }
+}
+
 /// A parameter as Postgres receives it from the driver: text.
 fn param(v: &Value) -> ScalarValue {
     ScalarValue::Utf8(match v {
@@ -302,9 +329,9 @@ impl Driver for FederatedDriver {
                 Err(e) => Err(e),
             };
             if let Err(e) = result {
-                return Err(DriverError::Query(format!(
-                    "Federação: a conexão {connection} falhou: {e}"
-                )));
+                return Err(own_message(e).unwrap_or_else(|e| {
+                    DriverError::Query(format!("Federação: a conexão {connection} falhou: {e}"))
+                }));
             }
         }
         Ok(())
@@ -355,7 +382,9 @@ impl Driver for FederatedDriver {
                 Err(e) => Err(e),
             }
             .map_err(|e| {
-                DriverError::Query(format!("Federação: a conexão {connection} falhou: {e}"))
+                own_message(e).unwrap_or_else(|e| {
+                    DriverError::Query(format!("Federação: a conexão {connection} falhou: {e}"))
+                })
             })?;
             for (schema, tables) in structure {
                 all.insert(format!("{connection}.{schema}"), tables);
