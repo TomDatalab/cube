@@ -46,7 +46,7 @@ pub fn arrow_type(generic: &GenericType) -> DataType {
 }
 
 /// Generic driver type of an Arrow type (for result columns).
-fn generic_type(dt: &DataType) -> GenericType {
+pub fn generic_type(dt: &DataType) -> GenericType {
     match dt {
         DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::UInt8 | DataType::UInt16 => {
             GenericType::Int
@@ -316,6 +316,94 @@ fn render(array: &dyn Array, row: usize) -> Result<Value> {
             )))
         }
     })
+}
+
+/// A result column as [`render`] reads it:
+/// - a timestamp becomes microseconds without zone, at its wall time in its
+///   own zone (`AT TIME ZONE 'America/Sao_Paulo'` gives Sao Paulo's clock, as
+///   Postgres' `timestamptz AT TIME ZONE` does; a `timestamptz` is in UTC,
+///   the Postgres driver's session zone);
+/// - `Utf8View`/`LargeUtf8`, and any type without a rendering, become text.
+pub fn normalize_column(array: &ArrayRef) -> Result<ArrayRef> {
+    use datafusion::arrow::compute::cast;
+    let fail = |e: datafusion::arrow::error::ArrowError| DriverError::TypeDetection(e.to_string());
+    match array.data_type() {
+        DataType::Int8
+        | DataType::Int16
+        | DataType::Int32
+        | DataType::Int64
+        | DataType::UInt8
+        | DataType::UInt16
+        | DataType::UInt32
+        | DataType::UInt64
+        | DataType::Float32
+        | DataType::Float64
+        | DataType::Boolean
+        | DataType::Utf8
+        | DataType::Decimal128(..)
+        | DataType::Date32
+        | DataType::Timestamp(TimeUnit::Microsecond, None) => Ok(array.clone()),
+        DataType::Null => cast(array, &DataType::Utf8).map_err(fail),
+        DataType::Timestamp(_, tz) => {
+            let tz = tz.clone();
+            let micros = cast(array, &DataType::Timestamp(TimeUnit::Microsecond, tz.clone()))
+                .map_err(fail)?;
+            let micros = micros
+                .as_any()
+                .downcast_ref::<TimestampMicrosecondArray>()
+                .expect("microsecond timestamps");
+            let Some(tz) = tz else {
+                return Ok(Arc::new(micros.clone()));
+            };
+            let zone: datafusion::arrow::array::timezone::Tz = tz
+                .parse()
+                .map_err(|e: datafusion::arrow::error::ArrowError| {
+                    DriverError::TypeDetection(e.to_string())
+                })?;
+            let local = micros.unary_opt::<_, datafusion::arrow::datatypes::TimestampMicrosecondType>(
+                |utc| {
+                    use chrono::{Offset, TimeZone};
+                    let at = DateTime::from_timestamp_micros(utc)?.naive_utc();
+                    let offset = zone.offset_from_utc_datetime(&at).fix().local_minus_utc();
+                    utc.checked_add(offset as i64 * 1_000_000)
+                },
+            );
+            Ok(Arc::new(local))
+        }
+        DataType::Date64 => cast(array, &DataType::Timestamp(TimeUnit::Microsecond, None))
+            .map_err(fail),
+        _ => cast(array, &DataType::Utf8).map_err(fail),
+    }
+}
+
+/// [`normalize_column`] over a batch.
+pub fn normalize(batch: &RecordBatch) -> Result<RecordBatch> {
+    let columns = batch
+        .columns()
+        .iter()
+        .map(normalize_column)
+        .collect::<Result<Vec<_>>>()?;
+    let fields: Vec<Field> = batch
+        .schema()
+        .fields()
+        .iter()
+        .zip(&columns)
+        .map(|(f, c)| Field::new(f.name(), c.data_type().clone(), true))
+        .collect();
+    let opts = RecordBatchOptions::new().with_row_count(Some(batch.num_rows()));
+    RecordBatch::try_new_with_options(Arc::new(Schema::new(fields)), columns, &opts)
+        .map_err(|e| DriverError::TypeDetection(e.to_string()))
+}
+
+/// [`to_rows`] of query results of `schema`, normalized; the columns come
+/// from `schema` when there is no batch.
+pub fn result_rows(schema: SchemaRef, batches: &[RecordBatch]) -> Result<(Vec<Column>, Vec<Row>)> {
+    let batches = if batches.is_empty() {
+        vec![normalize(&RecordBatch::new_empty(schema))?]
+    } else {
+        batches.iter().map(normalize).collect::<Result<Vec<_>>>()?
+    };
+    to_rows(&batches)
 }
 
 /// Renders batches as driver columns and rows (as the Postgres driver does).

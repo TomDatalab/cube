@@ -19,6 +19,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "dremio",
     "druid",
     "duckdb",
+    "federated",
     "firebolt",
     "hive",
     "jdbc",

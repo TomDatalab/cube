@@ -82,8 +82,13 @@ thrift = { version = "0.13", default-features = false, optional = true }
 md-5 = { version = "0.10", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"], optional = true }
 
-# Federation: DataFusion (arrow 58) joins tables across connections.
-datafusion = { version = "54", default-features = false, features = ["sql"], optional = true }
+# Federation: DataFusion (arrow 58) joins tables across connections. The
+# function features cover what the planner's Postgres SQL calls (date_trunc,
+# string, math and regex functions); no file formats, no compression.
+datafusion = { version = "54", default-features = false, features = [
+    "sql", "datetime_expressions", "string_expressions", "unicode_expressions",
+    "math_expressions", "regex_expressions",
+], optional = true }
 
 [features]
 # The optional drivers, all built by default so `cube-server` serves every

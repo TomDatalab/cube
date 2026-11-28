@@ -48,6 +48,9 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "vertica",
     "pinot",
     "databricks-jdbc",
+    // A federated data source: DataFusion over the organization's
+    // connections (`federation::FederatedDriver`).
+    "federated",
 ];
 
 /// Database types with a Rust implementation.
@@ -98,7 +101,13 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "duckdb",
     #[cfg(feature = "minio")]
     "minio",
+    #[cfg(feature = "federation")]
+    "federated",
 ];
+
+/// Why `DriverFactory::create` does not build a `federated` driver.
+pub const FEDERATED_NEEDS_SOURCES: &str =
+    "Federação: use FederatedDriver::new com as conexões de origem";
 
 /// Why the generic `jdbc` type is gone: it loads JDBC jars into a JVM, which
 /// the pure-Rust server does not embed. Every database its presets covered
@@ -296,6 +305,9 @@ impl DriverFactory {
             "minio" => Ok(Arc::new(crate::minio::MinioDriver::new(
                 crate::minio::MinioConfig::from_env_source(config, env)?,
             )?)),
+            // It needs the child drivers of its sources; the server builds it.
+            #[cfg(feature = "federation")]
+            "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
             "jdbc" => Err(DriverError::DroppedDriver {
                 db_type: "jdbc".to_string(),
                 reason: JDBC_DROPPED_REASON.to_string(),
@@ -386,6 +398,7 @@ mod tests {
         if db_type == "pinot" {
             config.data_source.port = Some(8099);
         }
+        config.data_source.db_type = Some(db_type.to_string());
         config
     }
 
@@ -418,6 +431,15 @@ mod tests {
     async fn every_implemented_type_is_created_without_connecting() {
         for db_type in IMPLEMENTED_DB_TYPES {
             if NEEDS_ENV.iter().any(|(t, _)| t == db_type) {
+                continue;
+            }
+            // Built by the server from its sources' drivers
+            // (`FederatedDriver::new`), never by the factory.
+            if *db_type == "federated" {
+                let err = DriverFactory::create(db_type, config_for(db_type))
+                    .err()
+                    .expect("federated is not built by the factory");
+                assert_eq!(err.to_string(), FEDERATED_NEEDS_SOURCES);
                 continue;
             }
             let driver = DriverFactory::create(db_type, config_for(db_type))

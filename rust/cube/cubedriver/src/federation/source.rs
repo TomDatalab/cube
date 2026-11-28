@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate};
@@ -14,6 +14,7 @@ use datafusion::catalog::{Session, TableProvider};
 use datafusion::common::ScalarValue;
 use datafusion::datasource::memory::MemorySourceConfig;
 use datafusion::error::{DataFusionError, Result as DfResult};
+use datafusion::execution::memory_pool::{MemoryConsumer, MemoryReservation};
 use datafusion::logical_expr::expr::{Between, BinaryExpr, Cast, InList, Like, TryCast};
 use datafusion::logical_expr::{Expr, Operator, TableProviderFilterPushDown, TableType};
 use datafusion::physical_plan::ExecutionPlan;
@@ -30,6 +31,10 @@ pub struct SourceTable {
     columns: Vec<Column>,
     arrow_schema: SchemaRef,
     dialect: SourceDialect,
+    /// The memory of the batches this table has read, held against the
+    /// session's pool until the table is dropped (with the query's
+    /// `SessionContext`): the batches live in the plan for the whole query.
+    reservations: Mutex<Vec<MemoryReservation>>,
 }
 
 impl SourceTable {
@@ -50,6 +55,7 @@ impl SourceTable {
             columns,
             arrow_schema,
             dialect,
+            reservations: Mutex::new(Vec::new()),
         }
     }
 }
@@ -363,7 +369,7 @@ impl TableProvider for SourceTable {
 
     async fn scan(
         &self,
-        _state: &dyn Session,
+        state: &dyn Session,
         projection: Option<&Vec<usize>>,
         filters: &[Expr],
         limit: Option<usize>,
@@ -400,6 +406,18 @@ impl TableProvider for SourceTable {
             .await
             .map_err(|e| fail(&e))?;
         let batch = super::convert::to_batch(schema.clone(), &result.rows).map_err(|e| fail(&e))?;
+        drop(result);
+        // A table bigger than the pool fails here with `ResourcesExhausted`.
+        let reservation = MemoryConsumer::new(format!(
+            "federation scan {}.{}.{}",
+            self.connection, self.schema, self.table
+        ))
+        .register(&state.runtime_env().memory_pool);
+        reservation.try_grow(batch.get_array_memory_size())?;
+        self.reservations
+            .lock()
+            .expect("reservations lock")
+            .push(reservation);
         let plan = MemorySourceConfig::try_new_exec(&[vec![batch]], schema, None)?;
         Ok(plan)
     }

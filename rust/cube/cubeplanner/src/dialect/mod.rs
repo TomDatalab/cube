@@ -120,7 +120,7 @@ pub enum Dialect {
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 30] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 31] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -151,6 +151,8 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 30] = [
     ("minio", Dialect::DuckDb),
     ("databricks-jdbc", Dialect::Databricks),
     ("databricks", Dialect::Databricks),
+    // DataFusion runs the federated SQL, written for Postgres.
+    ("federated", Dialect::Postgres),
 ];
 
 impl Dialect {
@@ -316,7 +318,7 @@ impl FromStr for Dialect {
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
-            "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
+            "postgres" | "postgresql" | "pg" | "federated" => Ok(Self::Postgres),
             "cubestore" => Ok(Self::CubeStore),
             "mysql" => Ok(Self::MySql),
             "clickhouse" => Ok(Self::ClickHouse),
