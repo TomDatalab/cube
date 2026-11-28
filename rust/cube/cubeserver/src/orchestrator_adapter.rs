@@ -125,8 +125,24 @@ fn declared(
 }
 
 /// The database type `cube.yml` declares for `data_source`.
-fn declared_db_type(data_source: &str) -> Option<String> {
+pub(crate) fn declared_db_type(data_source: &str) -> Option<String> {
     DECLARED.get()?.db_types.get(data_source).cloned()
+}
+
+/// The federated data sources declared ([`declare_data_sources_from_rbac`]),
+/// sorted; none before a declaration.
+pub(crate) fn declared_federated_names() -> Vec<String> {
+    let Some(declared) = DECLARED.get() else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = declared
+        .db_types
+        .iter()
+        .filter(|(_, db_type)| db_type.as_str() == FEDERATED_DB_TYPE)
+        .map(|(name, _)| name.clone())
+        .collect();
+    names.sort();
+    names
 }
 
 /// The process environment, falling back to what `cube.yml` declares.

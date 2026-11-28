@@ -23,8 +23,11 @@ use crate::error::ApiError;
 use crate::graphql_adapter::GraphQLSchemaCache;
 use crate::meta_adapter::ModelMetaService;
 use crate::model_index::{model_stamp, ModelStamp};
-use crate::orchestrator_adapter::{orchestrator, OrchestratedQueryService};
+use crate::orchestrator_adapter::{
+    declared_db_type, declared_federated_names, orchestrator, OrchestratedQueryService,
+};
 use crate::planner_adapter::PlannerQueryService;
+use crate::rbac::federation::FEDERATED_DB_TYPE;
 use crate::rbac::model_runtime::ModelRuntime;
 use crate::rbac::scope::ModelScope;
 use crate::services::{MetaServiceRef, QueryServiceRef};
@@ -91,9 +94,18 @@ impl std::fmt::Debug for TenantRuntime {
 /// name, and the data sources whose type has no dialect, with the reason.
 ///
 /// A data source without a type is left out of both: it is planned in the
-/// deployment's default dialect.
+/// deployment's default dialect. The federated data sources the orchestrator
+/// declares (not in `cube.yml`) are planned in theirs, Postgres.
 pub fn data_source_dialects(
     config: &CubeConfig,
+) -> (HashMap<String, Dialect>, Vec<(String, String)>) {
+    data_source_dialects_with(config, &declared_federated_names())
+}
+
+/// [`data_source_dialects`] with the declared federated data sources given.
+fn data_source_dialects_with(
+    config: &CubeConfig,
+    federated: &[String],
 ) -> (HashMap<String, Dialect>, Vec<(String, String)>) {
     let mut dialects = HashMap::new();
     let mut unplannable = Vec::new();
@@ -102,6 +114,18 @@ pub fn data_source_dialects(
             continue;
         }
         match Dialect::for_db_type(&data_source.db_type) {
+            Ok(dialect) => {
+                dialects.insert(name.clone(), dialect);
+            }
+            Err(err) => unplannable.push((name.clone(), err.message())),
+        }
+    }
+    for name in federated {
+        // A real data source keeps its name, as the orchestrator does.
+        if config.data_sources.contains_key(name) {
+            continue;
+        }
+        match Dialect::for_db_type(FEDERATED_DB_TYPE) {
             Ok(dialect) => {
                 dialects.insert(name.clone(), dialect);
             }
@@ -182,16 +206,34 @@ impl TenantRegistry {
     }
 
     /// The dialect and database type a data source is planned in: its own
-    /// `type` when `cube.yml` declares one, the deployment's otherwise. A type
-    /// without a dialect is an error, never a silent fallback.
+    /// `type` when `cube.yml` declares one, the one the orchestrator declares
+    /// for a data source `cube.yml` lacks (a federated one), the deployment's
+    /// otherwise. A type without a dialect is an error, never a silent
+    /// fallback.
     fn plan_target(&self, data_source: &str) -> Result<(Dialect, Option<String>), String> {
-        match self.config.data_sources.get(data_source) {
-            Some(source) if !source.db_type.trim().is_empty() => {
-                Dialect::for_db_type(&source.db_type)
-                    .map(|dialect| (dialect, Some(source.db_type.clone())))
-                    .map_err(|e| e.message())
-            }
-            _ => match &self.default_dialect_error {
+        let declared = if self.config.data_sources.contains_key(data_source) {
+            None
+        } else {
+            declared_db_type(data_source)
+        };
+        self.plan_target_with(data_source, declared)
+    }
+
+    /// [`Self::plan_target`] with the orchestrator's declared type given.
+    fn plan_target_with(
+        &self,
+        data_source: &str,
+        declared: Option<String>,
+    ) -> Result<(Dialect, Option<String>), String> {
+        let own = match self.config.data_sources.get(data_source) {
+            Some(source) => Some(source.db_type.clone()),
+            None => declared,
+        };
+        match own.filter(|db_type| !db_type.trim().is_empty()) {
+            Some(db_type) => Dialect::for_db_type(&db_type)
+                .map(|dialect| (dialect, Some(db_type)))
+                .map_err(|e| e.message()),
+            None => match &self.default_dialect_error {
                 Some(reason) => Err(reason.clone()),
                 None => Ok((self.dialect, self.db_type.clone())),
             },
@@ -432,5 +474,102 @@ impl TenantRegistry {
                 registry.reload_changed().await;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod federated_dialect_tests {
+    use super::*;
+    use cubeconfig::Env;
+    use serde_json::json;
+
+    /// A MySQL deployment with a `warehouse` ClickHouse data source.
+    fn mysql_config() -> CubeConfig {
+        let env = Env::new()
+            .with("CUBEJS_DB_TYPE", "mysql")
+            .with("CUBEJS_DATASOURCES", "default,warehouse")
+            .with("CUBEJS_DS_WAREHOUSE_DB_TYPE", "clickhouse");
+        CubeConfig::from_env_with(&env).unwrap()
+    }
+
+    const FEDERATED: &str = "bossa__federado";
+
+    #[test]
+    fn a_federated_data_source_has_the_postgres_dialect() {
+        let config = mysql_config();
+        let (dialects, unplannable) = data_source_dialects_with(&config, &[FEDERATED.to_string()]);
+        assert!(unplannable.is_empty(), "{unplannable:?}");
+        assert_eq!(dialects.get(FEDERATED), Some(&Dialect::Postgres));
+        assert_eq!(dialects.get("default"), Some(&Dialect::MySql));
+        assert_eq!(dialects.get("warehouse"), Some(&Dialect::ClickHouse));
+
+        let registry = TenantRegistry::new(
+            Arc::new(config),
+            Dialect::MySql,
+            Some("mysql".to_string()),
+            1,
+            false,
+        );
+        assert_eq!(
+            registry
+                .plan_target_with(FEDERATED, Some("federated".to_string()))
+                .unwrap(),
+            (Dialect::Postgres, Some("federated".to_string()))
+        );
+        assert_eq!(
+            registry.plan_target_with("warehouse", None).unwrap(),
+            (Dialect::ClickHouse, Some("clickhouse".to_string()))
+        );
+        // Nothing declared: the deployment's own.
+        assert_eq!(
+            registry.plan_target_with("elsewhere", None).unwrap(),
+            (Dialect::MySql, Some("mysql".to_string()))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_federated_cube_is_planned_in_postgres_under_a_mysql_default() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            dir.path().join("model.yml"),
+            r#"
+cubes:
+  - name: deals
+    data_source: bossa__federado
+    sql_table: deals
+    meta:
+      federatedSources: [bossa, bossa_sfdb]
+    dimensions:
+      - name: stage
+        sql: stage
+        type: string
+  - name: orders
+    sql_table: orders
+    dimensions:
+      - name: status
+        sql: status
+        type: string
+"#,
+        )
+        .unwrap();
+        let (dialects, _) = data_source_dialects_with(&mysql_config(), &[FEDERATED.to_string()]);
+        let service = PlannerQueryService::load_with_dialects(
+            dir.path(),
+            Dialect::MySql,
+            dialects,
+            1,
+            cubemodel::TemplateContext::default(),
+        )
+        .unwrap();
+        let sql = |member: &str| {
+            let query = json!({ "dimensions": [member] });
+            let service = &service;
+            async move { service.plan_value(&query, &json!({})).await.unwrap().sql }
+        };
+        let federated = sql("deals.stage").await;
+        assert!(federated.contains("\"deals\""), "{federated}");
+        assert!(!federated.contains('`'), "{federated}");
+        let plain = sql("orders.status").await;
+        assert!(plain.contains("`orders`"), "{plain}");
     }
 }
