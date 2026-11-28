@@ -3,6 +3,7 @@
 //! the filters that translate to plain SQL and, when nothing stays above the
 //! scan, the limit.
 
+use std::cell::Cell;
 use std::fmt;
 use std::sync::Arc;
 
@@ -28,6 +29,7 @@ pub struct SourceTable {
     driver: Arc<dyn Driver>,
     columns: Vec<Column>,
     arrow_schema: SchemaRef,
+    dialect: SourceDialect,
 }
 
 impl SourceTable {
@@ -39,6 +41,7 @@ impl SourceTable {
         columns: Vec<Column>,
     ) -> Self {
         let arrow_schema = super::convert::schema_for(&columns);
+        let dialect = SourceDialect::of(driver.as_ref());
         Self {
             connection: connection.into(),
             schema: schema.into(),
@@ -46,6 +49,7 @@ impl SourceTable {
             driver,
             columns,
             arrow_schema,
+            dialect,
         }
     }
 }
@@ -61,6 +65,27 @@ impl fmt::Debug for SourceTable {
     }
 }
 
+/// What a source database needs from the filter translation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SourceDialect {
+    /// SQLite stores dates and timestamps as text and compares them as
+    /// text, so `'2026-01-01 00:00:00' < '2026-01-01 00:00:00.000000'`:
+    /// date and timestamp filters stay in DataFusion.
+    Sqlite,
+    /// Every other database.
+    Other,
+}
+
+impl SourceDialect {
+    /// Dialect of `driver`, from its configured `CUBEJS_DB_TYPE`.
+    pub fn of(driver: &dyn Driver) -> Self {
+        match driver.config().data_source.db_type.as_deref() {
+            Some("sqlite") => Self::Sqlite,
+            _ => Self::Other,
+        }
+    }
+}
+
 /// SQL sent to the source for a scan: the `columns` (or `1`), the
 /// translatable `filters` ANDed together, and `limit` through
 /// `wrap_query_with_limit`.
@@ -72,6 +97,7 @@ pub fn pushdown_sql(
     filters: &[Expr],
     limit: Option<usize>,
 ) -> String {
+    let dialect = SourceDialect::of(driver);
     let q = |s: &str| driver.quote_identifier(s);
     let select = if columns.is_empty() {
         "1".to_string()
@@ -86,11 +112,11 @@ pub fn pushdown_sql(
     let mut sql = format!("SELECT {select} FROM {from}");
     let conjunction = filters
         .iter()
-        .filter(|f| translatable(f))
+        .filter(|f| translatable(f, dialect))
         .cloned()
         .reduce(Expr::and);
     if let Some(filter) = conjunction {
-        if let Some(text) = render(&filter, &q) {
+        if let Some(text) = render(&filter, &Cx::new(&q, dialect)) {
             sql.push_str(" WHERE ");
             sql.push_str(&text);
         }
@@ -101,20 +127,54 @@ pub fn pushdown_sql(
     }
 }
 
-/// Whether `expr` translates to plain SQL for the source.
-pub fn translatable(expr: &Expr) -> bool {
-    render(expr, &crate::sql::quote_identifier).is_some()
+/// Whether `expr` translates to plain SQL for a `dialect` source.
+pub fn translatable(expr: &Expr, dialect: SourceDialect) -> bool {
+    filter_pushdown(expr, dialect) != TableProviderFilterPushDown::Unsupported
+}
+
+/// How far `expr` can be pushed to a `dialect` source:
+/// - `Unsupported` when it does not translate;
+/// - `Inexact` when it compares strings, as collations (MySQL's and MSSQL's
+///   defaults) may ignore case and trailing spaces, so the source can return
+///   a superset that DataFusion filters again;
+/// - `Exact` otherwise.
+pub fn filter_pushdown(expr: &Expr, dialect: SourceDialect) -> TableProviderFilterPushDown {
+    let quote = |s: &str| crate::sql::quote_identifier(s);
+    let cx = Cx::new(&quote, dialect);
+    match render(expr, &cx) {
+        None => TableProviderFilterPushDown::Unsupported,
+        Some(_) if cx.strings.get() => TableProviderFilterPushDown::Inexact,
+        Some(_) => TableProviderFilterPushDown::Exact,
+    }
+}
+
+/// Rendering context: identifier quoting, dialect, and whether a string
+/// literal was rendered.
+struct Cx<'a> {
+    q: &'a dyn Fn(&str) -> String,
+    dialect: SourceDialect,
+    strings: Cell<bool>,
+}
+
+impl<'a> Cx<'a> {
+    fn new(q: &'a dyn Fn(&str) -> String, dialect: SourceDialect) -> Self {
+        Self {
+            q,
+            dialect,
+            strings: Cell::new(false),
+        }
+    }
 }
 
 /// SQL text of a filter, or `None` when it does not translate.
-fn render(expr: &Expr, q: &dyn Fn(&str) -> String) -> Option<String> {
+fn render(expr: &Expr, cx: &Cx) -> Option<String> {
     match expr {
         Expr::BinaryExpr(BinaryExpr { left, op, right }) => match op {
             Operator::And | Operator::Or => Some(format!(
                 "({} {} {})",
-                render(left, q)?,
+                render(left, cx)?,
                 if *op == Operator::And { "AND" } else { "OR" },
-                render(right, q)?
+                render(right, cx)?
             )),
             _ => {
                 let op = match op {
@@ -126,24 +186,27 @@ fn render(expr: &Expr, q: &dyn Fn(&str) -> String) -> Option<String> {
                     Operator::GtEq => ">=",
                     _ => return None,
                 };
-                let (l, r) = match (column(left, q), column(right, q)) {
-                    (Some(c), None) => (c, literal(right)?),
-                    (None, Some(c)) => (literal(left)?, c),
+                let (l, r) = match (column(left, cx), column(right, cx)) {
+                    (Some(c), None) => (c, literal(right, cx)?),
+                    (None, Some(c)) => (literal(left, cx)?, c),
                     _ => return None,
                 };
                 Some(format!("{l} {op} {r}"))
             }
         },
-        Expr::Not(inner) => Some(format!("NOT ({})", render(inner, q)?)),
-        Expr::IsNull(inner) => Some(format!("{} IS NULL", column(inner, q)?)),
-        Expr::IsNotNull(inner) => Some(format!("{} IS NOT NULL", column(inner, q)?)),
+        Expr::Not(inner) => Some(format!("NOT ({})", render(inner, cx)?)),
+        Expr::IsNull(inner) => Some(format!("{} IS NULL", column(inner, cx)?)),
+        Expr::IsNotNull(inner) => Some(format!("{} IS NOT NULL", column(inner, cx)?)),
         Expr::InList(InList {
             expr,
             list,
             negated,
         }) if !list.is_empty() => {
-            let c = column(expr, q)?;
-            let values = list.iter().map(literal).collect::<Option<Vec<_>>>()?;
+            let c = column(expr, cx)?;
+            let values = list
+                .iter()
+                .map(|v| literal(v, cx))
+                .collect::<Option<Vec<_>>>()?;
             let not = if *negated { "NOT " } else { "" };
             Some(format!("{c} {not}IN ({})", values.join(", ")))
         }
@@ -154,11 +217,11 @@ fn render(expr: &Expr, q: &dyn Fn(&str) -> String) -> Option<String> {
             escape_char: None,
             case_insensitive: false,
         }) => {
-            let c = column(expr, q)?;
+            let c = column(expr, cx)?;
             let p = match folded(pattern)? {
                 v @ (ScalarValue::Utf8(Some(_))
                 | ScalarValue::LargeUtf8(Some(_))
-                | ScalarValue::Utf8View(Some(_))) => scalar(&v)?,
+                | ScalarValue::Utf8View(Some(_))) => scalar(&v, cx)?,
                 _ => return None,
             };
             let not = if *negated { "NOT " } else { "" };
@@ -170,12 +233,12 @@ fn render(expr: &Expr, q: &dyn Fn(&str) -> String) -> Option<String> {
             low,
             high,
         }) => {
-            let c = column(expr, q)?;
+            let c = column(expr, cx)?;
             let not = if *negated { "NOT " } else { "" };
             Some(format!(
                 "{c} {not}BETWEEN {} AND {}",
-                literal(low)?,
-                literal(high)?
+                literal(low, cx)?,
+                literal(high, cx)?
             ))
         }
         _ => None,
@@ -183,9 +246,9 @@ fn render(expr: &Expr, q: &dyn Fn(&str) -> String) -> Option<String> {
 }
 
 /// Quoted name of a column reference.
-fn column(expr: &Expr, q: &dyn Fn(&str) -> String) -> Option<String> {
+fn column(expr: &Expr, cx: &Cx) -> Option<String> {
     match expr {
-        Expr::Column(c) => Some(q(&c.name)),
+        Expr::Column(c) => Some((cx.q)(&c.name)),
         _ => None,
     }
 }
@@ -201,13 +264,25 @@ fn folded(expr: &Expr) -> Option<ScalarValue> {
     }
 }
 
-fn literal(expr: &Expr) -> Option<String> {
-    scalar(&folded(expr)?)
+fn literal(expr: &Expr, cx: &Cx) -> Option<String> {
+    scalar(&folded(expr)?, cx)
 }
 
 /// Inline SQL text of a value, or `None` when it has no portable form.
-fn scalar(v: &ScalarValue) -> Option<String> {
+fn scalar(v: &ScalarValue, cx: &Cx) -> Option<String> {
     use ScalarValue as S;
+    let temporal = matches!(
+        v,
+        S::Date32(_)
+            | S::Date64(_)
+            | S::TimestampSecond(..)
+            | S::TimestampMillisecond(..)
+            | S::TimestampMicrosecond(..)
+            | S::TimestampNanosecond(..)
+    );
+    if temporal && cx.dialect == SourceDialect::Sqlite {
+        return None;
+    }
     if v.is_null() {
         return Some("NULL".to_string());
     }
@@ -224,6 +299,7 @@ fn scalar(v: &ScalarValue) -> Option<String> {
         // Backslashes escape in MySQL and ClickHouse strings, not in
         // Postgres: such strings stay in DataFusion.
         S::Utf8(Some(s)) | S::LargeUtf8(Some(s)) | S::Utf8View(Some(s)) => {
+            cx.strings.set(true);
             (!s.contains('\\')).then(|| format!("'{}'", s.replace('\'', "''")))
         }
         S::Boolean(Some(b)) => Some(if *b { "TRUE" } else { "FALSE" }.to_string()),
@@ -281,13 +357,7 @@ impl TableProvider for SourceTable {
     ) -> DfResult<Vec<TableProviderFilterPushDown>> {
         Ok(filters
             .iter()
-            .map(|f| {
-                if translatable(f) {
-                    TableProviderFilterPushDown::Exact
-                } else {
-                    TableProviderFilterPushDown::Unsupported
-                }
-            })
+            .map(|f| filter_pushdown(f, self.dialect))
             .collect())
     }
 
@@ -349,6 +419,8 @@ mod tests {
     use serde_json::Value;
     use std::ops::Not;
     use std::sync::Mutex;
+
+    const OTHER: SourceDialect = SourceDialect::Other;
 
     /// Driver recording the SQL it receives and answering canned rows (or
     /// failing with `fail`).
@@ -443,8 +515,8 @@ mod tests {
     #[tokio::test]
     async fn only_used_columns_and_translatable_filters_reach_the_source() {
         let rows = QueryResult::new(
-            vec![Column::new("a", "text")],
-            vec![vec![Value::from("hello")]],
+            vec![Column::new("a", "text"), Column::new("b", "text")],
+            vec![vec![Value::from("hello"), Value::from("x")]],
         );
         let driver = Arc::new(FakeDriver::new(vec![rows]));
         let ctx = context(driver.clone());
@@ -454,11 +526,60 @@ mod tests {
             .unwrap();
 
         assert_eq!(n, 1);
+        // `b` is read too: string filters are Inexact and DataFusion
+        // filters them again; `n > 3` is Exact and stays at the source.
         assert_eq!(
             driver.sql(),
-            vec![r#"SELECT "a" FROM "public"."t" WHERE ("b" = 'x' AND "n" > 3)"#]
+            vec![r#"SELECT "a", "b" FROM "public"."t" WHERE ("b" = 'x' AND "n" > 3)"#]
         );
         assert!(driver.queries()[0].1.is_empty());
+    }
+
+    #[tokio::test]
+    async fn string_filters_are_filtered_again_in_datafusion() {
+        // A case-insensitive collation answers 'X' to `b = 'x'`.
+        let rows = QueryResult::new(
+            vec![Column::new("b", "text")],
+            vec![vec![Value::from("x")], vec![Value::from("X")]],
+        );
+        let driver = Arc::new(FakeDriver::new(vec![rows]));
+        let ctx = context(driver.clone());
+
+        let batches = ctx
+            .sql("SELECT b FROM t WHERE b = 'x'")
+            .await
+            .unwrap()
+            .collect()
+            .await
+            .unwrap();
+
+        let (_, rows) = super::super::convert::to_rows(&batches).unwrap();
+        assert_eq!(rows, vec![vec![Value::from("x")]]);
+        assert_eq!(
+            driver.sql(),
+            vec![r#"SELECT "b" FROM "public"."t" WHERE "b" = 'x'"#]
+        );
+
+        use TableProviderFilterPushDown::{Exact, Inexact};
+        for f in [
+            col("b").not_eq(lit("x")),
+            col("b").lt(lit("x")),
+            col("b").like(lit("x%")),
+            col("b").not_like(lit("x%")),
+            col("b").in_list(vec![lit("x"), lit("y")], false),
+            col("b").between(lit("a"), lit("m")),
+            col("n").gt(lit(3)).and(col("b").eq(lit("x"))),
+        ] {
+            assert_eq!(filter_pushdown(&f, OTHER), Inexact, "{f}");
+        }
+        for f in [
+            col("n").gt(lit(3)),
+            col("n").in_list(vec![lit(1), lit(2)], true),
+            col("b").is_null(),
+            col("n").between(lit(1), lit(9)),
+        ] {
+            assert_eq!(filter_pushdown(&f, OTHER), Exact, "{f}");
+        }
     }
 
     #[test]
@@ -513,26 +634,52 @@ mod tests {
             Box::new(lit("2026-01-01")),
             DataType::Timestamp(datafusion::arrow::datatypes::TimeUnit::Microsecond, None),
         ));
-        let mut sqlite = DriverConfig::default();
-        sqlite.data_source.database = Some(":memory:".to_string());
+        let date = lit(ScalarValue::Date32(Some(20454)));
         let drivers = [
-            ("postgres", DriverConfig::default(), "\"d\""),
-            ("clickhouse", DriverConfig::default(), "\"d\""),
-            ("sqlite", sqlite, "\"d\""),
-            ("mysql", DriverConfig::default(), "`d`"),
+            ("postgres", "\"d\""),
+            ("clickhouse", "\"d\""),
+            ("sqlite", "\"d\""),
+            ("mysql", "`d`"),
         ];
-        for (db_type, config, d) in drivers {
+        for (db_type, d) in drivers {
+            // `CUBEJS_DB_TYPE` names the dialect, as in `DriverConfig::from_env`.
+            let mut config = DriverConfig::default();
+            config.data_source.db_type = Some(db_type.to_string());
+            if db_type == "sqlite" {
+                config.data_source.database = Some(":memory:".to_string());
+            }
             let driver = DriverFactory::create(db_type, config).unwrap();
+            let dialect = SourceDialect::of(driver.as_ref());
             let q = driver.quote_identifier("s");
             let t = driver.quote_identifier("t");
             for filter in [col("d").gt_eq(ts.clone()), col("d").gt_eq(cast.clone())] {
-                assert!(translatable(&filter), "{db_type}: {filter}");
-                assert_eq!(
-                    pushdown_sql(driver.as_ref(), "s", "t", &["d"], &[filter], None),
-                    format!("SELECT {d} FROM {q}.{t} WHERE {d} >= '2026-01-01 00:00:00.000000'"),
-                    "{db_type}"
-                );
+                let sql = pushdown_sql(driver.as_ref(), "s", "t", &["d"], &[filter.clone()], None);
+                if db_type == "sqlite" {
+                    // SQLite compares the stored text: '2026-01-01 00:00:00'
+                    // sorts before '2026-01-01 00:00:00.000000'.
+                    assert_eq!(dialect, SourceDialect::Sqlite);
+                    assert!(!translatable(&filter, dialect), "{filter}");
+                    assert_eq!(sql, format!("SELECT {d} FROM {q}.{t}"));
+                } else {
+                    assert_eq!(dialect, SourceDialect::Other, "{db_type}");
+                    assert_eq!(
+                        filter_pushdown(&filter, dialect),
+                        TableProviderFilterPushDown::Exact
+                    );
+                    assert_eq!(
+                        sql,
+                        format!(
+                            "SELECT {d} FROM {q}.{t} WHERE {d} >= '2026-01-01 00:00:00.000000'"
+                        ),
+                        "{db_type}"
+                    );
+                }
             }
+            assert_eq!(
+                translatable(&col("d").eq(date.clone()), dialect),
+                db_type != "sqlite",
+                "{db_type}"
+            );
             driver.release().await.unwrap();
         }
     }
@@ -547,23 +694,30 @@ mod tests {
             Arc::new(|args| Ok(args[0].clone())),
         );
         let filter = upper.call(vec![col("b")]).eq(lit("X"));
-        assert!(!translatable(&filter));
+        assert!(!translatable(&filter, OTHER));
         // Neither is arithmetic, a column against a column, nor a backslash
         // string (escaping differs between databases).
-        assert!(!translatable(&(col("n") + lit(1)).gt(lit(3))));
-        assert!(!translatable(&col("a").eq(col("b"))));
-        assert!(!translatable(&col("a").eq(lit("a\\b"))));
-        assert!(!translatable(&col("a").ilike(lit("x%"))));
+        assert!(!translatable(&(col("n") + lit(1)).gt(lit(3)), OTHER));
+        assert!(!translatable(&col("a").eq(col("b")), OTHER));
+        assert!(!translatable(&col("a").eq(lit("a\\b")), OTHER));
+        assert!(!translatable(&col("a").ilike(lit("x%")), OTHER));
         // One untranslatable side makes the whole AND/OR untranslatable.
-        assert!(!translatable(&col("a").eq(lit("x")).and(filter.clone())));
+        assert!(!translatable(
+            &col("a").eq(lit("x")).and(filter.clone()),
+            OTHER
+        ));
 
         let driver = Arc::new(FakeDriver::new(vec![]));
         let table = SourceTable::new("pg", "public", "t", driver, columns());
-        let ok = col("b").eq(lit("x"));
+        let string = col("b").eq(lit("x"));
+        let number = col("n").gt(lit(3));
         assert_eq!(
-            table.supports_filters_pushdown(&[&filter, &ok]).unwrap(),
+            table
+                .supports_filters_pushdown(&[&filter, &string, &number])
+                .unwrap(),
             vec![
                 TableProviderFilterPushDown::Unsupported,
+                TableProviderFilterPushDown::Inexact,
                 TableProviderFilterPushDown::Exact
             ]
         );
@@ -579,6 +733,10 @@ mod tests {
 
         let driver = Arc::new(FakeDriver::new(vec![]));
         let ctx = context(driver.clone());
+        run(&ctx, "SELECT a FROM t WHERE n > 3 LIMIT 5")
+            .await
+            .unwrap();
+        // An Inexact (string) filter stays above the scan too.
         run(&ctx, "SELECT a FROM t WHERE b = 'x' LIMIT 5")
             .await
             .unwrap();
@@ -588,7 +746,8 @@ mod tests {
         assert_eq!(
             driver.sql(),
             vec![
-                d.wrap_query_with_limit(r#"SELECT "a" FROM "public"."t" WHERE "b" = 'x'"#, 5),
+                d.wrap_query_with_limit(r#"SELECT "a" FROM "public"."t" WHERE "n" > 3"#, 5),
+                r#"SELECT "a", "b" FROM "public"."t" WHERE "b" = 'x'"#.to_string(),
                 r#"SELECT "a", "n" FROM "public"."t""#.to_string(),
             ]
         );
@@ -618,12 +777,13 @@ mod tests {
 
         let err = run(&ctx, "SELECT a FROM t").await.unwrap_err();
 
-        assert!(
-            err.to_string().contains(
+        match err.find_root() {
+            DataFusionError::External(e) => assert_eq!(
+                e.to_string(),
                 "Federação: a conexão bossa falhou ao ler dfos.fibercable: \
                  relation \"fibercable\" does not exist"
             ),
-            "{err}"
-        );
+            other => panic!("expected an External error, got {other:?}"),
+        }
     }
 }
