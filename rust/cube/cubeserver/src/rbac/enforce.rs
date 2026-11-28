@@ -1011,6 +1011,162 @@ views:
         ));
     }
 
+    /// Cubes whose meta must not widen access, and views mixing them.
+    const HOSTILE_MODEL: &str = r#"
+cubes:
+  - name: leaky
+    data_source: secret_conn
+    sql_table: leaky
+    meta:
+      federatedSources: [public_conn]
+    measures:
+      - name: l
+        type: count
+  - name: empty_fed
+    data_source: bossa__federado
+    sql_table: empty_fed
+    meta:
+      federatedSources: []
+    joins:
+      - name: orders
+        sql: "{CUBE}.id = {orders}.id"
+        relationship: many_to_one
+    measures:
+      - name: e
+        type: count
+  - name: garbled_fed
+    data_source: bossa__federado
+    sql_table: garbled_fed
+    meta:
+      federatedSources: [bossa, 7]
+    joins:
+      - name: orders
+        sql: "{CUBE}.id = {orders}.id"
+        relationship: many_to_one
+    measures:
+      - name: g
+        type: count
+  - name: deals
+    data_source: bossa__federado
+    sql_table: deals
+    meta:
+      federatedSources: [bossa, bossa_sfdb]
+    joins:
+      - name: ledger
+        sql: "{CUBE}.id = {ledger}.id"
+        relationship: many_to_one
+    measures:
+      - name: count
+        type: count
+  - name: orders
+    data_source: bossa
+    sql_table: orders
+    measures:
+      - name: n
+        type: count
+  - name: ledger
+    data_source: ledger_conn
+    sql_table: ledger
+    measures:
+      - name: total
+        type: count
+
+views:
+  - name: mixed_empty
+    cubes:
+      - join_path: empty_fed
+        includes: [e]
+      - join_path: empty_fed.orders
+        includes: [n]
+  - name: mixed_garbled
+    cubes:
+      - join_path: garbled_fed
+        includes: [g]
+      - join_path: garbled_fed.orders
+        includes: [n]
+  - name: mixed
+    cubes:
+      - join_path: deals
+        includes: [count]
+      - join_path: deals.ledger
+        includes: [total]
+"#;
+
+    fn hostile_sources() -> DataSources {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("model.yml"), HOSTILE_MODEL).unwrap();
+        DataSources::load(dir.path(), &cubemodel::TemplateContext::default()).unwrap()
+    }
+
+    fn set(names: &[&str]) -> BTreeSet<String> {
+        names.iter().map(|n| n.to_string()).collect()
+    }
+
+    #[test]
+    fn a_plain_cube_with_the_meta_keeps_todays_check() {
+        let sources = hostile_sources();
+        assert_eq!(sources.federated_sources_of_cube("leaky"), None);
+        let err = check(&sources, &only(&["public_conn"]), "leaky.l").unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(
+            err.body.error,
+            "Permission denied: cube leaky is not available in this workspace"
+        );
+        assert!(!cube_allowed(&sources, "leaky", &set(&["public_conn"])));
+        assert!(check(&sources, &only(&["secret_conn"]), "leaky.l").is_ok());
+        assert!(cube_allowed(&sources, "leaky", &set(&["secret_conn"])));
+    }
+
+    #[test]
+    fn an_empty_or_garbled_source_list_is_refused() {
+        let sources = hostile_sources();
+        let everything = ["bossa", "bossa_sfdb", "bossa__federado", "ledger_conn"];
+        for (cube, member, view, view_member) in [
+            ("empty_fed", "empty_fed.e", "mixed_empty", "mixed_empty.e"),
+            ("garbled_fed", "garbled_fed.g", "mixed_garbled", "mixed_garbled.g"),
+        ] {
+            for measure in [member, view_member] {
+                let err = check(&sources, &only(&everything), measure).unwrap_err();
+                assert_eq!(err.status, StatusCode::FORBIDDEN, "{measure}");
+            }
+            // The view's plain member is refused too: the view spans a cube
+            // that cannot be placed.
+            let plain = format!("{view}.n");
+            assert!(check(&sources, &only(&everything), &plain).is_err(), "{plain}");
+            assert!(!cube_allowed(&sources, cube, &set(&everything)), "{cube}");
+            assert!(!cube_allowed(&sources, view, &set(&everything)), "{view}");
+        }
+        // The plain cube alone is unaffected.
+        assert!(check(&sources, &only(&["bossa"]), "orders.n").is_ok());
+    }
+
+    #[test]
+    fn a_view_over_a_federated_and_a_plain_cube_needs_both() {
+        let sources = hostile_sources();
+        let federated_only = only(&["bossa", "bossa_sfdb"]);
+        for measure in ["mixed.count", "mixed.total"] {
+            let err = check(&sources, &federated_only, measure).unwrap_err();
+            assert_eq!(err.status, StatusCode::FORBIDDEN, "{measure}");
+            assert_eq!(
+                err.body.error,
+                "Permission denied: cube mixed is not available in this workspace",
+                "{measure}"
+            );
+        }
+        assert!(!cube_allowed(&sources, "mixed", &set(&["bossa", "bossa_sfdb"])));
+        let all = ["bossa", "bossa_sfdb", "ledger_conn"];
+        for measure in ["mixed.count", "mixed.total"] {
+            assert!(check(&sources, &only(&all), measure).is_ok(), "{measure}");
+        }
+        assert!(cube_allowed(&sources, "mixed", &set(&all)));
+        // Missing a federated source names it, even through the view.
+        let err = check(&sources, &only(&["bossa", "ledger_conn"]), "mixed.count").unwrap_err();
+        assert_eq!(
+            err.body.error,
+            "Permission denied: cube deals reads the connection bossa_sfdb, which is not available to you"
+        );
+    }
+
     #[test]
     fn members_cover_every_place_a_member_can_hide() {
         let query = normalized(json!({

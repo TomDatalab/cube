@@ -462,7 +462,11 @@ pub struct DataSources {
     /// What each member reads, for the role restrictions.
     graph: MemberGraph,
     /// Federated cube → the connections it reads (`meta.federatedSources`).
+    /// Only cubes whose data source is a federated one are listed.
     federated: HashMap<String, BTreeSet<String>>,
+    /// Federated cubes whose source list is missing, empty or not all
+    /// strings: they cannot be placed, so access to them is refused.
+    unplaceable: BTreeSet<String>,
 }
 
 impl DataSources {
@@ -484,26 +488,44 @@ impl DataSources {
             })
             .collect();
 
-        let federated = model
-            .cube_list()
-            .into_iter()
-            .filter(|cube| !cube.is_view)
-            .filter_map(|cube| {
-                let sources = cube.meta.as_ref()?.get("federatedSources")?.as_array()?;
-                let sources: BTreeSet<String> = sources
+        // Only a cube on a federated data source reads other connections:
+        // the meta of any other cube never widens what it needs.
+        let mut federated = HashMap::new();
+        let mut unplaceable = BTreeSet::new();
+        for cube in model.cube_list().into_iter().filter(|cube| !cube.is_view) {
+            let Some(data_source) = cube.data_source.as_deref() else {
+                continue;
+            };
+            if !is_federated_data_source(data_source) {
+                continue;
+            }
+            let listed = cube
+                .meta
+                .as_ref()
+                .and_then(|meta| meta.get("federatedSources"))
+                .and_then(Value::as_array);
+            let sources: Option<BTreeSet<String>> = listed.and_then(|listed| {
+                listed
                     .iter()
-                    .filter_map(Value::as_str)
-                    .map(str::to_string)
-                    .collect();
-                Some((cube.name.clone(), sources))
-            })
-            .collect();
+                    .map(|source| source.as_str().map(str::to_string))
+                    .collect()
+            });
+            match sources {
+                Some(sources) if !sources.is_empty() => {
+                    federated.insert(cube.name.clone(), sources);
+                }
+                _ => {
+                    unplaceable.insert(cube.name.clone());
+                }
+            }
+        }
 
         Ok(Self {
             members: cubesqlbridge::member_to_data_source(&model),
             cubes,
             graph: MemberGraph::build(&model),
             federated,
+            unplaceable,
         })
     }
 
@@ -530,10 +552,15 @@ impl DataSources {
 
     /// The connections one member reads: those of its federated cube, else
     /// its data source. `None` when the model cannot place it.
+    /// A member of a federated cube without a usable source list is `None`.
     pub fn connections_of(&self, name: &str) -> Option<BTreeSet<String>> {
         let data_source = self.data_source_of(name)?;
+        let cube = self.source_cube_of(name);
+        if self.unplaceable.contains(cube) {
+            return None;
+        }
         Some(
-            self.federated_sources_of_cube(self.source_cube_of(name))
+            self.federated_sources_of_cube(cube)
                 .cloned()
                 .unwrap_or_else(|| BTreeSet::from([data_source.to_string()])),
         )
@@ -541,21 +568,27 @@ impl DataSources {
 
     /// [`Self::data_sources_of_cube`] with each federated cube's data source
     /// replaced by the connections it reads: what access to the cube or
-    /// view needs. Empty for a name the model does not know.
+    /// view needs. Empty for a name the model does not know, and for a
+    /// cube (or a view over one) that cannot be placed: nothing allows it.
     pub fn connections_of_cube(&self, cube: &str) -> BTreeSet<String> {
         if let Some(data_source) = self.cubes.get(cube) {
+            if self.unplaceable.contains(cube) {
+                return BTreeSet::new();
+            }
             return self
                 .federated_sources_of_cube(cube)
                 .cloned()
                 .unwrap_or_else(|| BTreeSet::from([data_source.clone()]));
         }
         let prefix = format!("{cube}.");
-        self.members
-            .keys()
-            .filter(|member| member.starts_with(&prefix))
-            .filter_map(|member| self.connections_of(member))
-            .flatten()
-            .collect()
+        let mut out = BTreeSet::new();
+        for member in self.members.keys().filter(|m| m.starts_with(&prefix)) {
+            match self.connections_of(member) {
+                Some(reads) => out.extend(reads),
+                None => return BTreeSet::new(),
+            }
+        }
+        out
     }
 
     /// The member dependency graph of the same model.
@@ -634,6 +667,15 @@ impl DataSources {
                 })
             }
         }
+    }
+}
+
+/// Whether `data_source` is a federated one: the type the orchestrator
+/// declares for it, or its `__federado` name when nothing is declared.
+fn is_federated_data_source(data_source: &str) -> bool {
+    match crate::orchestrator_adapter::declared_db_type(data_source) {
+        Some(db_type) => db_type == crate::rbac::federation::FEDERATED_DB_TYPE,
+        None => crate::rbac::federation::is_federated_name(data_source),
     }
 }
 
