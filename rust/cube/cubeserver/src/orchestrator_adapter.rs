@@ -14,9 +14,12 @@ use cubeorch::api::{LoadOutcome, LoadService, OrchestratorApi, QueryCompilerFn};
 use cubeorch::types::QueryBody;
 use cubeorch::{OrchError, QueryOrchestrator, QueryOrchestratorOptions};
 use serde_json::{json, Value};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use crate::error::ApiError;
+use crate::rbac::federation::{
+    federation_env, is_federated_name, FEDERATED_DB_TYPE, FEDERATION_SOURCES_VAR,
+};
 use crate::planner_adapter::PlannerQueryService;
 use crate::services::{NormalizedRequest, QueryService, RequestContext};
 
@@ -41,7 +44,7 @@ static DECLARED: OnceLock<DeclaredDataSources> = OnceLock::new();
 /// variable it stands for; a variable that is set still wins, as it does in
 /// `cube.yml` itself.
 pub fn declare_data_sources(config: &CubeConfig) {
-    let declared = declared(config, HashMap::new(), false);
+    let declared = declared(config, HashMap::new(), &BTreeMap::new(), false);
     // A second call (a test, say) keeps the first; the file is read once.
     let _ = DECLARED.set(declared);
 }
@@ -49,20 +52,43 @@ pub fn declare_data_sources(config: &CubeConfig) {
 /// Like [`declare_data_sources`] for the data sources RBAC holds: `extra` is
 /// every stored setting as the variable a driver reads (driver-specific ones
 /// included), and the declared values win over the process environment.
-pub fn declare_data_sources_from_rbac(config: &CubeConfig, extra: HashMap<String, String>) {
-    let _ = DECLARED.set(declared(config, extra, true));
+/// `federated` is each organization's federated data source with its
+/// connections ([`crate::rbac::federation::federated_sources`]): declared
+/// too, though neither `cube.yml` nor RBAC's tables hold them.
+pub fn declare_data_sources_from_rbac(
+    config: &CubeConfig,
+    extra: HashMap<String, String>,
+    federated: &BTreeMap<String, Vec<String>>,
+) {
+    let _ = DECLARED.set(declared(config, extra, federated, true));
 }
 
 fn declared(
     config: &CubeConfig,
     extra: HashMap<String, String>,
+    federated: &BTreeMap<String, Vec<String>>,
     authoritative: bool,
 ) -> DeclaredDataSources {
     let mut env = extra;
     let mut db_types = HashMap::new();
 
-    let names: Vec<&str> = config.data_sources.keys().map(String::as_str).collect();
+    // A real data source keeps its name: a federated one never shadows it.
+    let federated: BTreeMap<String, Vec<String>> = federated
+        .iter()
+        .filter(|(name, _)| !config.data_sources.contains_key(*name))
+        .map(|(name, sources)| (name.clone(), sources.clone()))
+        .collect();
+    let names: Vec<&str> = config
+        .data_sources
+        .keys()
+        .chain(federated.keys())
+        .map(String::as_str)
+        .collect();
     env.insert("CUBEJS_DATASOURCES".to_string(), names.join(","));
+    env.extend(federation_env(&federated));
+    for name in federated.keys() {
+        db_types.insert(name.clone(), FEDERATED_DB_TYPE.to_string());
+    }
 
     for (name, source) in &config.data_sources {
         let mut set = |var: &str, value: Option<String>| {
@@ -156,29 +182,86 @@ fn declared_lookup(
 }
 
 /// Builds a driver per data source name, as `driverFactory` did in `cube.js`.
+///
+/// A `federated` data source is built here, not by `cubedriver`'s factory:
+/// a `FederatedDriver` over the connections its
+/// `CUBEJS_DS_<NAME>_FEDERATION_SOURCES` lists, each child made by this same
+/// factory.
 pub fn driver_factory() -> cubeorch::DriverFactory {
-    Arc::new(|data_source: String| {
-        Box::pin(async move {
-            let source = if data_source == "default" {
-                None
-            } else {
-                Some(data_source.as_str())
-            };
+    driver_factory_over(Arc::new(DeclaredEnv))
+}
 
-            let config = DriverConfig::from_env_source(&DeclaredEnv, source, false)
-                .map_err(|e| OrchError::Driver(e.to_string()))?;
-            let db_type = config.data_source.db_type.clone().ok_or_else(|| {
-                OrchError::Driver(format!(
-                    "CUBEJS_DB_TYPE is not set for the {data_source} data source"
-                ))
-            })?;
-
-            let driver: Arc<dyn Driver> = DriverBuilder::create(&db_type, config)
-                .map_err(|e| OrchError::Driver(e.to_string()))?;
-
-            Ok(driver)
-        })
+fn driver_factory_over(env: Arc<dyn EnvSource>) -> cubeorch::DriverFactory {
+    Arc::new(move |data_source: String| {
+        let env = env.clone();
+        Box::pin(async move { make_driver(env, &data_source) })
     })
+}
+
+fn make_driver(env: Arc<dyn EnvSource>, data_source: &str) -> Result<Arc<dyn Driver>, OrchError> {
+    let source = if data_source == "default" {
+        None
+    } else {
+        Some(data_source)
+    };
+
+    // `from_env_source` sets `data_source.db_type`, which a federated
+    // driver needs of each child (its pushdown depends on it).
+    let config = DriverConfig::from_env_source(env.as_ref(), source, false)
+        .map_err(|e| OrchError::Driver(e.to_string()))?;
+    let db_type = config.data_source.db_type.clone().ok_or_else(|| {
+        OrchError::Driver(format!(
+            "CUBEJS_DB_TYPE is not set for the {data_source} data source"
+        ))
+    })?;
+
+    #[cfg(feature = "federation")]
+    if db_type == FEDERATED_DB_TYPE {
+        return Ok(federated_driver(env, data_source, config));
+    }
+
+    let driver: Arc<dyn Driver> = DriverBuilder::create(&db_type, config)
+        .map_err(|e| OrchError::Driver(e.to_string()))?;
+
+    Ok(driver)
+}
+
+/// The connections `CUBEJS_DS_<NAME>_FEDERATION_SOURCES` lists for the
+/// federated data source `name`. A federated data source listed there is
+/// left out: one never reads another (nor itself).
+#[cfg_attr(not(feature = "federation"), allow(dead_code))]
+fn federation_sources_of(env: &dyn EnvSource, name: &str) -> Vec<String> {
+    let listed = env
+        .get(&key_by_data_source(FEDERATION_SOURCES_VAR, name))
+        .unwrap_or_default();
+    let mut sources: Vec<String> = listed
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .filter(|s| {
+            !is_federated_name(s)
+                && env.get(&key_by_data_source("CUBEJS_DB_TYPE", s)).as_deref()
+                    != Some(FEDERATED_DB_TYPE)
+        })
+        .map(str::to_string)
+        .collect();
+    sources.sort();
+    sources.dedup();
+    sources
+}
+
+#[cfg(feature = "federation")]
+fn federated_driver(env: Arc<dyn EnvSource>, name: &str, config: DriverConfig) -> Arc<dyn Driver> {
+    use cubedriver::federation::{memory_mb_from_env, ChildFactory, FederatedDriver};
+
+    let sources = federation_sources_of(env.as_ref(), name);
+    let children: ChildFactory = Arc::new(move |connection: String| {
+        let env = env.clone();
+        Box::pin(async move {
+            make_driver(env, &connection).map_err(|e| cubedriver::DriverError::Config(e.to_string()))
+        })
+    });
+    Arc::new(FederatedDriver::new(config, sources, children, memory_mb_from_env()))
 }
 
 /// Serves `/v1/load` (orchestrated) and delegates `/v1/sql` and
@@ -478,5 +561,108 @@ mod declared_lookup_tests {
         // Without RBAC the environment still provides it.
         let d = declared(false);
         assert_eq!(declared_lookup(Some(&d), "CUBEJS_DB_SCHEMA", process).as_deref(), Some("left-in-dotenv"));
+    }
+}
+
+#[cfg(test)]
+mod federated_tests {
+    use super::*;
+    use cubeconfig::Env;
+    use cubedriver::QueryOptions;
+
+    /// What [`DeclaredEnv`] reads, over `declared` alone.
+    struct Over(DeclaredDataSources);
+
+    impl EnvSource for Over {
+        fn get(&self, key: &str) -> Option<String> {
+            declared_lookup(Some(&self.0), key, |_| None)
+        }
+    }
+
+    /// `bossa` and `bossa_sfdb` (Postgres, nothing listening) and the
+    /// organization's federated data source over both.
+    fn declared_with_federation() -> DeclaredDataSources {
+        let env = Env::new()
+            .with("CUBEJS_DB_TYPE", "postgres")
+            .with("CUBEJS_DB_HOST", "127.0.0.1")
+            .with("CUBEJS_DB_PORT", "1");
+        let mut config = CubeConfig::from_env_with(&env).unwrap();
+        let default = config.data_sources.shift_remove("default").unwrap();
+        for name in ["bossa", "bossa_sfdb"] {
+            let mut ds = default.clone();
+            ds.name = name.to_string();
+            config.data_sources.insert(name.to_string(), ds);
+        }
+        let federated: BTreeMap<String, Vec<String>> = [(
+            "bossa__federado".to_string(),
+            vec!["bossa".to_string(), "bossa_sfdb".to_string()],
+        )]
+        .into();
+        declared(&config, HashMap::new(), &federated, true)
+    }
+
+    #[test]
+    fn the_federated_data_source_is_declared_with_the_others() {
+        let d = declared_with_federation();
+        assert_eq!(d.env["CUBEJS_DATASOURCES"], "bossa,bossa_sfdb,bossa__federado");
+        assert_eq!(d.db_types["bossa__federado"], "federated");
+        assert_eq!(d.db_types["bossa"], "postgres");
+        let env = Over(d);
+        assert_eq!(
+            env.get("CUBEJS_DS_BOSSA__FEDERADO_FEDERATION_SOURCES").as_deref(),
+            Some("bossa,bossa_sfdb")
+        );
+    }
+
+    #[test]
+    fn a_federated_name_listed_as_a_source_is_ignored() {
+        let mut d = declared_with_federation();
+        d.env.insert(
+            "CUBEJS_DS_BOSSA__FEDERADO_FEDERATION_SOURCES".to_string(),
+            "bossa_sfdb,bossa__federado,bossa,outra__federado".to_string(),
+        );
+        assert_eq!(federation_sources_of(&Over(d), "bossa__federado"), ["bossa", "bossa_sfdb"]);
+    }
+
+    #[tokio::test]
+    async fn a_child_carries_its_db_type() {
+        let factory = driver_factory_over(Arc::new(Over(declared_with_federation())));
+        let child = factory("bossa".to_string()).await.unwrap();
+        assert_eq!(child.config().data_source.db_type.as_deref(), Some("postgres"));
+    }
+
+    #[cfg(feature = "federation")]
+    #[tokio::test]
+    async fn the_driver_factory_builds_a_federated_driver() {
+        let factory = driver_factory_over(Arc::new(Over(declared_with_federation())));
+        let driver = factory("bossa__federado".to_string()).await.unwrap();
+        assert_eq!(driver.config().data_source.db_type.as_deref(), Some("federated"));
+
+        let query = |sql: &'static str| {
+            let driver = driver.clone();
+            async move {
+                driver
+                    .query(sql, &[], &QueryOptions::default())
+                    .await
+                    .unwrap_err()
+                    .to_string()
+            }
+        };
+        // Only the organization's connections, never a federated one.
+        assert_eq!(
+            query(r#"SELECT * FROM "sofiadb"."public"."t""#).await,
+            "Federação: a conexão sofiadb não faz parte da organização"
+        );
+        assert_eq!(
+            query(r#"SELECT * FROM "bossa__federado"."public"."t""#).await,
+            "Federação: a conexão bossa__federado não faz parte da organização"
+        );
+        // A listed connection is built by this factory (typed, so the
+        // federated driver takes it) and read: nothing listens on port 1.
+        let failure = query(r#"SELECT * FROM "bossa"."public"."t""#).await;
+        assert!(
+            failure.starts_with("Federação: a conexão bossa falhou ao ler public.t: "),
+            "{failure}"
+        );
     }
 }

@@ -592,7 +592,9 @@ async fn connectors_lists_what_this_build_can_connect_to() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     let list = body["connectors"].as_array().expect("a list");
-    assert_eq!(list.len(), cubedriver::KNOWN_DB_TYPES.len());
+    // All but `federated`, which the server makes itself.
+    assert_eq!(list.len(), cubedriver::KNOWN_DB_TYPES.len() - 1);
+    assert!(!list.iter().any(|c| c["type"] == "federated"));
 
     let postgres = list
         .iter()

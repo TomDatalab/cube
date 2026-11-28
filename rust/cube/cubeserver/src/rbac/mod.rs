@@ -9,6 +9,7 @@ pub mod ddl;
 pub mod dialects;
 pub mod dependencies;
 pub mod enforce;
+pub mod federation;
 pub mod fake;
 pub mod handlers;
 pub mod identity;

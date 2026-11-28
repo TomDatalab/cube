@@ -12,7 +12,10 @@ path = "src/main.rs"
 [features]
 default = ["all-drivers"]
 # Every CUBEJS_DB_TYPE (cubedriver's default feature set).
-all-drivers = ["cubedriver/default"]
+all-drivers = ["cubedriver/default", "federation"]
+# One federated data source per organization (DataFusion over its
+# connections); without it a `federated` data source fails to build.
+federation = ["cubedriver/federation"]
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std"] }

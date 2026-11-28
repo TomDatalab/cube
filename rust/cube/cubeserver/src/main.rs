@@ -126,6 +126,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     cubeserver::orchestrator_adapter::declare_data_sources_from_rbac(
                         &cube_config,
                         report.env,
+                        &report.federated,
                     );
                 }
                 Err(message) => {

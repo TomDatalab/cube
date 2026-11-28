@@ -1461,3 +1461,36 @@ db_test!(cube_models_crud, |store, _url| {
     assert!(store.delete_organization(o.id).await.unwrap());
     assert!(store.cube_model(m2.id).await.unwrap().is_none());
 });
+
+db_test!(each_organization_with_connections_gets_a_federated_data_source, |store, _url| {
+    use bootstrap_support::*;
+    use cubeserver::rbac::bootstrap::data_sources_from_rbac;
+    use cubeserver::rbac::data_sources::save;
+    let bossa = store.create_organization("Bossa", "bossa-nova", "admin").await.unwrap();
+    // An organization without connections has none.
+    store.create_organization("Empty", "empty", "admin").await.unwrap();
+    for name in ["bossa", "bossa_sfdb"] {
+        save(&store, &key(), name, &pg_vars("pw")).await.unwrap();
+        store.create_connection(name, bossa.id, ConnectionOrigin::Created).await.unwrap();
+    }
+    // A connection row without settings has no driver: left out.
+    store.create_connection("orphan", bossa.id, ConnectionOrigin::Created).await.unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("cube.yml"), "version: 1\nmodel_path: model\n").unwrap();
+    let mut config = cubeconfig::CubeConfig::load_declared(dir.path(), &cubeconfig::Env::new()).unwrap();
+
+    let report = data_sources_from_rbac(&store, &key(), &mut config, None, &cubeconfig::Env::new())
+        .await
+        .unwrap();
+    let expected: std::collections::BTreeMap<String, Vec<String>> = [(
+        "bossa_nova__federado".to_string(),
+        vec!["bossa".to_string(), "bossa_sfdb".to_string()],
+    )]
+    .into();
+    assert_eq!(report.federated, expected);
+    // Not a stored data source: neither in the config nor in RBAC's list.
+    assert!(!config.data_sources.contains_key("bossa_nova__federado"));
+    assert!(!report.env.keys().any(|k| k.contains("FEDERADO")), "{report:?}");
+    let names: Vec<String> = store.data_sources().await.unwrap().into_iter().map(|r| r.name).collect();
+    assert_eq!(names, ["bossa", "bossa_sfdb"]);
+});
