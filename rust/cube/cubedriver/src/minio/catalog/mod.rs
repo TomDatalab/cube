@@ -2,6 +2,7 @@
 //! the header fields read with ranged requests (never the whole object).
 
 pub mod segy;
+pub mod tdms;
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};

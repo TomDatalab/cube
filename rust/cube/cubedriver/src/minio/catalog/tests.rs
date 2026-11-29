@@ -109,3 +109,153 @@ fn split_name_and_format() {
     assert_eq!(format_of_extension("he5"), "hdf5");
     assert_eq!(format_of_extension("dat"), "file");
 }
+
+/// Property value of a TDMS fixture.
+pub(super) enum TdmsValue {
+    F64(f64),
+    I32(i32),
+    Str(String),
+    Time(chrono::DateTime<Utc>),
+}
+
+/// Builds a little-endian single-segment TDMS file (no raw data bytes, only
+/// the metadata): a root object with `props_root`, one group and `channels`
+/// channels, each with a raw index of `samples` f64 values. Reused by the
+/// folder builder tests.
+pub(super) fn tdms(props_root: &[(&str, TdmsValue)], channels: usize, samples: u64) -> Vec<u8> {
+    fn string(b: &mut Vec<u8>, s: &str) {
+        b.extend((s.len() as u32).to_le_bytes());
+        b.extend(s.as_bytes());
+    }
+    let mut m = Vec::new();
+    m.extend((channels as u32 + 2).to_le_bytes());
+    // Root.
+    string(&mut m, "/");
+    m.extend(0xFFFF_FFFFu32.to_le_bytes());
+    m.extend((props_root.len() as u32).to_le_bytes());
+    for (name, v) in props_root {
+        string(&mut m, name);
+        match v {
+            TdmsValue::F64(x) => {
+                m.extend(10u32.to_le_bytes());
+                m.extend(x.to_le_bytes());
+            }
+            TdmsValue::I32(x) => {
+                m.extend(3u32.to_le_bytes());
+                m.extend(x.to_le_bytes());
+            }
+            TdmsValue::Str(s) => {
+                m.extend(0x20u32.to_le_bytes());
+                string(&mut m, s);
+            }
+            TdmsValue::Time(t) => {
+                let epoch = Utc.with_ymd_and_hms(1904, 1, 1, 0, 0, 0).unwrap();
+                m.extend(0x44u32.to_le_bytes());
+                m.extend(0u64.to_le_bytes()); // fraction
+                m.extend((*t - epoch).num_seconds().to_le_bytes());
+            }
+        }
+    }
+    // Group.
+    string(&mut m, "/'Group'");
+    m.extend(0xFFFF_FFFFu32.to_le_bytes());
+    m.extend(0u32.to_le_bytes());
+    for c in 0..channels {
+        string(&mut m, &format!("/'Group'/'Ch{c}'"));
+        m.extend(20u32.to_le_bytes()); // index length: type + dim + count
+        m.extend(10u32.to_le_bytes()); // f64
+        m.extend(1u32.to_le_bytes());
+        m.extend(samples.to_le_bytes());
+        m.extend(0u32.to_le_bytes());
+    }
+    let mut b = b"TDSm".to_vec();
+    b.extend((1u32 << 1 | 1 << 2 | 1 << 3).to_le_bytes()); // metadata, new obj list, raw data
+    b.extend(4713u32.to_le_bytes());
+    b.extend((m.len() as u64).to_le_bytes()); // next segment: no raw data
+    b.extend((m.len() as u64).to_le_bytes()); // raw data offset
+    b.extend(m);
+    b
+}
+
+#[tokio::test]
+async fn tdms_reads_vendor_properties() {
+    let start = Utc.with_ymd_and_hms(2021, 11, 1, 0, 0, 0).unwrap();
+    let props = [
+        ("SamplingFrequency[Hz]", TdmsValue::F64(1000.0)),
+        ("SpatialResolution[m]", TdmsValue::F64(1.02)),
+        ("GaugeLength", TdmsValue::F64(10.0)),
+        ("GPSTimeStamp", TdmsValue::Time(start)),
+        ("name", TdmsValue::Str("iDAS".into())),
+    ];
+    let h = tdms::read_header(&MemRanged(tdms(&props, 4, 30000)))
+        .await
+        .unwrap();
+    assert_eq!(h.sample_rate_hz, Some(1000.0));
+    assert_eq!(h.channel_spacing_m, Some(1.02));
+    assert_eq!(h.gauge_length_m, Some(10.0));
+    assert_eq!(h.start_time, Some(start));
+    assert_eq!(h.channel_count, Some(4));
+    assert_eq!(h.samples_per_trace, Some(30000));
+    assert_eq!(h.duration_s, Some(30.0));
+    assert_eq!(h.end_time, Some(start + chrono::Duration::seconds(30)));
+    assert_eq!(h.instrument.as_deref(), Some("iDAS"));
+    let j = h.json.unwrap();
+    assert_eq!(j["objects"]["/"]["GaugeLength"], 10.0);
+}
+
+#[tokio::test]
+async fn tdms_without_known_properties_still_counts_channels() {
+    let h = tdms::read_header(&MemRanged(tdms(&[], 3, 100)))
+        .await
+        .unwrap();
+    assert_eq!(h.channel_count, Some(3));
+    assert_eq!(h.sample_rate_hz, None);
+}
+
+#[tokio::test]
+async fn tdms_number_of_channels_property_wins() {
+    let props = [("NumberOfChannels", TdmsValue::I32(7))];
+    let h = tdms::read_header(&MemRanged(tdms(&props, 3, 100)))
+        .await
+        .unwrap();
+    assert_eq!(h.channel_count, Some(7));
+}
+
+#[tokio::test]
+async fn tdms_bad_tag_is_an_error() {
+    let mut b = tdms(&[], 1, 10);
+    b[..4].copy_from_slice(b"XXXX");
+    assert!(tdms::read_header(&MemRanged(b)).await.is_err());
+}
+
+#[tokio::test]
+async fn tdms_metadata_too_large_is_an_error() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    struct Counting(MemRanged, AtomicU64);
+    #[async_trait::async_trait]
+    impl Ranged for Counting {
+        fn size(&self) -> u64 {
+            self.0.size()
+        }
+        async fn read(&self, offset: u64, len: u64) -> crate::error::Result<Vec<u8>> {
+            let v = self.0.read(offset, len).await?;
+            self.1.fetch_add(v.len() as u64, Ordering::SeqCst);
+            Ok(v)
+        }
+    }
+    let mut b = tdms(&[], 1, 10);
+    b[20..28].copy_from_slice(&(HEADER_MAX_BYTES + 1).to_le_bytes());
+    b.resize(HEADER_MAX_BYTES as usize + 100, 0);
+    let r = Counting(MemRanged(b), AtomicU64::new(0));
+    assert!(tdms::read_header(&r).await.is_err());
+    assert!(r.1.load(Ordering::SeqCst) < 1024 * 1024);
+}
+
+#[tokio::test]
+async fn tdms_without_metadata_flag_gives_an_empty_header() {
+    // ToC without kTocMetaData: only the lead-in, header stays empty.
+    let mut b = tdms(&[], 1, 10);
+    b[4..8].copy_from_slice(&(1u32 << 3).to_le_bytes());
+    let h = tdms::read_header(&MemRanged(b)).await.unwrap();
+    assert_eq!(h, Header::default());
+}
