@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use cubemodel::ownership::{set_policy, OwnershipPolicy, Rejection};
 
+use super::federation;
 use super::store::{Search, Store, StoreError};
 use crate::app::AppState;
 use crate::error::ApiError;
@@ -18,7 +19,8 @@ use crate::error::ApiError;
 ///
 /// `data_source_names` are the data sources the deployment declares; those no
 /// connection claims belong to the platform. An organization without
-/// connections is in the policy with an empty set.
+/// connections is in the policy with an empty set; one with connections also
+/// holds its federated data source ([`federation::federated_name`]).
 pub async fn build_policy(
     store: &Store,
     data_source_names: &[String],
@@ -31,20 +33,37 @@ pub async fn build_policy(
         .iter()
         .map(|o| (o.id, o.slug.clone()))
         .collect();
-    let mut by_slug: BTreeMap<String, BTreeSet<String>> = organizations
-        .items
+    let slugs: Vec<String> = organizations.items.iter().map(|o| o.slug.clone()).collect();
+    let pairs: Vec<(String, String)> = connections
         .iter()
-        .map(|o| (o.slug.clone(), BTreeSet::new()))
+        .filter_map(|c| {
+            slug_of
+                .get(&c.organization_id)
+                .map(|slug| (c.name.clone(), slug.clone()))
+        })
         .collect();
-    let mut claimed: BTreeSet<&str> = BTreeSet::new();
-    for connection in &connections {
-        if let Some(slug) = slug_of.get(&connection.organization_id) {
-            by_slug
-                .entry(slug.clone())
-                .or_default()
-                .insert(connection.name.clone());
-            claimed.insert(&connection.name);
-        }
+    Ok(policy_of(&slugs, &pairs, data_source_names))
+}
+
+/// The policy for the organizations `slugs` and the `(connection, slug)`
+/// pairs; see [`build_policy`].
+fn policy_of(
+    slugs: &[String],
+    connections: &[(String, String)],
+    data_source_names: &[String],
+) -> OwnershipPolicy {
+    let mut by_slug: BTreeMap<String, BTreeSet<String>> =
+        slugs.iter().map(|s| (s.clone(), BTreeSet::new())).collect();
+    let mut claimed: BTreeSet<String> = BTreeSet::new();
+    for (name, slug) in connections {
+        // An organization with connections also holds its federated data
+        // source, as `federation::federated_sources` declares it.
+        let federated = federation::federated_name(slug);
+        let sources = by_slug.entry(slug.clone()).or_default();
+        sources.insert(name.clone());
+        sources.insert(federated.clone());
+        claimed.insert(name.clone());
+        claimed.insert(federated);
     }
     let platform = data_source_names
         .iter()
@@ -52,12 +71,12 @@ pub async fn build_policy(
         .cloned()
         .collect();
 
-    Ok(OwnershipPolicy {
+    OwnershipPolicy {
         organizations: by_slug,
         platform,
         // `set_policy` stamps the generation when it installs the policy.
         generation: 0,
-    })
+    }
 }
 
 /// Builds the policy, installs it, recompiles the models that are live and
@@ -258,5 +277,61 @@ mod tests {
         .await;
         assert!(result.is_err());
         assert!(state.request());
+    }
+
+    fn names(list: &[&str]) -> Vec<String> {
+        list.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn bossa_policy() -> OwnershipPolicy {
+        policy_of(
+            &names(&["bossa", "digital", "vazia"]),
+            &[
+                ("bossa".to_string(), "bossa".to_string()),
+                ("bossa_sfdb".to_string(), "bossa".to_string()),
+                ("sofiadb".to_string(), "digital".to_string()),
+            ],
+            // The deployment declares the federated sources too.
+            &names(&["default", "bossa", "bossa_sfdb", "sofiadb", "bossa__federado", "digital__federado"]),
+        )
+    }
+
+    fn rejections(file: &str, ds: &str) -> Vec<String> {
+        let yaml = format!("cubes:\n  - name: c\n    sql_table: t\n    data_source: {ds}\n");
+        let report = cubemodel::ModelLoader::new()
+            .check_sources_with_policy(&[(file.to_string(), yaml)], Some(&bossa_policy()));
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        report.rejected.into_iter().map(|r| r.message).collect()
+    }
+
+    #[test]
+    fn the_federated_source_is_a_connection_of_its_organization() {
+        let policy = bossa_policy();
+        assert!(policy.organizations["bossa"].contains("bossa__federado"));
+        assert!(policy.organizations["digital"].contains("digital__federado"));
+        // No connections, no federated source.
+        assert!(policy.organizations["vazia"].is_empty());
+        assert!(!policy.platform.contains("bossa__federado"));
+        assert_eq!(
+            policy.owner_of_data_source("bossa__federado"),
+            Some(cubemodel::ownership::Owner::Organization("bossa".into()))
+        );
+        assert!(rejections("bossa/c.yml", "bossa__federado").is_empty());
+    }
+
+    #[test]
+    fn another_organization_cannot_use_the_federated_source() {
+        assert_eq!(
+            rejections("digital/c.yml", "bossa__federado"),
+            ["data source bossa__federado is not a connection of digital"]
+        );
+    }
+
+    #[test]
+    fn the_platform_cannot_use_the_federated_source() {
+        assert_eq!(
+            rejections("_platform/c.yml", "bossa__federado"),
+            ["data source bossa__federado belongs to an organization; move this file to its folder"]
+        );
     }
 }
