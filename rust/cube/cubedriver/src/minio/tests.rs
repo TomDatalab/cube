@@ -321,3 +321,59 @@ fn a_folder_without_data_says_what_it_holds() {
     );
     assert_eq!(extensions_seen(&[]), "none");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_listing_answers_while_a_new_one_is_read() {
+    let server = MockServer::start(|r| s3_answer(&r.target)).await;
+    let c = config(&[
+        ("CUBEJS_DB_TYPE", "minio"),
+        ("CUBEJS_DB_MINIO_ENDPOINT", &server.endpoint),
+        ("CUBEJS_DB_USER", "stale"),
+    ])
+    .unwrap();
+    let driver = MinioDriver::new(c).unwrap();
+    let first = driver.cached_datasets().await.unwrap();
+    let read = listings(&server);
+    driver.age_listing();
+    // At once, with what was kept; the bucket is read behind it.
+    assert_eq!(driver.cached_datasets().await.unwrap(), first);
+    for _ in 0..100 {
+        if listings(&server) == read * 2 && lock(&READING).get(&driver.listing_key()).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(listings(&server), read * 2);
+    // Fresh again: no read.
+    driver.cached_datasets().await.unwrap();
+    assert_eq!(listings(&server), read * 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_listing_is_kept_when_its_caller_gives_up() {
+    let server = MockServer::start(|r| {
+        std::thread::sleep(Duration::from_millis(150));
+        s3_answer(&r.target)
+    })
+    .await;
+    let c = config(&[
+        ("CUBEJS_DB_TYPE", "minio"),
+        ("CUBEJS_DB_MINIO_ENDPOINT", &server.endpoint),
+        ("CUBEJS_DB_USER", "slow"),
+    ])
+    .unwrap();
+    let driver = MinioDriver::new(c.clone()).unwrap();
+    // As the tree does: a timeout shorter than the listing.
+    let gave_up = tokio::time::timeout(Duration::from_millis(50), driver.cached_datasets()).await;
+    assert!(gave_up.is_err());
+    for _ in 0..200 {
+        if driver.listing_kept() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(driver.listing_kept(), "the read went on and was kept");
+    let read = listings(&server);
+    assert_eq!(MinioDriver::new(c).unwrap().cached_datasets().await.unwrap().len(), 2);
+    assert_eq!(listings(&server), read);
+}

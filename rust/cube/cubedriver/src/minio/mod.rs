@@ -55,18 +55,34 @@ const POOL_NAME: &str = "minio";
 /// The most keys read from one folder to tell its format.
 const SAMPLE_KEYS: i32 = 1000;
 
-/// How long a bucket's listing serves before it is read again. Every
-/// request makes a driver of its own, and a large bucket takes many
-/// seconds to list.
+/// How long a bucket's listing is fresh. Every request makes a driver of
+/// its own, and a large bucket takes many seconds to list. An older listing
+/// still answers at once while a new one is read.
 const LISTING_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// Folders sampled at once.
 const SAMPLE_CONCURRENCY: usize = 8;
 
-/// The listings read lately, by [`MinioDriver::listing_key`].
+type Listing = futures::future::Shared<
+    futures::future::BoxFuture<'static, std::result::Result<Vec<Dataset>, String>>,
+>;
+
+/// The listings read, by [`MinioDriver::listing_key`].
 static LISTINGS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<Dataset>)>>,
 > = std::sync::LazyLock::new(Default::default);
+
+/// The listings being read, each with its number: whoever asks meanwhile
+/// waits on the same one. Only the read still here when it ends is kept, so
+/// one begun before a write does not bring back what the write changed.
+static READING: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (u64, Listing)>>,
+> = std::sync::LazyLock::new(Default::default);
+static NEXT_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
 
 /// Configuration of [`MinioDriver`].
 #[derive(Clone, Default)]
@@ -378,33 +394,77 @@ impl MinioDriver {
         )
     }
 
-    /// [`Self::datasets`], read again only after [`LISTING_TTL`] or a
-    /// write to the bucket. A failed listing is not kept.
+    /// [`Self::datasets`], kept between drivers. A fresh listing answers;
+    /// an older one answers too, while a new one is read; with none, the
+    /// caller waits for it. The read goes on when the caller gives up (a
+    /// timeout), so a slow bucket is listed once and kept. A failure is not
+    /// kept.
     pub async fn cached_datasets(&self) -> Result<Vec<Dataset>> {
         let key = self.listing_key();
-        let fresh = LISTINGS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(&key)
-            .filter(|(at, _)| at.elapsed() < LISTING_TTL)
-            .map(|(_, datasets)| datasets.clone());
-        if let Some(datasets) = fresh {
-            return Ok(datasets);
+        let kept = lock(&LISTINGS).get(&key).cloned();
+        match kept {
+            Some((at, datasets)) if at.elapsed() < LISTING_TTL => Ok(datasets),
+            Some((_, datasets)) => {
+                drop(self.read_listing(key));
+                Ok(datasets)
+            }
+            None => self.read_listing(key).await.map_err(s3_error),
         }
-        let datasets = self.datasets().await?;
-        LISTINGS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(key, (std::time::Instant::now(), datasets.clone()));
-        Ok(datasets)
+    }
+
+    /// The listing being read for `key`, started when none is.
+    fn read_listing(&self, key: String) -> Listing {
+        let mut reading = lock(&READING);
+        if let Some((_, listing)) = reading.get(&key) {
+            return listing.clone();
+        }
+        let id = NEXT_READ.fetch_add(1, Ordering::SeqCst);
+        let config = self.config.clone();
+        let task_key = key.clone();
+        let task = tokio::spawn(async move {
+            let result = match MinioDriver::new(config) {
+                Ok(driver) => driver.datasets().await.map_err(|e| e.to_string()),
+                Err(e) => Err(e.to_string()),
+            };
+            let mut reading = lock(&READING);
+            if reading.get(&task_key).is_some_and(|(n, _)| *n == id) {
+                reading.remove(&task_key);
+                if let Ok(datasets) = &result {
+                    lock(&LISTINGS).insert(task_key, (std::time::Instant::now(), datasets.clone()));
+                }
+            }
+            result
+        });
+        use futures::FutureExt;
+        let listing: Listing = async move {
+            task.await.unwrap_or_else(|e| Err(format!("listing the bucket: {e}")))
+        }
+        .boxed()
+        .shared();
+        reading.insert(key, (id, listing.clone()));
+        listing
+    }
+
+    /// Makes the kept listing older than [`LISTING_TTL`].
+    #[cfg(test)]
+    fn age_listing(&self) {
+        if let Some((at, _)) = lock(&LISTINGS).get_mut(&self.listing_key()) {
+            *at = std::time::Instant::now() - LISTING_TTL - Duration::from_secs(1);
+        }
+    }
+
+    /// Whether a listing is kept, fresh or not.
+    #[cfg(test)]
+    fn listing_kept(&self) -> bool {
+        lock(&LISTINGS).contains_key(&self.listing_key())
     }
 
     /// Drops the kept listing, so the next one reads the bucket.
     pub fn forget_listing(&self) {
-        LISTINGS
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.listing_key());
+        let key = self.listing_key();
+        lock(&LISTINGS).remove(&key);
+        // A read begun before the write may miss what it wrote.
+        lock(&READING).remove(&key);
     }
 
     async fn run(&self, sql: &str) -> Result<QueryResult> {
