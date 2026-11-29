@@ -31,6 +31,7 @@
 //! extensions are installed when a folder needs them (DuckDB downloads them
 //! the first time, as `httpfs`).
 
+pub mod catalog;
 pub mod layout;
 
 use std::sync::atomic::{AtomicBool, Ordering};
