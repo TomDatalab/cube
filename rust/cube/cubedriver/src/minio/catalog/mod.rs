@@ -89,4 +89,4 @@ pub fn split_name(path: &str) -> (String, String) {
 #[cfg(test)]
 mod build_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

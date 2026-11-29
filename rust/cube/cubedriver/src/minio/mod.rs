@@ -34,6 +34,8 @@
 pub mod catalog;
 pub mod layout;
 
+use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -83,6 +85,15 @@ static READING: std::sync::LazyLock<
 > = std::sync::LazyLock::new(Default::default);
 static NEXT_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
+/// The Parquet files being built: a folder is never built twice at once.
+static BUILDING: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The listing keys written to since their catalogs were last built: the
+/// next listing rebuilds them whatever the age of their Parquet.
+static DUE: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(Default::default);
+
 fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -98,6 +109,9 @@ pub struct MinioConfig {
     /// The only bucket listed; every bucket when `None`.
     pub bucket: Option<String>,
     pub region: String,
+    /// Where the catalogs of raw-file folders are kept
+    /// (`CUBEJS_MINIO_CATALOG_DIR`); [`catalog::build::catalog_dir`] without.
+    pub catalog_dir: Option<PathBuf>,
 }
 
 impl std::fmt::Debug for MinioConfig {
@@ -154,6 +168,7 @@ impl MinioConfig {
                 .map(|b| b.trim().trim_matches('/').to_string())
                 .filter(|b| !b.is_empty()),
             region: read("CUBEJS_DB_MINIO_REGION")?.unwrap_or_else(|| "us-east-1".to_string()),
+            catalog_dir: read("CUBEJS_MINIO_CATALOG_DIR")?.map(PathBuf::from),
             endpoint,
             driver,
         })
@@ -415,6 +430,8 @@ impl MinioDriver {
                 .buffered(SAMPLE_CONCURRENCY)
                 .try_collect()
                 .await?;
+            // Folders of raw files come after the tables of the bucket.
+            let mut raw = Vec::new();
             for (folder, keys) in sampled {
                 match layout::classify(&keys) {
                     Some((format, hive)) => out.push(Dataset {
@@ -423,12 +440,29 @@ impl MinioDriver {
                         format,
                         hive,
                     }),
+                    None if keys.iter().any(|k| !k.ends_with('/') && !layout::hidden(k)) => {
+                        let paths = catalog::build::paths(
+                            &self.catalog_dir(),
+                            &self.listing_key(),
+                            &bucket,
+                            &folder,
+                        );
+                        raw.push(Dataset {
+                            bucket: bucket.clone(),
+                            folder,
+                            format: Format::Catalog {
+                                parquet: paths.parquet.to_string_lossy().into_owned(),
+                            },
+                            hive: false,
+                        });
+                    }
                     None => log::info!(
                         "MinIO: s3://{bucket}/{folder} has no data files (sampled: {})",
                         layout::extensions_seen(&keys)
                     ),
                 }
             }
+            out.extend(raw);
         }
         Ok(out)
     }
@@ -484,6 +518,13 @@ impl MinioDriver {
         })
     }
 
+    fn catalog_dir(&self) -> PathBuf {
+        self.config
+            .catalog_dir
+            .clone()
+            .unwrap_or_else(catalog::build::catalog_dir)
+    }
+
     /// Whose listing this driver reads: the same server, key and bucket
     /// see the same folders.
     pub(crate) fn listing_key(&self) -> String {
@@ -523,15 +564,19 @@ impl MinioDriver {
         let config = self.config.clone();
         let task_key = key.clone();
         let task = tokio::spawn(async move {
-            let result = match MinioDriver::new(config) {
-                Ok(driver) => driver.datasets().await.map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
+            let driver = match MinioDriver::new(config) {
+                Ok(driver) => Arc::new(driver),
+                Err(e) => return Err(e.to_string()),
             };
+            let result = driver.datasets().await.map_err(|e| e.to_string());
             let mut reading = lock(&READING);
             if reading.get(&task_key).is_some_and(|(n, _)| *n == id) {
                 reading.remove(&task_key);
                 if let Ok(datasets) = &result {
-                    lock(&LISTINGS).insert(task_key, (std::time::Instant::now(), datasets.clone()));
+                    lock(&LISTINGS)
+                        .insert(task_key.clone(), (std::time::Instant::now(), datasets.clone()));
+                    // Only a listing that was kept builds, never a request.
+                    start_catalog_builds(&driver, &task_key, datasets);
                 }
             }
             result
@@ -566,6 +611,7 @@ impl MinioDriver {
         lock(&LISTINGS).remove(&key);
         // A read begun before the write may miss what it wrote.
         lock(&READING).remove(&key);
+        lock(&DUE).insert(key);
     }
 
     async fn run(&self, sql: &str) -> Result<QueryResult> {
@@ -624,6 +670,12 @@ impl MinioDriver {
             }
         }
         for ds in &datasets {
+            // Until its build ends a catalog has no file: no view, no error.
+            if let Format::Catalog { parquet } = &ds.format {
+                if !std::path::Path::new(parquet).exists() {
+                    continue;
+                }
+            }
             self.run(&format!("CREATE SCHEMA IF NOT EXISTS {}", ident(&ds.bucket)))
                 .await?;
             let view = format!(
@@ -638,6 +690,47 @@ impl MinioDriver {
         }
         *made = true;
         Ok(())
+    }
+}
+
+/// Starts, detached, the build of every catalog of `datasets` that is due:
+/// its Parquet is older than [`LISTING_TTL`] or missing, or the bucket was
+/// written to. The builds are claimed here, before the tasks run, so a
+/// folder never has two at once.
+fn start_catalog_builds(driver: &Arc<MinioDriver>, key: &str, datasets: &[Dataset]) {
+    let due = lock(&DUE).remove(key);
+    for ds in datasets.iter().filter(|d| matches!(d.format, Format::Catalog { .. })) {
+        let paths =
+            catalog::build::paths(&driver.catalog_dir(), key, &ds.bucket, &ds.folder);
+        let fresh = std::fs::metadata(&paths.parquet)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t.elapsed().is_ok_and(|age| age < LISTING_TTL));
+        if fresh && !due {
+            continue;
+        }
+        if !lock(&BUILDING).insert(paths.parquet.clone()) {
+            // The running build may have listed before the write.
+            if due {
+                lock(&DUE).insert(key.to_string());
+            }
+            continue;
+        }
+        let driver = driver.clone();
+        let (bucket, folder) = (ds.bucket.clone(), ds.folder.clone());
+        tokio::spawn(async move {
+            let built = catalog::build::build_folder(
+                &driver,
+                &bucket,
+                &folder,
+                &paths,
+                catalog::build::max_files(),
+            )
+            .await;
+            if let Err(e) = built {
+                log::warn!("MinIO: catalog of s3://{bucket}/{folder} not built: {e}");
+            }
+            lock(&BUILDING).remove(&paths.parquet);
+        });
     }
 }
 

@@ -8,11 +8,21 @@ fn keys(list: &[&str]) -> Vec<String> {
     list.iter().map(|k| k.to_string()).collect()
 }
 
+static SCRATCH: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Every config gets a catalog directory of its own, so no test writes into
+/// the crate's; [`finish`] removes it.
 fn config(pairs: &[(&str, &str)]) -> Result<MinioConfig> {
-    let env: HashMap<String, String> = pairs
+    let dir = std::env::temp_dir().join(format!(
+        "cube-minio-driver-test-{}-{}",
+        std::process::id(),
+        SCRATCH.fetch_add(1, Ordering::SeqCst)
+    ));
+    let mut env: HashMap<String, String> = pairs
         .iter()
         .map(|(k, v)| (k.to_string(), v.to_string()))
         .collect();
+    env.insert("CUBEJS_MINIO_CATALOG_DIR".into(), dir.display().to_string());
     let driver = DriverConfig::from_env_source(&env, None, false)?;
     MinioConfig::from_env_source(driver, &env)
 }
@@ -160,6 +170,23 @@ fn copy_statements_write_to_the_bucket() {
     assert!(!writes_to_bucket("CO"));
 }
 
+/// Waits for the catalog builds under `c`'s directory.
+async fn settle(c: &MinioConfig) {
+    let dir = c.catalog_dir.clone().unwrap();
+    for _ in 0..500 {
+        if !lock(&BUILDING).iter().any(|p| p.starts_with(&dir)) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// [`settle`], then removes the directory.
+async fn finish(c: &MinioConfig) {
+    settle(c).await;
+    let _ = std::fs::remove_dir_all(c.catalog_dir.clone().unwrap());
+}
+
 fn xml(body: &str) -> MockResponse {
     MockResponse {
         status: 200,
@@ -223,7 +250,11 @@ async fn the_folders_with_data_are_the_tables() {
         .collect();
     assert_eq!(
         found,
-        vec![("vendas", "parquet", true), ("clientes", "csv", false)]
+        vec![
+            ("vendas", "parquet", true),
+            ("clientes", "csv", false),
+            ("docs", "catalog", false)
+        ]
     );
     driver.test_connection().await.unwrap();
     let signed = server
@@ -252,9 +283,17 @@ async fn a_missing_bucket_is_a_connection_error() {
     assert!(err.to_string().contains("nope"), "{err}");
 }
 
-/// What lists the bucket's objects (not the bucket list itself).
+/// What lists the bucket for its tables: the folders and one sample each,
+/// not the catalogs' recursive listings.
 fn listings(server: &MockServer) -> usize {
-    server.requests().iter().filter(|r| r.target.contains("list-type=2")).count()
+    server
+        .requests()
+        .iter()
+        .filter(|r| {
+            r.target.contains("list-type=2")
+                && (r.target.contains("delimiter=%2F") || r.target.contains("max-keys="))
+        })
+        .count()
 }
 
 #[tokio::test]
@@ -267,6 +306,7 @@ async fn the_listing_is_kept_for_the_next_driver() {
         ("CUBEJS_DB_PASS", "sk"),
     ])
     .unwrap();
+    let c2 = c.clone();
     let first = MinioDriver::new(c.clone()).unwrap().cached_datasets().await.unwrap();
     let read = listings(&server);
     // The folder list and one sample per folder.
@@ -287,6 +327,7 @@ async fn the_listing_is_kept_for_the_next_driver() {
     let third = MinioDriver::new(c).unwrap().cached_datasets().await.unwrap();
     assert_eq!(third, first);
     assert_eq!(listings(&server), read * 3);
+    finish(&c2).await;
 }
 
 #[tokio::test]
@@ -309,8 +350,9 @@ async fn a_failed_listing_is_not_kept() {
     .unwrap();
     assert!(MinioDriver::new(c.clone()).unwrap().cached_datasets().await.is_err());
     fail.store(false, Ordering::SeqCst);
-    let found = MinioDriver::new(c).unwrap().cached_datasets().await.unwrap();
-    assert_eq!(found.len(), 2);
+    let found = MinioDriver::new(c.clone()).unwrap().cached_datasets().await.unwrap();
+    assert_eq!(found.len(), 3);
+    finish(&c).await;
 }
 
 #[test]
@@ -331,7 +373,7 @@ async fn an_old_listing_answers_while_a_new_one_is_read() {
         ("CUBEJS_DB_USER", "stale"),
     ])
     .unwrap();
-    let driver = MinioDriver::new(c).unwrap();
+    let driver = MinioDriver::new(c.clone()).unwrap();
     let first = driver.cached_datasets().await.unwrap();
     let read = listings(&server);
     driver.age_listing();
@@ -347,6 +389,7 @@ async fn an_old_listing_answers_while_a_new_one_is_read() {
     // Fresh again: no read.
     driver.cached_datasets().await.unwrap();
     assert_eq!(listings(&server), read * 2);
+    finish(&c).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -374,6 +417,165 @@ async fn a_listing_is_kept_when_its_caller_gives_up() {
     }
     assert!(driver.listing_kept(), "the read went on and was kept");
     let read = listings(&server);
-    assert_eq!(MinioDriver::new(c).unwrap().cached_datasets().await.unwrap().len(), 2);
+    assert_eq!(MinioDriver::new(c.clone()).unwrap().cached_datasets().await.unwrap().len(), 3);
     assert_eq!(listings(&server), read);
+    finish(&c).await;
+}
+
+/// A bucket `lake` with a table (`vendas`) and a folder of raw files
+/// (`das/a.sgy`, served with `Range`, after `delay`). `das/` is listed
+/// recursively with its ETag, which `etag` changes.
+fn das_answer(
+    r: &crate::aws_test_server::MockRequest,
+    sgy: &[u8],
+    etag: &str,
+    delay: Duration,
+) -> MockResponse {
+    let ns = "http://s3.amazonaws.com/doc/2006-03-01/";
+    let (path, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
+    if path == "/" {
+        return s3_answer(&r.target);
+    }
+    if r.method == "GET" && path == "/lake/das/a.sgy" {
+        std::thread::sleep(delay);
+        let range = r.header("range").unwrap().strip_prefix("bytes=").unwrap();
+        let (a, b) = range.split_once('-').unwrap();
+        let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+        return MockResponse {
+            status: 206,
+            headers: vec![("content-type".into(), "application/octet-stream".into())],
+            body: sgy[a..(b + 1).min(sgy.len())].to_vec(),
+        };
+    }
+    if query.contains("delimiter=%2F") {
+        return xml(&format!(
+            "<ListBucketResult xmlns=\"{ns}\"><Name>lake</Name><IsTruncated>false</IsTruncated>\
+             <CommonPrefixes><Prefix>vendas/</Prefix></CommonPrefixes>\
+             <CommonPrefixes><Prefix>das/</Prefix></CommonPrefixes></ListBucketResult>"
+        ));
+    }
+    let contents = if query.contains("prefix=das%2F") {
+        format!(
+            "<Contents><Key>das/a.sgy</Key><Size>{}</Size><ETag>{etag}</ETag></Contents>",
+            sgy.len()
+        )
+    } else {
+        "<Contents><Key>vendas/ano=2026/part-0.parquet</Key><Size>1</Size></Contents>".to_string()
+    };
+    xml(&format!(
+        "<ListBucketResult xmlns=\"{ns}\"><Name>lake</Name><IsTruncated>false</IsTruncated>{contents}</ListBucketResult>"
+    ))
+}
+
+fn das_config(server: &MockServer) -> MinioConfig {
+    config(&[
+        ("CUBEJS_DB_TYPE", "minio"),
+        ("CUBEJS_DB_MINIO_ENDPOINT", &server.endpoint),
+        ("CUBEJS_DB_USER", "ak"),
+        ("CUBEJS_DB_PASS", "sk"),
+    ])
+    .unwrap()
+}
+
+/// Recursive listings of `das/`, which are the catalog builds'.
+fn das_builds(server: &MockServer) -> usize {
+    server
+        .requests()
+        .iter()
+        .filter(|r| r.target.contains("list-type=2") && r.target.contains("prefix=das%2F"))
+        .filter(|r| !r.target.contains("max-keys="))
+        .count()
+}
+
+/// Waits (up to 5 s) for the catalog of `das` to exist.
+async fn wait_for_parquet(driver: &MinioDriver) -> std::path::PathBuf {
+    let parquet = catalog::build::paths(
+        &driver.catalog_dir(),
+        &driver.listing_key(),
+        "lake",
+        "das",
+    )
+    .parquet;
+    for _ in 0..250 {
+        if parquet.exists() {
+            return parquet;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("the catalog was not built");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_of_raw_files_is_a_catalog_table() {
+    let sgy = catalog::tests::segy(true, 500, 100, 5, 3, false);
+    let server = MockServer::start(move |r| das_answer(r, &sgy, "e1", Duration::ZERO)).await;
+    let c = das_config(&server);
+    let driver = MinioDriver::new(c.clone()).unwrap();
+    let found: Vec<(String, &str)> = driver
+        .cached_datasets()
+        .await
+        .unwrap()
+        .iter()
+        .map(|d| (d.folder.clone(), d.format.name()))
+        .collect();
+    assert_eq!(
+        found,
+        vec![("vendas".to_string(), "parquet"), ("das".to_string(), "catalog")]
+    );
+    wait_for_parquet(&driver).await;
+    // The Parquet is renamed into place last, before the build lets go.
+    let schema = driver.tables_schema().await.unwrap();
+    assert_eq!(schema["lake"]["das"].len(), 17);
+    let rows = driver
+        .query("SELECT format, channel_count FROM lake.das", &[], &QueryOptions::default())
+        .await
+        .unwrap()
+        .rows;
+    assert_eq!(rows, vec![vec![serde_json::json!("segy"), serde_json::json!("3")]]);
+    finish(&c).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_parquet_no_view() {
+    let sgy = catalog::tests::segy(true, 500, 100, 5, 3, false);
+    let server =
+        MockServer::start(move |r| das_answer(r, &sgy, "e1", Duration::from_millis(500))).await;
+    let c = das_config(&server);
+    let driver = MinioDriver::new(c.clone()).unwrap();
+    // The build waits on the delayed Range GET: the schema comes without it.
+    let schema = driver.tables_schema().await.unwrap();
+    assert!(!schema.get("lake").is_some_and(|t| t.contains_key("das")), "{schema:?}");
+    wait_for_parquet(&driver).await;
+    finish(&c).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_write_marks_the_catalog_due() {
+    let sgy = catalog::tests::segy(true, 500, 100, 5, 3, false);
+    let server = MockServer::start(move |r| das_answer(r, &sgy, "e1", Duration::ZERO)).await;
+    let c = das_config(&server);
+    let driver = MinioDriver::new(c.clone()).unwrap();
+    driver.cached_datasets().await.unwrap();
+    wait_for_parquet(&driver).await;
+    settle(&c).await;
+    assert_eq!(das_builds(&server), 1);
+
+    // An older listing alone does not rebuild a Parquet younger than the TTL.
+    driver.age_listing();
+    driver.cached_datasets().await.unwrap();
+    for _ in 0..100 {
+        if lock(&READING).get(&driver.listing_key()).is_none() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    settle(&c).await;
+    assert_eq!(das_builds(&server), 1);
+
+    // A write does, whatever the Parquet's age.
+    driver.forget_listing();
+    driver.cached_datasets().await.unwrap();
+    settle(&c).await;
+    assert_eq!(das_builds(&server), 2);
+    finish(&c).await;
 }

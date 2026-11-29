@@ -4,7 +4,7 @@ use super::*;
 
 /// Builds a SEG-Y file with zeroed samples. The first trace header carries
 /// 2024-04-09 (day 100) 12:34:56. Reused by the folder builder tests.
-pub(super) fn segy(
+pub(crate) fn segy(
     big_endian: bool,
     interval_us: u16,
     samples: u16,

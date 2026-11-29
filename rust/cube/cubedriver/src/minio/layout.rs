@@ -2,7 +2,7 @@
 //! DuckDB table function that reads it.
 
 /// How a folder's files are read.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Format {
     Parquet { ext: &'static str },
     /// CSV or TSV (DuckDB sniffs the delimiter), compressed or not.
@@ -13,6 +13,9 @@ pub enum Format {
     Delta,
     /// An Iceberg table: `metadata/*.metadata.json`.
     Iceberg,
+    /// A folder of raw files (DAS/DTS): its catalog, a local Parquet the
+    /// driver builds from the files' headers.
+    Catalog { parquet: String },
 }
 
 impl Format {
@@ -32,6 +35,7 @@ impl Format {
             Format::Json { .. } => "json",
             Format::Delta => "delta",
             Format::Iceberg => "iceberg",
+            Format::Catalog { .. } => "catalog",
         }
     }
 }
@@ -111,7 +115,7 @@ pub fn classify(keys: &[String]) -> Option<(Format, bool)> {
     // The first seen wins a tie: the order of the listing is stable.
     let mut best: Option<(Format, usize)> = None;
     for (format, n) in counts {
-        if best.is_none_or(|(_, m)| n > m) {
+        if best.as_ref().is_none_or(|(_, m)| n > *m) {
             best = Some((format, n));
         }
     }
@@ -159,7 +163,7 @@ impl Dataset {
         let url = self.url();
         let hive = if self.hive { "true" } else { "false" };
         let files = |ext: &str| quoted(&format!("{url}/**/*.{ext}"));
-        match self.format {
+        match &self.format {
             Format::Parquet { ext } => format!(
                 "read_parquet({}, hive_partitioning = {hive}, union_by_name = true)",
                 files(ext)
@@ -174,6 +178,8 @@ impl Dataset {
             ),
             Format::Delta => format!("delta_scan({})", quoted(&url)),
             Format::Iceberg => format!("iceberg_scan({}, allow_moved_paths = true)", quoted(&url)),
+            // A local file: the catalog is never written to the bucket.
+            Format::Catalog { parquet } => format!("read_parquet({})", quoted(parquet)),
         }
     }
 }
