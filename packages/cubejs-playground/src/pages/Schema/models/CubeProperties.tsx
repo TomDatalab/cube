@@ -185,6 +185,10 @@ export function CubeProperties({
     onChange(generateMembers(def, id, lookup));
     setConfirming(false);
   };
+  // SQL the user writes: on the federated data source it runs as Postgres
+  // over "connection"."schema"."table" names.
+  const freeSql = source.kind === 'sql'
+    || [...cube.dimensions, ...cube.measures, ...cube.segments].some((m) => typeof m.sql === 'string');
   // Every dimension and measure the cube has, its own or generated, with the
   // friendly title it is shown and queried by.
   const auto = cube.dimensions.length === 0 && cube.measures.length === 0;
@@ -369,11 +373,6 @@ export function CubeProperties({
                 onCommit={(sql) => onChange(setCubeSource(def, id, { ...source, sql }))}
               />
             </Field>
-            {cubeConnections(def, cube).length > 1 ? (
-              <p data-slot="model-cube-federated-hint" className="tw:m-0 tw:text-xs tw:text-muted-foreground">
-                Federated SQL: name tables as &quot;connection&quot;.&quot;schema&quot;.&quot;table&quot;
-              </p>
-            ) : null}
             <div className="tw:flex tw:flex-col tw:gap-1">
               <span className="tw:text-xs tw:text-muted-foreground">Reads from</span>
               {def.tables.map((t) => (
@@ -419,6 +418,11 @@ export function CubeProperties({
             </Field>
           </>
         )}
+        {freeSql && cubeConnections(def, cube).length > 1 ? (
+          <p data-slot="model-cube-federated-hint" className="tw:m-0 tw:text-xs tw:text-muted-foreground">
+            Federated SQL: name tables as &quot;connection&quot;.&quot;schema&quot;.&quot;table&quot; and write Postgres SQL
+          </p>
+        ) : null}
         <div className="tw:flex tw:flex-col tw:gap-1">
           <Button
             variant="outline"

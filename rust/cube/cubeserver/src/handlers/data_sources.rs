@@ -319,7 +319,8 @@ pub struct UpdateRequest {
     variables: BTreeMap<String, String>,
 }
 
-/// The new data source's name and settings, checked: a valid name, a type
+/// The new data source's name and settings, checked: a valid name, not
+/// one ending in `__federado` (reserved for federated data sources), a type
 /// this server has a connector for.
 pub(crate) fn validated(
     request: &CreateRequest,
@@ -327,6 +328,12 @@ pub(crate) fn validated(
     let name = request.name.trim().to_string();
     let variables = clean(&request.variables)?;
     validate_name(&name)?;
+    // The organizations' federated data sources are named so.
+    if crate::rbac::federation::is_federated_name(&name) {
+        return Err(ApiError::bad_request(format!(
+            "O nome {name} é reservado para a conexão federada"
+        )));
+    }
     let db_type = variables
         .get("CUBEJS_DB_TYPE")
         .ok_or_else(|| ApiError::bad_request("Choose a database type"))?;
@@ -1758,6 +1765,23 @@ mod tests {
                 remove: vec!["A".into(), "C".into()],
             }
         );
+    }
+
+    #[test]
+    fn federated_names_are_reserved() {
+        let request = |name: &str| CreateRequest {
+            name: name.into(),
+            variables: BTreeMap::from([("CUBEJS_DB_TYPE".to_string(), "postgres".to_string())]),
+            organization_id: None,
+        };
+        let err = validated(&request("acme__federado")).unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            err.body.error,
+            "O nome acme__federado é reservado para a conexão federada"
+        );
+        assert!(validated(&request("acme_federado")).is_ok());
+        assert!(validated(&request("acme__federado_2")).is_ok());
     }
 
     #[test]

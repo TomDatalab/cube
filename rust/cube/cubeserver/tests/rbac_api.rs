@@ -2018,6 +2018,14 @@ db_test!(org_owner_adds_a_connection_and_releases_it, |store| {
         body["error"].as_str().unwrap().contains("already exists"),
         "{body}"
     );
+    // The federated data sources' names are reserved.
+    let (status, body) = add_connection(env, &s.ana, &s.org_a, "x__federado", &dir).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        "O nome x__federado é reservado para a conexão federada"
+    );
+    assert!(env.rbac.store.connection("x__federado").await.unwrap().is_none());
     // A data source that exists without an organization is not taken over.
     let (status, _) = add_connection(env, &s.ana, &s.org_a, "default", &dir).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

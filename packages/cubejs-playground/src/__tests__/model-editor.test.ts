@@ -3354,7 +3354,7 @@ describe('ModelEditor', () => {
     });
 
     it('hints the federated table names on an sql cube over two connections', async () => {
-      const hint = 'Federated SQL: name tables as "connection"."schema"."table"';
+      const hint = 'Federated SQL: name tables as "connection"."schema"."table" and write Postgres SQL';
       const def = federated();
       def.cubes = [{ ...def.cubes![0], source: { kind: 'sql', sql: 'select 1', tables: ['orders', 'events'] } }];
       api.model.mockResolvedValueOnce(view(def));
@@ -3370,6 +3370,36 @@ describe('ModelEditor', () => {
       await select('cube:c1');
       expect(document.body.textContent).not.toContain(hint);
       expect(node('cube:c1').querySelector('[data-slot="model-cube-connections"]')).toBeNull();
+    });
+
+    it('hints federated SQL on any cube over two connections with member or segment SQL', async () => {
+      const hint = 'Federated SQL: name tables as "connection"."schema"."table" and write Postgres SQL';
+      const remount = async (def: ModelDefinition) => {
+        api.model.mockResolvedValueOnce(view(def));
+        await act(async () => root.unmount());
+        root = createRoot(document.body.appendChild(document.createElement('div')));
+        await render();
+        await select('cube:c1');
+      };
+      // The joined cube without SQL of its own: no hint.
+      await remount(federated());
+      expect(document.body.textContent).not.toContain(hint);
+      const segment = federated();
+      segment.cubes = [{ ...segment.cubes![0], segments: [{ name: 'big', sql: '{CUBE}.id > 10' }] }];
+      await remount(segment);
+      expect(document.body.textContent).toContain(hint);
+      const dimension = federated();
+      dimension.cubes = [{
+        ...dimension.cubes![0],
+        dimensions: [{ name: 'total', type: 'number', sql: '{CUBE}.id + 1' }],
+      }];
+      await remount(dimension);
+      expect(document.body.textContent).toContain(hint);
+      // One connection: no hint, whatever the SQL.
+      const one = saved();
+      one.cubes = [{ ...one.cubes![0], segments: [{ name: 'big', sql: '{CUBE}.id > 10' }] }];
+      await remount(one);
+      expect(document.body.textContent).not.toContain(hint);
     });
 
     it('groups Create in database by connection', async () => {
