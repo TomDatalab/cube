@@ -1245,6 +1245,9 @@ pub struct BuildSources {
     pub db_types: HashMap<String, String>,
     /// The organization's federated data source.
     pub federated: String,
+    /// The organization's connections: one an SQL fragment of a cube
+    /// qualifies a name with (`"conn".` or `conn.`) is read by that cube.
+    pub connections: BTreeSet<String>,
 }
 
 /// Where a cube is built: the data source it names, that source's type
@@ -1281,25 +1284,170 @@ impl CubeTarget {
 }
 
 /// The connections `cube` reads: those of its table, of the tables its
-/// joins reach, or of the tables an `sql` cube names; the model's when it
-/// names none.
-fn cube_connections(def: &Definition, cube: &CubeNode) -> BTreeSet<String> {
+/// joins reach, or of the tables an `sql` cube names (the model's when it
+/// names none), and every connection of `sources.connections` that one of
+/// its SQL fragments qualifies a name with.
+fn cube_connections(def: &Definition, cube: &CubeNode, sources: &BuildSources) -> BTreeSet<String> {
     let aliases: Vec<&str> = match cube.source.kind.as_str() {
         "sql" => cube.source.tables.iter().map(String::as_str).collect(),
         "table" => cube.source.table.as_deref().into_iter().collect(),
         _ => cube.source.table.as_deref().map(|p| walk(def, p).0).unwrap_or_default(),
     };
-    let found: BTreeSet<String> = aliases
+    let mut found: BTreeSet<String> = aliases
         .iter()
         .filter_map(|a| def.tables.iter().find(|t| t.alias == *a))
         .map(|t| table_connection(def, t).to_string())
         .filter(|ds| !ds.is_empty())
         .collect();
     if found.is_empty() && !def.data_source.is_empty() {
-        BTreeSet::from([def.data_source.clone()])
-    } else {
-        found
+        found.insert(def.data_source.clone());
     }
+    let fragments = cube
+        .source
+        .sql
+        .iter()
+        .chain(cube.dimensions.iter().filter_map(|d| d.sql.as_ref()))
+        .chain(cube.measures.iter().filter_map(|m| m.sql.as_ref()))
+        .chain(cube.segments.iter().map(|s| &s.sql));
+    for sql in fragments {
+        found.extend(sql_connections(sql, &sources.connections).into_iter().cloned());
+    }
+    found
+}
+
+/// The connections of `names` that `sql` qualifies a name with, as
+/// `"conn".` or `conn.` (case-sensitive, at a word boundary), outside
+/// single-quoted string literals. An over-approximation, so the permission
+/// check fails closed: comments and dollar-quoted strings are searched too,
+/// and a literal is blanked under each reading of `\` (never an escape,
+/// always one, one only in `E'…'`), a name found under any reading counting.
+fn sql_connections<'a>(sql: &str, names: &'a BTreeSet<String>) -> Vec<&'a String> {
+    let masked = [Backslash::Never, Backslash::Always, Backslash::EString].map(|b| mask_literals(sql, b));
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    names
+        .iter()
+        .filter(|name| !name.is_empty())
+        .filter(|name| {
+            let quoted = format!("\"{}\".", name.replace('"', "\"\""));
+            let bare = format!("{name}.");
+            masked.iter().any(|text| {
+                text.contains(&quoted)
+                    || text
+                        .match_indices(&bare)
+                        .any(|(i, _)| !text[..i].chars().next_back().is_some_and(word))
+            })
+        })
+        .collect()
+}
+
+/// When `\` escapes the next character inside a single-quoted literal.
+#[derive(Clone, Copy, PartialEq)]
+enum Backslash {
+    Never,
+    Always,
+    /// Only in `E'…'` (Postgres).
+    EString,
+}
+
+/// `sql` with the contents of its single-quoted string literals blanked.
+/// Double-quoted identifiers, comments (`--`, nested `/* */`) and
+/// dollar-quoted strings (`$tag$…$tag$`) are kept, and a quote inside them
+/// starts no literal: reading too much as a comment only keeps more text.
+fn mask_literals(sql: &str, backslash: Backslash) -> String {
+    let chars: Vec<char> = sql.chars().collect();
+    let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    let at = |i: usize, s: &str| s.chars().enumerate().all(|(k, c)| chars.get(i + k) == Some(&c));
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '"' {
+            // An identifier, `""` escaping a quote.
+            let mut j = i + 1;
+            while j < chars.len() {
+                if chars[j] == '"' {
+                    if chars.get(j + 1) == Some(&'"') {
+                        j += 2;
+                        continue;
+                    }
+                    break;
+                }
+                j += 1;
+            }
+            let end = (j + 1).min(chars.len());
+            out.extend(&chars[i..end]);
+            i = end;
+        } else if at(i, "--") {
+            let end = chars[i..].iter().position(|&c| c == '\n').map_or(chars.len(), |k| i + k);
+            out.extend(&chars[i..end]);
+            i = end;
+        } else if at(i, "/*") {
+            let (mut j, mut depth) = (i + 2, 1);
+            while j < chars.len() && depth > 0 {
+                if at(j, "/*") {
+                    depth += 1;
+                    j += 2;
+                } else if at(j, "*/") {
+                    depth -= 1;
+                    j += 2;
+                } else {
+                    j += 1;
+                }
+            }
+            out.extend(&chars[i..j.min(chars.len())]);
+            i = j.min(chars.len());
+        } else if c == '$' && !(i > 0 && word(chars[i - 1])) {
+            // `$tag$`, the tag empty or not starting with a digit.
+            let tag_end = chars[i + 1..].iter().position(|&c| !(c.is_alphanumeric() || c == '_')).map(|k| i + 1 + k);
+            match tag_end {
+                Some(t) if chars[t] == '$' && !chars.get(i + 1).is_some_and(|c| c.is_ascii_digit()) => {
+                    let tag: String = chars[i..=t].iter().collect();
+                    let body = t + 1;
+                    let end = (body..chars.len()).find(|&k| at(k, &tag)).map_or(chars.len(), |k| k + tag.chars().count());
+                    out.extend(&chars[i..end]);
+                    i = end;
+                }
+                _ => {
+                    out.push(c);
+                    i += 1;
+                }
+            }
+        } else if c == '\'' {
+            let escapes = match backslash {
+                Backslash::Never => false,
+                Backslash::Always => true,
+                Backslash::EString => {
+                    i > 0 && matches!(chars[i - 1], 'e' | 'E') && !(i > 1 && word(chars[i - 2]))
+                }
+            };
+            out.push(c);
+            let mut j = i + 1;
+            while j < chars.len() {
+                if escapes && chars[j] == '\\' {
+                    out.push_str("  ");
+                    j += 2;
+                } else if chars[j] == '\'' {
+                    if chars.get(j + 1) == Some(&'\'') {
+                        out.push_str("  ");
+                        j += 2;
+                    } else {
+                        break;
+                    }
+                } else {
+                    out.push(' ');
+                    j += 1;
+                }
+            }
+            if j < chars.len() {
+                out.push('\'');
+            }
+            i = j + 1;
+        } else {
+            out.push(c);
+            i += 1;
+        }
+    }
+    out
 }
 
 /// Where each cube of `def` is built, index-aligned with `def.cubes`. The
@@ -1329,7 +1477,7 @@ pub fn cube_targets(def: &Definition, sources: &BuildSources) -> Vec<CubeTarget>
     let mut component: HashMap<usize, BTreeSet<String>> = HashMap::new();
     for (i, cube) in def.cubes.iter().enumerate() {
         let r = root(&mut parent, i);
-        component.entry(r).or_default().extend(cube_connections(def, cube));
+        component.entry(r).or_default().extend(cube_connections(def, cube, sources));
     }
     (0..def.cubes.len())
         .map(|i| {
@@ -2072,6 +2220,7 @@ mod tests {
             columns: connections(def).into_iter().map(|c| (c, columns.clone())).collect(),
             db_types: connections(def).into_iter().map(|c| (c, db_type.to_string())).collect(),
             federated: "acme__federado".into(),
+            ..Default::default()
         }
     }
 
@@ -3839,6 +3988,7 @@ mod tests {
                 ("bossa".to_string(), "sqlite".to_string()),
             ]),
             federated: "bossa__federado".into(),
+            ..Default::default()
         };
         (def, sources)
     }
@@ -3920,6 +4070,7 @@ mod tests {
                 ("ch".to_string(), "clickhouse".to_string()),
             ]),
             federated: "acme__federado".into(),
+            ..Default::default()
         };
         let both = BTreeSet::from(["ch".to_string(), "lite".to_string()]);
         let federated = CubeTarget {
@@ -3993,5 +4144,89 @@ mod tests {
             build_all("Fiber", Uuid::nil(), &def, &sources).unwrap_err(),
             "A tabela dfos.fibercable usa a conexão bossa_sfdb, que não existe mais"
         );
+    }
+
+    /// An `sql` cube `s` listing table `x` on `a`, with SQL `sql`, in an
+    /// organization with connections `a` and `b`.
+    fn sql_on_a(sql: &str) -> (Definition, BuildSources) {
+        let mut s = cube_node("cs", "s", "sql", None);
+        s.source.sql = Some(sql.into());
+        s.source.tables = vec!["x".into()];
+        s.dimensions = vec![dimension("id", "number", None, Some("{CUBE}.id"))];
+        let def = Definition {
+            data_source: "a".into(),
+            tables: vec![on("x", "s", "x", None)],
+            cubes: vec![s],
+            ..Default::default()
+        };
+        let sources = BuildSources {
+            columns: HashMap::from([("a".to_string(), schema_of("s", &[("x", vec![col("id", "int")])]))]),
+            db_types: HashMap::from([("a".to_string(), "postgres".to_string())]),
+            federated: "acme__federado".into(),
+            connections: BTreeSet::from(["a".to_string(), "b".to_string()]),
+        };
+        (def, sources)
+    }
+
+    #[test]
+    fn a_connection_named_in_cube_sql_is_read_by_the_cube() {
+        let (def, sources) = sql_on_a(r#"SELECT x.id FROM "a"."s"."x" x JOIN "b"."s"."t" t ON t.id = x.id"#);
+        let target = &cube_targets(&def, &sources)[0];
+        assert_eq!(target.data_source, "acme__federado");
+        assert_eq!(target.sources, BTreeSet::from(["a".to_string(), "b".to_string()]));
+        let built = build_all("M", Uuid::nil(), &def, &sources).unwrap();
+        let s = yaml_of(&built, "s");
+        let meta: Yaml = serde_yaml::from_str("{federatedSources: [a, b]}").unwrap();
+        assert_eq!(s["meta"], meta);
+        assert_eq!(s["data_source"].as_str(), Some("acme__federado"));
+    }
+
+    #[test]
+    fn a_connection_named_in_member_or_segment_sql_is_read_by_the_cube() {
+        let (mut def, sources) = sql_on_a(r#"SELECT id FROM "a"."s"."x""#);
+        def.cubes[0].dimensions.push(dimension(
+            "other",
+            "number",
+            None,
+            Some(r#"(SELECT max(t.n) FROM "b"."s"."t" t WHERE t.id = {CUBE}.id)"#),
+        ));
+        assert_eq!(cube_targets(&def, &sources)[0].sources, BTreeSet::from(["a".to_string(), "b".to_string()]));
+
+        let (mut def, sources) = sql_on_a(r#"SELECT id FROM "a"."s"."x""#);
+        def.cubes[0].segments.push(CubeSegment {
+            name: "seg".into(),
+            sql: "{CUBE}.id IN (SELECT id FROM b.s.t)".into(),
+            title: None,
+        });
+        assert_eq!(cube_targets(&def, &sources)[0].sources, BTreeSet::from(["a".to_string(), "b".to_string()]));
+    }
+
+    #[test]
+    fn a_connection_name_in_a_string_literal_does_not_count() {
+        let (def, sources) = sql_on_a(r#"SELECT id, 'b.x' AS label, 'it''s "b".' AS q FROM "a"."s"."x""#);
+        let target = &cube_targets(&def, &sources)[0];
+        assert_eq!(target.data_source, "a");
+        assert_eq!(target.sources, BTreeSet::from(["a".to_string()]));
+        let built = build_all("M", Uuid::nil(), &def, &sources).unwrap();
+        assert!(yaml_of(&built, "s")["meta"].is_null());
+    }
+
+    #[test]
+    fn sql_connections_over_approximate() {
+        let names = BTreeSet::from(["b".to_string(), "my conn".to_string()]);
+        let found = |sql: &str| sql_connections(sql, &names).into_iter().cloned().collect::<Vec<_>>();
+        let none: Vec<String> = vec![];
+        assert_eq!(found("SELECT b.id FROM t b"), vec!["b"], "an alias equal to a name counts");
+        assert_eq!(found("SELECT ab.id, b_c.x, \"xb\".y FROM t"), none, "word boundary");
+        assert_eq!(found("SELECT B.id FROM t"), none, "case-sensitive");
+        assert_eq!(found(r#"SELECT * FROM "my conn"."s"."t""#), vec!["my conn"]);
+        assert_eq!(found("SELECT 'b.' || x FROM t"), none);
+        // A quote in a comment or dollar string starts no literal.
+        assert_eq!(found("SELECT 1 -- don't\nFROM \"b\".s.t WHERE x = 'y'"), vec!["b"]);
+        assert_eq!(found("SELECT /* it's /* nested */ */ 1 FROM b.s.t WHERE x = 'y'"), vec!["b"]);
+        assert_eq!(found("SELECT $$it's$$ FROM b.s.t WHERE x = 'y'"), vec!["b"]);
+        // `\'` escapes in E'…' only; both readings are searched.
+        assert_eq!(found(r"SELECT E'\'' || x FROM b.s.t WHERE y = 'z'"), vec!["b"]);
+        assert_eq!(found(r"SELECT 'C:\' FROM b.s.t WHERE y = 'z'"), vec!["b"]);
     }
 }

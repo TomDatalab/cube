@@ -570,6 +570,7 @@ pub async fn build(
     let _guard = crate::handlers::data_sources::WRITE.lock().await;
     let mut sources = cube_model::BuildSources {
         federated: crate::rbac::federation::federated_name(&scope.slug),
+        connections: own.clone(),
         ..Default::default()
     };
     for conn in cube_model::connections(&def) {
