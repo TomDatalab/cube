@@ -1,0 +1,367 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+use super::build::{build_folder, paths};
+use super::tests::{segy, tdms, TdmsValue};
+use crate::aws_test_server::{MockRequest, MockResponse, MockServer};
+use crate::driver::Driver;
+use crate::duckdb::{DuckDbConfig, DuckDbDriver};
+use crate::minio::{MinioConfig, MinioDriver};
+use crate::types::QueryOptions;
+
+type Objects = Arc<Mutex<BTreeMap<String, (Vec<u8>, String)>>>;
+
+fn unescape(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            out.push(u8::from_str_radix(&s[i + 1..i + 3], 16).unwrap());
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap()
+}
+
+fn escape_xml(s: &str) -> String {
+    s.replace('&', "&amp;").replace('<', "&lt;")
+}
+
+/// A bucket `lake` holding `objects`; lists in pages of 2 keys, answers
+/// `GET` with `Range` from the bytes.
+fn answer(objects: &Objects, r: &MockRequest) -> MockResponse {
+    let (path, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
+    let objects = objects.lock().unwrap();
+    if query.contains("list-type=2") {
+        let param = |name: &str| {
+            query.split('&').find_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                (k == name).then(|| unescape(v))
+            })
+        };
+        let prefix = param("prefix").unwrap_or_default();
+        let start: usize = param("continuation-token").map_or(0, |t| t.parse().unwrap());
+        let all: Vec<_> = objects
+            .iter()
+            .filter(|(k, _)| k.starts_with(&prefix))
+            .collect();
+        let page = &all[start.min(all.len())..(start + 2).min(all.len())];
+        let more = start + 2 < all.len();
+        let contents: String = page
+            .iter()
+            .map(|(k, (b, etag))| {
+                format!(
+                    "<Contents><Key>{}</Key><Size>{}</Size><ETag>{etag}</ETag>\
+                     <LastModified>2026-01-02T03:04:05.000Z</LastModified></Contents>",
+                    escape_xml(k),
+                    b.len()
+                )
+            })
+            .collect();
+        let next = if more {
+            format!(
+                "<NextContinuationToken>{}</NextContinuationToken>",
+                start + 2
+            )
+        } else {
+            String::new()
+        };
+        let body = format!(
+            "<ListBucketResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\"><Name>lake</Name>\
+             <IsTruncated>{more}</IsTruncated>{next}{contents}</ListBucketResult>"
+        );
+        return MockResponse {
+            status: 200,
+            headers: vec![("content-type".into(), "application/xml".into())],
+            body: body.into_bytes(),
+        };
+    }
+    let key = unescape(path.trim_start_matches("/lake/"));
+    let Some((bytes, _)) = objects.get(&key) else {
+        return MockResponse {
+            status: 404,
+            headers: vec![],
+            body: vec![],
+        };
+    };
+    let range = r.header("range").unwrap().strip_prefix("bytes=").unwrap();
+    let (a, b) = range.split_once('-').unwrap();
+    let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+    MockResponse {
+        status: 206,
+        headers: vec![("content-type".into(), "application/octet-stream".into())],
+        body: bytes[a..(b + 1).min(bytes.len())].to_vec(),
+    }
+}
+
+async fn setup(files: Vec<(&str, Vec<u8>)>) -> (MockServer, Objects, MinioDriver) {
+    let objects: Objects = Arc::new(Mutex::new(
+        files
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), (v, format!("etag-{k}"))))
+            .collect(),
+    ));
+    let o = objects.clone();
+    let server = MockServer::start(move |r| answer(&o, r)).await;
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        access_key: Some("ak".into()),
+        secret_key: Some("sk".into()),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    (server, objects, driver)
+}
+
+fn temp(name: &str) -> PathBuf {
+    let d = std::env::temp_dir().join(format!("cube-catalog-test-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    d
+}
+
+fn range_gets(server: &MockServer) -> usize {
+    server
+        .requests()
+        .iter()
+        .filter(|r| r.method == "GET" && r.header("range").is_some())
+        .count()
+}
+
+async fn sql(query: &str) -> Vec<Vec<Value>> {
+    let duck = DuckDbDriver::new(DuckDbConfig::default()).unwrap();
+    duck.query(query, &[], &QueryOptions::default())
+        .await
+        .unwrap()
+        .rows
+}
+
+fn tdms_file() -> Vec<u8> {
+    tdms(&[("SamplingFrequency[Hz]", TdmsValue::F64(1000.0))], 4, 100)
+}
+
+#[tokio::test]
+async fn build_lists_every_file_and_reads_headers() {
+    let (_s, _o, driver) = setup(vec![
+        ("gdr/a/x.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("gdr/b/y.tdms", tdms_file()),
+        ("gdr/z.dat", vec![1, 2, 3]),
+        ("gdr/_SUCCESS", vec![]),
+    ])
+    .await;
+    let dir = temp("lists");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    assert_eq!(
+        build_folder(&driver, "lake", "gdr", &p, 1000)
+            .await
+            .unwrap(),
+        3
+    );
+    let parquet = p.parquet.display().to_string();
+    let cols = sql(&format!("DESCRIBE SELECT * FROM read_parquet('{parquet}')")).await;
+    let described: Vec<(String, String)> = cols
+        .iter()
+        .map(|r| {
+            (
+                r[0].as_str().unwrap().to_string(),
+                r[1].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let expected = [
+        ("path", "VARCHAR"),
+        ("file_name", "VARCHAR"),
+        ("extension", "VARCHAR"),
+        ("size_bytes", "BIGINT"),
+        ("last_modified", "TIMESTAMP"),
+        ("format", "VARCHAR"),
+        ("start_time", "TIMESTAMP"),
+        ("end_time", "TIMESTAMP"),
+        ("duration_s", "DOUBLE"),
+        ("sample_rate_hz", "DOUBLE"),
+        ("samples_per_trace", "BIGINT"),
+        ("channel_count", "BIGINT"),
+        ("channel_spacing_m", "DOUBLE"),
+        ("gauge_length_m", "DOUBLE"),
+        ("instrument", "VARCHAR"),
+        ("header_json", "VARCHAR"),
+        ("header_error", "VARCHAR"),
+    ];
+    let expected: Vec<(String, String)> = expected
+        .iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+    assert_eq!(described, expected);
+    let rows = sql(&format!(
+        "SELECT path, format, channel_count, header_json, header_error \
+         FROM read_parquet('{parquet}') ORDER BY path"
+    ))
+    .await;
+    assert_eq!(rows.len(), 3);
+    assert_eq!(rows[0][0], "a/x.sgy");
+    assert_eq!(rows[0][1], "segy");
+    assert_eq!(rows[0][2], "3");
+    assert!(rows[0][3].is_string());
+    assert!(rows[0][4].is_null());
+    assert_eq!(rows[1][1], "tdms");
+    assert_eq!(rows[2][0], "z.dat");
+    assert_eq!(rows[2][1], "file");
+    assert!(rows[2][2].is_null() && rows[2][3].is_null() && rows[2][4].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn build_reuses_unchanged_files() {
+    let (server, objects, driver) = setup(vec![
+        ("gdr/x.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("gdr/y.tdms", tdms_file()),
+    ])
+    .await;
+    let dir = temp("reuse");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    let first = range_gets(&server);
+    assert!(first > 0);
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    assert_eq!(range_gets(&server), first, "nothing read again");
+    objects.lock().unwrap().get_mut("gdr/x.sgy").unwrap().1 = "changed".into();
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    assert_eq!(range_gets(&server), first + 1, "only x.sgy is read again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_bad_header_is_a_row_with_the_error() {
+    let (_s, _o, driver) = setup(vec![
+        ("gdr/bad.sgy", vec![0u8; 10]),
+        ("gdr/empty.tdms", vec![]),
+    ])
+    .await;
+    let dir = temp("bad");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    assert_eq!(
+        build_folder(&driver, "lake", "gdr", &p, 1000)
+            .await
+            .unwrap(),
+        2
+    );
+    let rows = sql(&format!(
+        "SELECT format, size_bytes, header_error FROM read_parquet('{}') ORDER BY path",
+        p.parquet.display()
+    ))
+    .await;
+    assert_eq!(rows[0][0], "segy");
+    assert_eq!(rows[0][1], "10");
+    assert!(rows[0][2].is_string());
+    assert!(rows[1][2].is_string());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn max_files_cuts_the_listing() {
+    let files: Vec<(String, Vec<u8>)> = (0..5)
+        .map(|i| (format!("gdr/f{i}.dat"), vec![0u8]))
+        .collect();
+    let (_s, _o, driver) =
+        setup(files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()).await;
+    let (found, truncated) = driver.list_all("lake", "gdr/", 3).await.unwrap();
+    assert_eq!(found.len(), 3);
+    assert!(truncated);
+    let (found, truncated) = driver.list_all("lake", "gdr/", 5).await.unwrap();
+    assert_eq!((found.len(), truncated), (5, false));
+    let dir = temp("max");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    assert_eq!(
+        build_folder(&driver, "lake", "gdr", &p, 3).await.unwrap(),
+        3
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn keys_with_spaces_and_accents() {
+    let (server, _o, driver) = setup(vec![(
+        "gdr/ação 1/x=1.sgy",
+        segy(false, 1000, 50, 5, 2, false),
+    )])
+    .await;
+    let dir = temp("accents");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    assert_eq!(
+        build_folder(&driver, "lake", "gdr", &p, 1000)
+            .await
+            .unwrap(),
+        1
+    );
+    assert!(range_gets(&server) > 0);
+    let rows = sql(&format!(
+        "SELECT path, channel_count, header_error FROM read_parquet('{}')",
+        p.parquet.display()
+    ))
+    .await;
+    assert_eq!(rows[0][0], "ação 1/x=1.sgy");
+    assert_eq!(rows[0][1], "2");
+    assert!(rows[0][2].is_null());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_empty_folder_makes_an_empty_parquet_and_a_failed_listing_keeps_the_old_one() {
+    let down = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = down.clone();
+    let server = MockServer::start(move |r| {
+        if flag.load(std::sync::atomic::Ordering::SeqCst) {
+            return MockResponse {
+                status: 500,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        answer(&Arc::new(Mutex::new(BTreeMap::new())), r)
+    })
+    .await;
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let dir = temp("empty");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    assert_eq!(
+        build_folder(&driver, "lake", "gdr", &p, 1000)
+            .await
+            .unwrap(),
+        0
+    );
+    let rows = sql(&format!(
+        "SELECT * FROM read_parquet('{}')",
+        p.parquet.display()
+    ))
+    .await;
+    assert!(rows.is_empty());
+    let (parquet, index) = (
+        std::fs::read(&p.parquet).unwrap(),
+        std::fs::read(&p.index).unwrap(),
+    );
+    down.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(&p.parquet).unwrap(), parquet);
+    assert_eq!(std::fs::read(&p.index).unwrap(), index);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -35,6 +35,7 @@ pub mod catalog;
 pub mod layout;
 
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -49,6 +50,7 @@ use crate::types::{
     DatabaseStructure, GenericType, QueryOptions, QueryResult, StreamOptions, StreamTableData,
 };
 
+use catalog::Ranged;
 pub use layout::{Dataset, Format};
 
 const POOL_NAME: &str = "minio";
@@ -195,6 +197,53 @@ fn literal(text: &str) -> String {
 
 fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// An object found by [`MinioDriver::list_all`].
+#[derive(Clone, Debug)]
+pub(crate) struct ObjectInfo {
+    pub key: String,
+    pub size: i64,
+    pub etag: String,
+    pub last_modified: Option<chrono::DateTime<chrono::Utc>>,
+}
+
+/// One object read with `Range` requests.
+struct S3Ranged {
+    s3: aws_sdk_s3::Client,
+    bucket: String,
+    key: String,
+    size: u64,
+}
+
+#[async_trait]
+impl Ranged for S3Ranged {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    async fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        // Clamped here so the server never sees a range it answers with 416.
+        let end = offset.saturating_add(len).min(self.size);
+        if offset >= end {
+            return Ok(Vec::new());
+        }
+        let out = self
+            .s3
+            .get_object()
+            .bucket(&self.bucket)
+            .key(&self.key)
+            .range(format!("bytes={offset}-{}", end - 1))
+            .send()
+            .await
+            .map_err(|e| s3_error(format!("{}/{}: {}", self.bucket, self.key, sdk_message(e))))?;
+        let bytes = out
+            .body
+            .collect()
+            .await
+            .map_err(|e| s3_error(format!("{}/{}: {e}", self.bucket, self.key)))?;
+        Ok(bytes.into_bytes().to_vec())
+    }
 }
 
 /// MinIO driver: S3 listing for the structure, DuckDB for the queries.
@@ -384,9 +433,60 @@ impl MinioDriver {
         Ok(out)
     }
 
+    /// Every object under `bucket/prefix`, in listing order, up to `max`
+    /// (the flag says the listing was cut there).
+    pub(crate) async fn list_all(
+        &self,
+        bucket: &str,
+        prefix: &str,
+        max: usize,
+    ) -> Result<(Vec<ObjectInfo>, bool)> {
+        let mut found = Vec::new();
+        let mut token: Option<String> = None;
+        loop {
+            let out = self
+                .s3
+                .list_objects_v2()
+                .bucket(bucket)
+                .prefix(prefix)
+                .set_continuation_token(token.take())
+                .send()
+                .await
+                .map_err(|e| s3_error(format!("{bucket}/{prefix}: {}", sdk_message(e))))?;
+            for o in out.contents() {
+                let Some(key) = o.key() else { continue };
+                if found.len() >= max {
+                    return Ok((found, true));
+                }
+                found.push(ObjectInfo {
+                    key: key.to_string(),
+                    size: o.size().unwrap_or(0),
+                    etag: o.e_tag().unwrap_or("").to_string(),
+                    last_modified: o
+                        .last_modified()
+                        .and_then(|d| chrono::DateTime::from_timestamp(d.secs(), d.subsec_nanos())),
+                });
+            }
+            match out.next_continuation_token() {
+                Some(next) if out.is_truncated() == Some(true) => token = Some(next.to_string()),
+                _ => return Ok((found, false)),
+            }
+        }
+    }
+
+    /// Range reads of one object, for the catalog's header readers.
+    pub(crate) fn ranged(&self, bucket: &str, key: &str, size: u64) -> Arc<dyn Ranged> {
+        Arc::new(S3Ranged {
+            s3: self.s3.clone(),
+            bucket: bucket.to_string(),
+            key: key.to_string(),
+            size,
+        })
+    }
+
     /// Whose listing this driver reads: the same server, key and bucket
     /// see the same folders.
-    fn listing_key(&self) -> String {
+    pub(crate) fn listing_key(&self) -> String {
         format!(
             "{}\0{}\0{}",
             self.config.endpoint,

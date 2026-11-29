@@ -67,7 +67,7 @@ const EXTENSIONS: &[(&str, fn(&'static str) -> Format)] = &[
 
 /// A file to leave out: Hadoop/Spark markers (`_SUCCESS`, `_committed_…`),
 /// checksums (`.part-0.parquet.crc`) and other hidden files.
-fn hidden(key: &str) -> bool {
+pub(crate) fn hidden(key: &str) -> bool {
     key.split('/')
         .any(|part| part.starts_with('_') || part.starts_with('.'))
         || key.ends_with(".crc")
