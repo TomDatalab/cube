@@ -38,36 +38,29 @@ struct RangedStorage {
     budget: u64,
     /// First storage failure. The reader or the walk may swallow an error and
     /// go on with cached blocks, so a set failure always fails the header.
-    failure: Mutex<Option<String>>,
+    failure: Mutex<Option<DriverError>>,
 }
 
 impl RangedStorage {
     fn block(&self, index: u64) -> hdf5_reader::error::Result<Arc<Vec<u8>>> {
-        let r = self.fetch(index);
-        if let Err(e) = &r {
-            self.failure
-                .lock()
-                .unwrap()
-                .get_or_insert_with(|| e.to_string());
-        }
-        r
+        self.fetch(index).or_else(|e| {
+            let message = e.to_string();
+            self.failure.lock().unwrap().get_or_insert(e);
+            fail(message)
+        })
     }
 
-    fn fetch(&self, index: u64) -> hdf5_reader::error::Result<Arc<Vec<u8>>> {
+    fn fetch(&self, index: u64) -> Result<Arc<Vec<u8>>> {
         if let Some(b) = self.blocks.lock().unwrap().get(&index) {
             return Ok(b.clone());
         }
         let total = self.fetched.fetch_add(BLOCK, Ordering::SeqCst) + BLOCK;
         if total > self.budget {
-            return fail(format!(
+            return Err(err(format!(
                 "HDF5 header is larger than HEADER_MAX_BYTES ({HEADER_MAX_BYTES} bytes)"
-            ));
+            )));
         }
-        let data = match self.handle.block_on(self.r.read(index * BLOCK, BLOCK)) {
-            Ok(d) => d,
-            Err(e) => return fail(e.to_string()),
-        };
-        let data = Arc::new(data);
+        let data = Arc::new(self.handle.block_on(self.r.read(index * BLOCK, BLOCK))?);
         self.blocks.lock().unwrap().insert(index, data.clone());
         Ok(data)
     }
@@ -302,12 +295,15 @@ fn walk_file(file: &Hdf5File) -> std::result::Result<Walk, String> {
     Ok(walk)
 }
 
-/// First attribute found wins: attributes are already in root-first,
-/// breadth-first order.
+/// The first name in `names` that exists wins (the list is in priority
+/// order: Silixa files hold both PulseRate 16000 and OutputDataRate 1000);
+/// among attributes of one name the first in root-first, breadth-first order.
 fn find<'a>(walk: &'a Walk, names: &[&str]) -> Option<&'a Value> {
-    walk.attrs.iter().find_map(|a| {
-        let n = norm(&a.name);
-        names.iter().any(|w| norm(w) == n).then_some(&a.value)
+    names.iter().find_map(|w| {
+        let w = norm(w);
+        walk.attrs
+            .iter()
+            .find_map(|a| (norm(&a.name) == w).then_some(&a.value))
     })
 }
 
@@ -329,7 +325,7 @@ fn as_str(v: &Value) -> Option<&str> {
     first(v).as_str()
 }
 
-fn parse_time(v: &Value) -> Option<DateTime<Utc>> {
+pub(super) fn parse_time(v: &Value) -> Option<DateTime<Utc>> {
     let v = first(v);
     if let Some(s) = v.as_str() {
         let s = s.trim().trim_end_matches('\0');
@@ -344,8 +340,17 @@ fn parse_time(v: &Value) -> Option<DateTime<Utc>> {
         return None;
     }
     let x = v.as_f64().filter(|x| x.is_finite() && *x > 0.0)?;
-    // Above 1e14 it can only be microseconds (seconds would be year 3 million).
-    let micros = if x > 1e14 { x } else { x * 1e6 };
+    // The unit from the magnitude: as seconds, 1e11 is already year 5138,
+    // so larger numbers are ms, then µs, then ns.
+    let micros = if x > 1e17 {
+        x / 1e3
+    } else if x > 1e14 {
+        x
+    } else if x > 1e11 {
+        x * 1e3
+    } else {
+        x * 1e6
+    };
     DateTime::from_timestamp_micros(micros as i64)
 }
 
@@ -387,7 +392,9 @@ fn build_header(walk: Walk) -> Header {
 
     let start_time = find(
         &walk,
-        &["MeasurementStartTime", "PartStartTime", "StartTime", "t0"],
+        // PartStartTime is this file's start; MeasurementStartTime is the
+        // acquisition's and pairs with no PartEndTime.
+        &["PartStartTime", "MeasurementStartTime", "StartTime", "t0"],
     )
     .and_then(parse_time);
     let end_time = find(&walk, &["PartEndTime", "EndTime"])
@@ -409,6 +416,7 @@ fn build_header(walk: Walk) -> Header {
         &[
             "VendorCode",
             "InterrogatorModel",
+            "ServiceCompanyName",
             "Instrument",
             "Model",
             "SystemInfo",
@@ -449,13 +457,19 @@ pub(super) async fn read_header_with_budget(r: Arc<dyn Ranged>, budget: u64) -> 
         failure: Mutex::new(None),
     });
     tokio::task::spawn_blocking(move || {
-        let file =
-            Hdf5File::from_storage(storage.clone()).map_err(|e| err(format!("HDF5: {e}")))?;
-        let walk = walk_file(&file).map_err(|e| err(format!("HDF5: {e}")))?;
+        let walk = Hdf5File::from_storage(storage.clone())
+            .map_err(|e| e.to_string())
+            .and_then(|file| walk_file(&file))
+            .map_err(|e| err(format!("HDF5: {e}")));
+        // A storage failure wins over what the reader made of it: a failed
+        // Range read stays a connection error, which is retried.
         if let Some(e) = storage.failure.lock().unwrap().take() {
-            return Err(err(format!("HDF5: {e}")));
+            return Err(match e {
+                DriverError::Query(m) => err(format!("HDF5: {m}")),
+                other => other,
+            });
         }
-        Ok(build_header(walk))
+        Ok(build_header(walk?))
     })
     .await
     .map_err(|e| err(format!("HDF5 reader task failed: {e}")))?

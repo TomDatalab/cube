@@ -213,6 +213,94 @@ async fn tdms_without_known_properties_still_counts_channels() {
 }
 
 #[tokio::test]
+async fn tdms_without_channel_objects_has_no_channel_count() {
+    let h = tdms::read_header(&MemRanged(tdms(&[], 0, 100)))
+        .await
+        .unwrap();
+    assert_eq!(h.channel_count, None);
+}
+
+/// A DAQmx (format changing scaler 0x1269, digital line 0x126A) channel
+/// followed by a regular one: the header must not fail on the DAQmx index.
+fn tdms_daqmx(marker: u32) -> Vec<u8> {
+    fn string(b: &mut Vec<u8>, s: &str) {
+        b.extend((s.len() as u32).to_le_bytes());
+        b.extend(s.as_bytes());
+    }
+    let scaler_len = if marker == 0x1269 { 20 } else { 17 };
+    let mut m = Vec::new();
+    m.extend(3u32.to_le_bytes());
+    string(&mut m, "/");
+    m.extend(0xFFFF_FFFFu32.to_le_bytes());
+    m.extend(1u32.to_le_bytes());
+    string(&mut m, "SamplingFrequency");
+    m.extend(10u32.to_le_bytes());
+    m.extend(250.0f64.to_le_bytes());
+    string(&mut m, "/'Group'/'Dq'");
+    m.extend(marker.to_le_bytes());
+    m.extend(3u32.to_le_bytes()); // data type
+    m.extend(1u32.to_le_bytes()); // dimension
+    m.extend(500u64.to_le_bytes()); // chunk size
+    m.extend(2u32.to_le_bytes()); // scalers
+    m.extend(vec![0u8; 2 * scaler_len]);
+    m.extend(1u32.to_le_bytes()); // raw data widths
+    m.extend(4u32.to_le_bytes());
+    m.extend(0u32.to_le_bytes()); // no properties
+    string(&mut m, "/'Group'/'Ch1'");
+    m.extend(0u32.to_le_bytes()); // same index as the previous object
+    m.extend(0u32.to_le_bytes());
+    let mut b = b"TDSm".to_vec();
+    b.extend((1u32 << 1 | 1 << 2 | 1 << 3).to_le_bytes());
+    b.extend(4713u32.to_le_bytes());
+    b.extend((m.len() as u64).to_le_bytes());
+    b.extend((m.len() as u64).to_le_bytes());
+    b.extend(m);
+    b
+}
+
+#[tokio::test]
+async fn tdms_daqmx_indexes_are_skipped() {
+    for marker in [0x1269, 0x126A] {
+        let h = tdms::read_header(&MemRanged(tdms_daqmx(marker)))
+            .await
+            .unwrap();
+        assert_eq!(h.channel_count, Some(2), "marker {marker:#x}");
+        assert_eq!(h.samples_per_trace, Some(500));
+        assert_eq!(h.sample_rate_hz, Some(250.0));
+        assert_eq!(h.duration_s, Some(2.0));
+    }
+}
+
+#[tokio::test]
+async fn tdms_continuous_file_counts_all_segments_and_names_the_idas() {
+    // das-dts: 16 values per channel per segment, 32 bytes of raw data per
+    // channel pair here, later segments without metadata.
+    let props = [
+        ("name", TdmsValue::Str("OOIPacCity_UTC_20211101_154451.423".into())),
+        ("SamplingFrequency[Hz]", TdmsValue::F64(200.0)),
+        ("iDASVersion", TdmsValue::Str("2.6.0.180".into())),
+    ];
+    let mut b = tdms(&props, 2, 16);
+    let meta_len = u64::from_le_bytes(b[20..28].try_into().unwrap());
+    let data = 256u64;
+    b[12..20].copy_from_slice(&(meta_len + data).to_le_bytes());
+    b.extend(vec![0u8; data as usize]);
+    for _ in 0..2 {
+        let mut lead = b"TDSm".to_vec();
+        lead.extend((1u32 << 3).to_le_bytes());
+        lead.extend(4713u32.to_le_bytes());
+        lead.extend(data.to_le_bytes());
+        lead.extend(0u64.to_le_bytes());
+        b.extend(lead);
+        b.extend(vec![0u8; data as usize]);
+    }
+    let h = tdms::read_header(&MemRanged(b)).await.unwrap();
+    assert_eq!(h.samples_per_trace, Some(48));
+    assert_eq!(h.duration_s, Some(0.24));
+    assert_eq!(h.instrument.as_deref(), Some("iDAS 2.6.0.180"));
+}
+
+#[tokio::test]
 async fn tdms_number_of_channels_property_wins() {
     let props = [("NumberOfChannels", TdmsValue::I32(7))];
     let h = tdms::read_header(&MemRanged(tdms(&props, 3, 100)))
@@ -316,6 +404,29 @@ async fn hdf5_reads_prodml_acquisition() {
     assert_eq!(json["datasets"]["/Acquisition/Raw[0]/RawData"]["shape"][0], 60000);
 }
 
+/// Names as a Silixa iDAS ProdML file holds them (das-dts): the acquisition
+/// has PulseRate 16000 and the acquisition-wide start, while the output rate
+/// and this file's part times sit deeper.
+#[tokio::test]
+async fn hdf5_silixa_prefers_output_rate_part_times_and_company() {
+    let b = Hdf5Builder::new()
+        .group_attribute("Acquisition", AttributeBuilder::scalar("PulseRate", 16000.0_f64).unwrap())
+        .group_attribute("Acquisition", AttributeBuilder::fixed_string("MeasurementStartTime", "2024-08-03T20:59:10.059652+00:00"))
+        .group_attribute("Acquisition", AttributeBuilder::fixed_string("ServiceCompanyName", "Silixa"))
+        .group_attribute("Acquisition/Raw[0]", AttributeBuilder::scalar("OutputDataRate", 1000.0_f64).unwrap())
+        .group_attribute("Acquisition/Raw[0]", AttributeBuilder::scalar("NumberOfLoci", 1600_i64).unwrap())
+        .dataset(
+            zeros_f32("Acquisition/Raw[0]/RawData", 60000, 1600)
+                .attribute(AttributeBuilder::fixed_string("PartStartTime", "2024-08-04T00:00:10.059654+00:00"))
+                .attribute(AttributeBuilder::fixed_string("PartEndTime", "2024-08-04T00:01:10.058654+00:00")),
+        );
+    let h = hdf5::read_header(Arc::new(MemRanged(h5_bytes(b)))).await.unwrap();
+    assert_eq!(h.sample_rate_hz, Some(1000.0));
+    assert_eq!(h.start_time, Some(Utc.with_ymd_and_hms(2024, 8, 4, 0, 0, 10).unwrap() + chrono::Duration::microseconds(59654)));
+    assert_eq!(h.duration_s, Some(59.999));
+    assert_eq!(h.instrument.as_deref(), Some("Silixa"));
+}
+
 #[tokio::test]
 async fn hdf5_without_attributes_uses_the_dataset_shape() {
     let bytes = h5_bytes(Hdf5Builder::new().dataset(zeros_f32("data", 1000, 64)));
@@ -417,4 +528,28 @@ async fn hdf5_range_failure_mid_walk_is_an_error() {
     let r = hdf5::read_header(Arc::new(FailingAfter(MemRanged(bytes), 64 * 1024))).await;
     let e = r.unwrap_err();
     assert!(e.to_string().contains("connection reset"), "{e}");
+}
+
+#[tokio::test]
+async fn tdms_huge_duration_is_no_panic() {
+    // A tiny rate makes an end time past chrono's range: no end time, no panic.
+    let start = Utc.with_ymd_and_hms(2021, 11, 1, 0, 0, 0).unwrap();
+    let props = [
+        ("SamplingFrequency", TdmsValue::F64(1e-300)),
+        ("GPSTimeStamp", TdmsValue::Time(start)),
+    ];
+    let h = tdms::read_header(&MemRanged(tdms(&props, 1, 1000)))
+        .await
+        .unwrap();
+    assert_eq!(h.start_time, Some(start));
+    assert_eq!(h.end_time, None);
+}
+
+#[test]
+fn hdf5_numeric_times_in_any_unit() {
+    let want = Utc.with_ymd_and_hms(2023, 11, 14, 22, 13, 20).unwrap();
+    for x in [1.7e9, 1.7e12, 1.7e15, 1.7e18] {
+        let t = hdf5::parse_time(&serde_json::json!(x)).unwrap();
+        assert!((t - want).num_milliseconds().abs() < 1, "{x}: {t}");
+    }
 }

@@ -438,3 +438,165 @@ async fn a_failed_header_is_retried_and_unsafe_rows_are_not_reused() {
     assert!(range_gets(&server) > before);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn an_out_of_range_time_is_null_and_the_folder_builds() {
+    let mut far = segy(true, 500, 100, 5, 3, false);
+    // First trace header year 20000: chrono takes it, DuckDB would not.
+    far[3600 + 156..3600 + 158].copy_from_slice(&20000u16.to_be_bytes());
+    let (_s, _o, driver) = setup(vec![
+        ("gdr/far.sgy", far),
+        ("gdr/ok.sgy", segy(true, 500, 100, 5, 3, false)),
+    ])
+    .await;
+    let dir = temp("far");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    assert_eq!(build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap(), 2);
+    let rows = sql(&format!(
+        "SELECT path, start_time IS NULL, end_time IS NULL, channel_count \
+         FROM read_parquet('{}') ORDER BY path",
+        p.parquet.display()
+    ))
+    .await;
+    assert_eq!(rows[0][0], "far.sgy");
+    assert_eq!(rows[0][1], true);
+    assert_eq!(rows[0][2], true);
+    assert_eq!(rows[0][3], "3");
+    assert_eq!(rows[1][1], false);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn an_unchanged_build_writes_nothing_but_is_fresh() {
+    use std::os::unix::fs::MetadataExt;
+    let (server, _o, driver) = setup(vec![
+        ("gdr/x.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("gdr/z.dat", vec![1]),
+    ])
+    .await;
+    let dir = temp("unchanged");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    let inode = |f: &std::path::Path| std::fs::metadata(f).unwrap().ino();
+    let (parquet, index) = (inode(&p.parquet), inode(&p.index));
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    std::fs::File::options()
+        .write(true)
+        .open(&p.parquet)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&p.index)
+        .unwrap()
+        .set_modified(hour_ago)
+        .unwrap();
+    let gets = range_gets(&server);
+    assert_eq!(build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap(), 2);
+    assert_eq!(range_gets(&server), gets);
+    assert_eq!((inode(&p.parquet), inode(&p.index)), (parquet, index), "nothing rewritten");
+    let age = std::fs::metadata(&p.parquet)
+        .unwrap()
+        .modified()
+        .unwrap()
+        .elapsed()
+        .unwrap();
+    assert!(age < std::time::Duration::from_secs(60), "the Parquet counts as fresh");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_truncated_file_is_not_read_again() {
+    let (server, _o, driver) = setup(vec![("gdr/bad.sgy", vec![0u8; 10])]).await;
+    let dir = temp("truncated");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    let first = range_gets(&server);
+    assert!(first > 0);
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    assert_eq!(range_gets(&server), first, "a format error is the file's own");
+    let rows = sql(&format!(
+        "SELECT header_error FROM read_parquet('{}')",
+        p.parquet.display()
+    ))
+    .await;
+    assert!(rows[0][0].is_string());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_late_failure_keeps_the_reads() {
+    let (server, _o, driver) = setup(vec![
+        ("gdr/x.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("gdr/y.tdms", tdms_file()),
+    ])
+    .await;
+    let dir = temp("late");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    // A directory where the Parquet goes: the last step fails.
+    std::fs::create_dir_all(p.parquet.join("blocker")).unwrap();
+    assert!(build_folder(&driver, "lake", "gdr", &p, 1000).await.is_err());
+    let first = range_gets(&server);
+    assert!(first > 0);
+    std::fs::remove_dir_all(&p.parquet).unwrap();
+    assert_eq!(build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap(), 2);
+    assert_eq!(range_gets(&server), first, "the reads of the failed build are reused");
+    assert_eq!(
+        sql(&format!("SELECT count(*) FROM read_parquet('{}')", p.parquet.display())).await[0][0],
+        "2"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_unwritable_cache_dir_fails_before_listing() {
+    let (server, _o, driver) = setup(vec![("gdr/z.dat", vec![1])]).await;
+    let dir = temp("unwritable");
+    std::fs::create_dir_all(dir.parent().unwrap()).unwrap();
+    std::fs::write(&dir, b"a file, not a directory").unwrap();
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    assert!(build_folder(&driver, "lake", "gdr", &p, 1000).await.is_err());
+    assert!(server.requests().is_empty(), "nothing listed");
+    let _ = std::fs::remove_file(&dir);
+}
+
+#[tokio::test]
+async fn a_folder_name_with_glob_characters() {
+    let (_s, _o, driver) = setup(vec![("run[1]/x.sgy", segy(true, 500, 100, 5, 3, false))]).await;
+    let dir = temp("glob");
+    let p = paths(&dir, &driver.listing_key(), "lake", "run[1]");
+    let name = p.parquet.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(!name.contains(['[', ']']), "{name}");
+    assert_eq!(build_folder(&driver, "lake", "run[1]", &p, 1000).await.unwrap(), 1);
+    let rows = sql(&format!(
+        "SELECT path, channel_count FROM read_parquet('{}')",
+        p.parquet.display()
+    ))
+    .await;
+    assert_eq!(rows, vec![vec![Value::from("x.sgy"), Value::from("3")]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_index_in_the_old_array_format_is_reused() {
+    let (server, _o, driver) = setup(vec![("gdr/x.sgy", segy(true, 500, 100, 5, 3, false))]).await;
+    let dir = temp("old-index");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    let lines: Vec<Value> = std::fs::read_to_string(&p.index)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut v: Value = serde_json::from_str(l).unwrap();
+            v.as_object_mut().unwrap().remove("permanent");
+            v
+        })
+        .collect();
+    std::fs::write(&p.index, serde_json::to_vec(&lines).unwrap()).unwrap();
+    let gets = range_gets(&server);
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    assert_eq!(range_gets(&server), gets);
+    let _ = std::fs::remove_dir_all(&dir);
+}

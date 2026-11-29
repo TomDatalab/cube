@@ -208,7 +208,21 @@ fn parse_objects(meta: &[u8], big: bool) -> Result<Vec<Object>> {
         let samples = match index {
             0xFFFF_FFFF => None,
             0 => last_samples,
-            0x1269 | 0x126A => return Err(err("DAQmx raw data indexes are not supported")),
+            0x1269 | 0x126A => {
+                // DAQmx: the marker is not a length. Skip type, dimension, chunk
+                // size, the scaler vector and the raw data width vector; the
+                // chunk size is the value count.
+                let scaler_len = if index == 0x1269 { 20 } else { 17 };
+                let _ty = c.u32()?;
+                let _dim = c.u32()?;
+                let n = c.u64()?;
+                let scalers = c.u32()? as usize;
+                c.take(scalers.checked_mul(scaler_len).ok_or_else(|| err("TDMS DAQmx scaler count overflows"))?)?;
+                let widths = c.u32()? as usize;
+                c.take(widths.checked_mul(4).ok_or_else(|| err("TDMS DAQmx width count overflows"))?)?;
+                last_samples = Some(n);
+                Some(n)
+            }
             len => {
                 let start = c.pos;
                 let ty = c.u32()?;
@@ -282,6 +296,7 @@ pub async fn read_header(r: &dyn Ranged) -> Result<Header> {
             u64::from_le_bytes(a)
         }
     };
+    let next_segment = u64_at(12);
     let raw_offset = u64_at(20);
 
     if toc & TOC_META_DATA == 0 {
@@ -325,29 +340,45 @@ pub async fn read_header(r: &dyn Ranged) -> Result<Header> {
     });
     let channel_count = find(&objects, &["NumberOfChannels", "NumberOfLoci"])
         .and_then(Val::as_i64)
-        .or_else(|| Some(objects.iter().filter(|o| o.segments == 2).count() as i64));
+        .or_else(|| {
+            // No channel objects is unknown, not zero channels.
+            let n = objects.iter().filter(|o| o.segments == 2).count() as i64;
+            (n > 0).then_some(n)
+        });
+    // Continuous files are many equal segments; later ones carry no metadata
+    // (a 28 byte lead-in and the same raw data), so the first segment's count
+    // is multiplied by the segments that fit in the file.
+    let data_len = next_segment.saturating_sub(raw_offset);
+    let first_len = LEAD_IN.saturating_add(next_segment);
+    let segments = if next_segment != u64::MAX && data_len > 0 && size >= first_len {
+        1 + (size - first_len) / (LEAD_IN + data_len)
+    } else {
+        1
+    };
     let samples_per_trace = objects
         .iter()
         .find(|o| o.segments == 2)
         .and_then(|o| o.samples)
+        .and_then(|n| n.checked_mul(segments))
         .and_then(|n| i64::try_from(n).ok());
-    let instrument = objects
-        .iter()
-        .find(|o| o.segments == 0)
-        .and_then(|o| o.props.iter().find(|(n, _)| norm(n) == "name"))
-        .map(|(_, v)| v)
-        .or_else(|| find(&objects, &["Instrument", "Model", "SystemInfo"]))
-        .and_then(|v| match v {
-            Val::Str(s) => Some(s.clone()),
-            _ => None,
-        });
+    // The root `name` property is the file's own name, so it is the last resort.
+    let text = |names: &[&str]| match find(&objects, names) {
+        Some(Val::Str(s)) if !s.trim().is_empty() => Some(s.trim().to_string()),
+        _ => None,
+    };
+    let instrument = text(&["Instrument", "Model", "SystemInfo"])
+        .or_else(|| text(&["iDASVersion"]).map(|v| format!("iDAS {v}")))
+        .or_else(|| text(&["name"]));
 
     let duration_s = match (samples_per_trace, sample_rate_hz) {
         (Some(n), Some(rate)) => Some(n as f64 / rate),
         _ => None,
     };
     let end_time = match (start_time, duration_s) {
-        (Some(t), Some(d)) => Some(t + Duration::microseconds((d * 1e6).round() as i64)),
+        // A tiny rate in the file makes a duration past chrono's range.
+        (Some(t), Some(d)) if d.is_finite() && (0.0..9e12).contains(&d) => {
+            t.checked_add_signed(Duration::microseconds((d * 1e6).round() as i64))
+        }
         _ => None,
     };
 

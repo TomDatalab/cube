@@ -10,7 +10,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
-use crate::error::Result;
+use crate::error::{DriverError, Result};
 
 /// Upper bound of bytes read from one object to get its header.
 pub const HEADER_MAX_BYTES: u64 = 8 * 1024 * 1024;
@@ -64,6 +64,12 @@ impl Ranged for MemRanged {
         let end = (offset.saturating_add(len) as usize).min(self.0.len());
         Ok(self.0[start..end].to_vec())
     }
+}
+
+/// Whether reading the header again may give another answer: the store or
+/// the network failed (or timed out). A format error is the file's own.
+pub fn retryable(e: &DriverError) -> bool {
+    matches!(e, DriverError::Connection { .. } | DriverError::PoolTimeout(_))
 }
 
 /// Header format for a lower-case extension; anything unknown is a plain file.

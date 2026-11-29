@@ -160,8 +160,8 @@ pub async fn read_header(r: &dyn Ranged) -> Result<Header> {
     } else {
         None
     };
-    let end_time =
-        start_time.map(|t| t + Duration::microseconds((duration_s * 1e6).round() as i64));
+    let end_time = start_time
+        .and_then(|t| t.checked_add_signed(Duration::microseconds((duration_s * 1e6).round() as i64)));
 
     Ok(Header {
         start_time,
