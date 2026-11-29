@@ -579,3 +579,80 @@ async fn a_write_marks_the_catalog_due() {
     assert_eq!(das_builds(&server), 2);
     finish(&c).await;
 }
+
+#[tokio::test]
+async fn a_hidden_top_level_folder_is_not_a_catalog() {
+    let server = MockServer::start(|r| {
+        let ns = "http://s3.amazonaws.com/doc/2006-03-01/";
+        let (path, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
+        if path == "/" {
+            return s3_answer(&r.target);
+        }
+        let body = if query.contains("delimiter=%2F") {
+            "<CommonPrefixes><Prefix>_staging/</Prefix></CommonPrefixes>\
+             <CommonPrefixes><Prefix>.cache/</Prefix></CommonPrefixes>\
+             <CommonPrefixes><Prefix>das/</Prefix></CommonPrefixes>"
+                .to_string()
+        } else {
+            let prefix = ["_staging/", ".cache/", "das/"]
+                .into_iter()
+                .find(|p| query.contains(&format!("prefix={}", p.replace('/', "%2F"))))
+                .unwrap_or("das/");
+            format!("<Contents><Key>{prefix}a.sgy</Key><Size>1</Size></Contents>")
+        };
+        xml(&format!(
+            "<ListBucketResult xmlns=\"{ns}\"><Name>lake</Name><IsTruncated>false</IsTruncated>{body}</ListBucketResult>"
+        ))
+    })
+    .await;
+    let c = das_config(&server);
+    let found: Vec<String> = MinioDriver::new(c.clone())
+        .unwrap()
+        .datasets()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|d| d.folder)
+        .collect();
+    assert_eq!(found, vec!["das".to_string()]);
+    finish(&c).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_build_lets_go_of_its_claim() {
+    let path = std::env::temp_dir().join(format!("cube-claim-test-{}", std::process::id()));
+    let claim = claim_build(&path).unwrap();
+    assert!(claim_build(&path).is_none(), "claimed once");
+    let task = tokio::spawn(async move {
+        let _claim = claim;
+        panic!("a build that panics");
+    });
+    assert!(task.await.is_err());
+    assert!(!lock(&BUILDING).contains(&path));
+    assert!(claim_build(&path).is_some());
+}
+
+#[test]
+fn the_s3_client_has_timeouts() {
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: "http://127.0.0.1:9".into(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let t = driver.s3.config().timeout_config().unwrap();
+    assert_eq!(t.operation_timeout(), Some(Duration::from_secs(60)));
+    assert_eq!(t.operation_attempt_timeout(), Some(Duration::from_secs(30)));
+}
+
+#[tokio::test]
+async fn a_stalled_call_times_out_as_a_connection_error() {
+    let e = catalog::build::timed(Duration::from_millis(20), "listing", async {
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        Ok::<_, DriverError>(())
+    })
+    .await
+    .unwrap_err();
+    assert!(matches!(e, DriverError::Connection { .. }), "{e:?}");
+    assert!(catalog::retryable(&e));
+}

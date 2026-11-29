@@ -553,3 +553,33 @@ fn hdf5_numeric_times_in_any_unit() {
         assert!((t - want).num_milliseconds().abs() < 1, "{x}: {t}");
     }
 }
+
+/// Fails every read as the store would (a connection error).
+struct StoreDown(MemRanged);
+
+#[async_trait::async_trait]
+impl Ranged for StoreDown {
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+
+    async fn read(&self, _offset: u64, _len: u64) -> Result<Vec<u8>> {
+        Err(crate::error::DriverError::Connection {
+            pool_name: "minio".into(),
+            message: "connection reset".into(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn hdf5_store_failure_is_retryable_and_a_format_error_is_not() {
+    let bytes = h5_bytes(prodml_builder());
+    let e = hdf5::read_header(Arc::new(StoreDown(MemRanged(bytes))))
+        .await
+        .unwrap_err();
+    assert!(retryable(&e), "{e:?}");
+    let e = hdf5::read_header(Arc::new(MemRanged(vec![0u8; 4096])))
+        .await
+        .unwrap_err();
+    assert!(!retryable(&e), "{e:?}");
+}

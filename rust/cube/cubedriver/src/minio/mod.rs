@@ -68,6 +68,15 @@ const LISTING_TTL: Duration = Duration::from_secs(5 * 60);
 /// Folders sampled at once.
 const SAMPLE_CONCURRENCY: usize = 8;
 
+/// The longest one S3 call may take, retries included, and one attempt of
+/// it: a stalled server must not hold a header slot or a build forever.
+const S3_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
+const S3_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// The longest a bucket's listing may take; past it the read fails and the
+/// next request starts another.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+
 type Listing = futures::future::Shared<
     futures::future::BoxFuture<'static, std::result::Result<Vec<Dataset>, String>>,
 >;
@@ -88,6 +97,23 @@ static NEXT_READ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::n
 /// The Parquet files being built: a folder is never built twice at once.
 static BUILDING: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
     std::sync::LazyLock::new(Default::default);
+
+/// A folder's place in [`BUILDING`], given back when dropped, so a build
+/// that panics does not keep its folder from ever being built again.
+struct BuildClaim(PathBuf);
+
+impl Drop for BuildClaim {
+    fn drop(&mut self) {
+        lock(&BUILDING).remove(&self.0);
+    }
+}
+
+/// Claims the build of `parquet`; `None` when one is running.
+fn claim_build(parquet: &std::path::Path) -> Option<BuildClaim> {
+    lock(&BUILDING)
+        .insert(parquet.to_path_buf())
+        .then(|| BuildClaim(parquet.to_path_buf()))
+}
 
 /// The listing keys written to since their catalogs were last built: the
 /// next listing rebuilds them whatever the age of their Parquet.
@@ -317,6 +343,12 @@ impl MinioDriver {
             .credentials_provider(credentials)
             .endpoint_url(config.endpoint.clone())
             .force_path_style(true)
+            .timeout_config(
+                aws_sdk_s3::config::timeout::TimeoutConfig::builder()
+                    .operation_timeout(S3_OPERATION_TIMEOUT)
+                    .operation_attempt_timeout(S3_ATTEMPT_TIMEOUT)
+                    .build(),
+            )
             .build();
         Ok(Self {
             duck: DuckDbDriver::new(duck)?,
@@ -440,6 +472,8 @@ impl MinioDriver {
                         format,
                         hive,
                     }),
+                    // `_staging/`, `.trash/`: hidden like the files in them.
+                    None if layout::hidden(&folder) => {}
                     None if keys.iter().any(|k| !k.ends_with('/') && !layout::hidden(k)) => {
                         let paths = catalog::build::paths(
                             &self.catalog_dir(),
@@ -568,7 +602,9 @@ impl MinioDriver {
                 Ok(driver) => Arc::new(driver),
                 Err(e) => return Err(e.to_string()),
             };
-            let result = driver.datasets().await.map_err(|e| e.to_string());
+            let result = catalog::build::timed(LISTING_TIMEOUT, "listing the bucket", driver.datasets())
+                .await
+                .map_err(|e| e.to_string());
             let mut reading = lock(&READING);
             if reading.get(&task_key).is_some_and(|(n, _)| *n == id) {
                 reading.remove(&task_key);
@@ -708,28 +744,36 @@ fn start_catalog_builds(driver: &Arc<MinioDriver>, key: &str, datasets: &[Datase
         if fresh && !due {
             continue;
         }
-        if !lock(&BUILDING).insert(paths.parquet.clone()) {
+        let Some(claim) = claim_build(&paths.parquet) else {
             // The running build may have listed before the write.
             if due {
                 lock(&DUE).insert(key.to_string());
             }
             continue;
-        }
+        };
         let driver = driver.clone();
         let (bucket, folder) = (ds.bucket.clone(), ds.folder.clone());
         tokio::spawn(async move {
-            let built = catalog::build::build_folder(
-                &driver,
-                &bucket,
-                &folder,
-                &paths,
-                catalog::build::max_files(),
-            )
-            .await;
-            if let Err(e) = built {
-                log::warn!("MinIO: catalog of s3://{bucket}/{folder} not built: {e}");
+            let _claim = claim;
+            // In a task of its own, so a panic is logged like a failure.
+            let build = tokio::spawn({
+                let (bucket, folder) = (bucket.clone(), folder.clone());
+                async move {
+                    catalog::build::build_folder(
+                        &driver,
+                        &bucket,
+                        &folder,
+                        &paths,
+                        catalog::build::max_files(),
+                    )
+                    .await
+                }
+            });
+            match build.await {
+                Ok(Ok(_)) => {}
+                Ok(Err(e)) => log::warn!("MinIO: catalog of s3://{bucket}/{folder} not built: {e}"),
+                Err(e) => log::warn!("MinIO: catalog of s3://{bucket}/{folder} not built: {e}"),
             }
-            lock(&BUILDING).remove(&paths.parquet);
         });
     }
 }
