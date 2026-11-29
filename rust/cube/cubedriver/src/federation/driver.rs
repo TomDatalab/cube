@@ -57,11 +57,13 @@ pub fn memory_mb_from_env() -> usize {
 /// - Every query runs in a fresh `SessionContext` whose memory pool holds
 ///   `memory_mb` MB, with no spilling to disk; the rows read from the sources
 ///   count against it.
+/// - A scan reads at most `max_rows` rows of a table: more fails the query.
 pub struct FederatedDriver {
     config: DriverConfig,
     sources: Vec<String>,
     children: ChildFactory,
     memory_mb: usize,
+    max_rows: usize,
     made: Mutex<HashMap<String, Arc<dyn Driver>>>,
 }
 
@@ -71,12 +73,14 @@ impl FederatedDriver {
         sources: Vec<String>,
         children: ChildFactory,
         memory_mb: usize,
+        max_rows: usize,
     ) -> Self {
         Self {
             config,
             sources,
             children,
             memory_mb,
+            max_rows,
             made: Mutex::new(HashMap::new()),
         }
     }
@@ -258,7 +262,8 @@ impl FederatedDriver {
                 }
             };
             if !schema_provider.table_exist(table) {
-                let source = SourceTable::new(catalog, schema, table, driver, columns);
+                let source = SourceTable::new(catalog, schema, table, driver, columns)
+                    .with_max_rows(self.max_rows);
                 schema_provider
                     .register_table(table.to_string(), Arc::new(source))
                     .map_err(|e| self.failure(e))?;

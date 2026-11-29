@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
-use cubedriver::federation::{ChildFactory, FederatedDriver};
+use cubedriver::federation::{ChildFactory, FederatedDriver, DEFAULT_MAX_ROWS};
 use cubedriver::{Driver, DriverConfig, DriverError, DriverFactory, QueryOptions};
 use futures::FutureExt;
 use serde_json::{json, Value};
@@ -77,6 +77,7 @@ fn federated(sources: &[&str], children: ChildFactory, memory_mb: usize) -> Fede
         sources.iter().map(|s| s.to_string()).collect(),
         children,
         memory_mb,
+        DEFAULT_MAX_ROWS,
     )
 }
 
@@ -548,5 +549,174 @@ async fn a_child_without_db_type_is_refused() {
     assert_eq!(
         fed.test_connection().await.unwrap_err().to_string(),
         message
+    );
+}
+
+/// A driver recording the SQL it receives, around a real one.
+struct Recording {
+    inner: Arc<dyn Driver>,
+    sql: Arc<std::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl Driver for Recording {
+    fn config(&self) -> &DriverConfig {
+        self.inner.config()
+    }
+
+    async fn test_connection(&self) -> cubedriver::Result<()> {
+        self.inner.test_connection().await
+    }
+
+    async fn query(
+        &self,
+        sql: &str,
+        params: &[Value],
+        options: &QueryOptions,
+    ) -> cubedriver::Result<cubedriver::types::QueryResult> {
+        self.sql.lock().unwrap().push(sql.to_string());
+        self.inner.query(sql, params, options).await
+    }
+
+    fn quote_identifier(&self, identifier: &str) -> String {
+        self.inner.quote_identifier(identifier)
+    }
+
+    fn to_generic_type(
+        &self,
+        db_type: &str,
+        precision: Option<i64>,
+        scale: Option<i64>,
+    ) -> cubedriver::types::GenericType {
+        self.inner.to_generic_type(db_type, precision, scale)
+    }
+
+    fn wrap_query_with_limit(&self, query: &str, limit: u64) -> String {
+        self.inner.wrap_query_with_limit(query, limit)
+    }
+
+    async fn table_column_types(&self, table: &str) -> cubedriver::Result<cubedriver::types::TableStructure> {
+        self.inner.table_column_types(table).await
+    }
+
+    async fn tables_schema(&self) -> cubedriver::Result<cubedriver::types::DatabaseStructure> {
+        self.inner.tables_schema().await
+    }
+
+    async fn release(&self) -> cubedriver::Result<()> {
+        self.inner.release().await
+    }
+}
+
+/// A date range on a real Postgres `timestamp` column, as the planner binds
+/// it (`$n::timestamptz` text parameters in UTC): the right rows, and the
+/// bounds reach Postgres in the WHERE.
+#[tokio::test]
+async fn a_timestamp_range_is_pushed_to_postgres() {
+    let url = require_pg!();
+    let schema = PgSchema::create(&url, "tsrange").await;
+    let pg = pg_child(&url);
+    exec(
+        pg.as_ref(),
+        &format!(
+            "CREATE TABLE {}.events (id TEXT, d TIMESTAMP)",
+            schema.name
+        ),
+    )
+    .await;
+    exec(
+        pg.as_ref(),
+        &format!(
+            "INSERT INTO {}.events VALUES ('e1', '2024-01-31 23:59:59.999'), \
+             ('e2', '2024-02-01 00:00:00'), ('e3', '2024-02-15 12:00:00'), \
+             ('e4', '2024-03-01 00:00:00')",
+            schema.name
+        ),
+    )
+    .await;
+    pg.release().await.unwrap();
+
+    let sql = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let recorded = sql.clone();
+    let child_url = url.clone();
+    let mut children: HashMap<&'static str, Arc<dyn Fn() -> Arc<dyn Driver> + Send + Sync>> =
+        HashMap::new();
+    children.insert(
+        "pg",
+        Arc::new(move || {
+            Arc::new(Recording {
+                inner: pg_child(&child_url),
+                sql: recorded.clone(),
+            }) as Arc<dyn Driver>
+        }),
+    );
+    let fed = federated(&["pg"], factory(children).0, 64);
+    let query = format!(
+        r#"SELECT "t".id FROM "pg"."{}"."events" AS "t"
+           WHERE ("t"."d" >= $1::timestamptz AND "t"."d" < $2::timestamptz) ORDER BY 1"#,
+        schema.name
+    );
+    assert_eq!(
+        rows(
+            &fed,
+            &query,
+            &[json!("2024-02-01T00:00:00.000"), json!("2024-03-01T00:00:00.000")]
+        )
+        .await,
+        vec![vec![json!("e2")], vec![json!("e3")]]
+    );
+    let sent: Vec<String> = sql
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|s| s.contains("events"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        sent,
+        vec![format!(
+            r#"SELECT * FROM (SELECT "id" FROM "{}"."events" WHERE ("d" >= '2024-02-01 00:00:00.000000' AND "d" < '2024-03-01 00:00:00.000000')) AS t LIMIT {}"#,
+            schema.name,
+            DEFAULT_MAX_ROWS + 1
+        )],
+        "the bounds reach Postgres"
+    );
+    fed.release().await.unwrap();
+}
+
+/// `CUBEJS_FEDERATION_MAX_ROWS`: a source table that reads more rows than
+/// the limit fails the query with a clear message; under it, it runs.
+#[tokio::test]
+async fn a_table_over_max_rows_is_a_clear_error() {
+    let (_dir, path) = sqlite_db().await;
+    let mut config = DriverConfig::default();
+    config.data_source.db_type = Some("federated".to_string());
+    let fed = FederatedDriver::new(config, vec!["lite".to_string()], lite_only(&path), 64, 3);
+    let err = fed
+        .query(
+            r#"SELECT count(*) FROM "lite"."main"."fibercable""#,
+            &[],
+            &QueryOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "Federação: a tabela main.fibercable da conexão lite passou de 3 linhas (CUBEJS_FEDERATION_MAX_ROWS)"
+    );
+    // The filter reaches SQLite: 2 rows read.
+    assert_eq!(
+        rows(
+            &fed,
+            r#"SELECT count(*) FROM "lite"."main"."fibercable" c WHERE c.fiber_count > 20"#,
+            &[]
+        )
+        .await,
+        vec![vec![json!("2")]]
+    );
+    // A pushed limit under the maximum reads only that.
+    assert_eq!(
+        rows(&fed, r#"SELECT id FROM "lite"."main"."fibercable" LIMIT 2"#, &[]).await.len(),
+        2
     );
 }

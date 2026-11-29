@@ -268,7 +268,9 @@ fn federation_sources_of(env: &dyn EnvSource, name: &str) -> Vec<String> {
 
 #[cfg(feature = "federation")]
 fn federated_driver(env: Arc<dyn EnvSource>, name: &str, config: DriverConfig) -> Arc<dyn Driver> {
-    use cubedriver::federation::{memory_mb_from_env, ChildFactory, FederatedDriver};
+    use cubedriver::federation::{
+        max_rows_from_env, memory_mb_from_env, ChildFactory, FederatedDriver,
+    };
 
     let sources = federation_sources_of(env.as_ref(), name);
     let children: ChildFactory = Arc::new(move |connection: String| {
@@ -277,7 +279,13 @@ fn federated_driver(env: Arc<dyn EnvSource>, name: &str, config: DriverConfig) -
             make_driver(env, &connection).map_err(|e| cubedriver::DriverError::Config(e.to_string()))
         })
     });
-    Arc::new(FederatedDriver::new(config, sources, children, memory_mb_from_env()))
+    Arc::new(FederatedDriver::new(
+        config,
+        sources,
+        children,
+        memory_mb_from_env(),
+        max_rows_from_env(),
+    ))
 }
 
 /// Serves `/v1/load` (orchestrated) and delegates `/v1/sql` and
