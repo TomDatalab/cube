@@ -300,6 +300,73 @@ async fn tdms_continuous_file_counts_all_segments_and_names_the_idas() {
     assert_eq!(h.instrument.as_deref(), Some("iDAS 2.6.0.180"));
 }
 
+/// `channels` i16 channels of 16 values per chunk, `chunks` chunks of raw
+/// data in the first segment.
+fn tdms_i16(channels: usize, chunks: usize) -> Vec<u8> {
+    let mut b = tdms(&[("SamplingFrequency", TdmsValue::F64(200.0))], channels, 16);
+    // Channel indexes are (len 20, type 10, dim 1, count): make them i16.
+    let mut at = 28;
+    while let Some(i) = b[at..].windows(8).position(|w| w == [20, 0, 0, 0, 10, 0, 0, 0]) {
+        b[at + i + 4] = 2;
+        at += i + 8;
+    }
+    let meta_len = u64::from_le_bytes(b[20..28].try_into().unwrap());
+    let data = (channels * 16 * 2 * chunks) as u64;
+    b[12..20].copy_from_slice(&(meta_len + data).to_le_bytes());
+    b.extend(vec![0u8; data as usize]);
+    b
+}
+
+#[tokio::test]
+async fn tdms_counts_the_chunks_of_a_segment() {
+    let h = tdms::read_header(&MemRanged(tdms_i16(4, 15))).await.unwrap();
+    assert_eq!(h.samples_per_trace, Some(240));
+    assert_eq!(h.duration_s, Some(1.2));
+}
+
+#[tokio::test]
+async fn tdms_open_ended_segment_runs_to_the_file_end() {
+    let mut b = tdms_i16(4, 15);
+    b[12..20].copy_from_slice(&u64::MAX.to_le_bytes());
+    let h = tdms::read_header(&MemRanged(b)).await.unwrap();
+    assert_eq!(h.samples_per_trace, Some(240));
+}
+
+#[tokio::test]
+async fn tdms_segments_are_multiplied_only_when_the_second_is_alike() {
+    let lead = |toc: u32, next: u64| {
+        let mut l = b"TDSm".to_vec();
+        l.extend(toc.to_le_bytes());
+        l.extend(4713u32.to_le_bytes());
+        l.extend(next.to_le_bytes());
+        l.extend(0u64.to_le_bytes());
+        l
+    };
+    let data = 4 * 16 * 2 * 2u64;
+    // Second segment without metadata and with the same raw size: 2 x 32.
+    let mut b = tdms_i16(4, 2);
+    b.extend(lead(1 << 3, data));
+    b.extend(vec![0u8; data as usize]);
+    let h = tdms::read_header(&MemRanged(b)).await.unwrap();
+    assert_eq!(h.samples_per_trace, Some(64));
+    assert_eq!(h.json.as_ref().unwrap()["segments_assumed"], true);
+    // Second segment with metadata: only the first one is counted.
+    let mut b = tdms_i16(4, 2);
+    b.extend(lead(1 << 3 | 1 << 1 | 1 << 2, data));
+    b.extend(vec![0u8; data as usize]);
+    let h = tdms::read_header(&MemRanged(b)).await.unwrap();
+    assert_eq!(h.samples_per_trace, Some(32));
+    assert_eq!(h.json.as_ref().unwrap()["segments_assumed"], false);
+}
+
+#[test]
+fn tdms_real_numbers_of_a_silixa_file() {
+    // 32448 channels, 16 values per chunk, i16, 194688000 raw bytes.
+    let n = tdms::samples_in_segment(16, 32448 * 16 * 2, 194_688_000);
+    assert_eq!(n, 3000);
+    assert_eq!(n as f64 / 200.0, 15.0);
+}
+
 #[tokio::test]
 async fn tdms_number_of_channels_property_wins() {
     let props = [("NumberOfChannels", TdmsValue::I32(7))];

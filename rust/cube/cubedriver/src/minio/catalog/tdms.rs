@@ -9,6 +9,7 @@ use crate::error::{DriverError, Result};
 
 const LEAD_IN: u64 = 28;
 const TOC_META_DATA: u32 = 1 << 1;
+const TOC_NEW_OBJ_LIST: u32 = 1 << 2;
 const TOC_BIG_ENDIAN: u32 = 1 << 6;
 const MAX_OBJECTS_IN_JSON: usize = 200;
 
@@ -61,6 +62,9 @@ struct Object {
     segments: usize,
     /// Value count of the raw data index, when the object has one.
     samples: Option<u64>,
+    /// Bytes those values take in one chunk of raw data (None: unknown, as
+    /// in DAQmx indexes).
+    raw_bytes: Option<u64>,
     props: Vec<(String, Val)>,
 }
 
@@ -161,6 +165,31 @@ impl<'a> Cursor<'a> {
     }
 }
 
+/// Bytes of one value of a fixed-size TDMS type.
+fn type_size(ty: u32) -> Option<u64> {
+    match ty {
+        1 | 5 | 0x21 => Some(1),
+        2 | 6 => Some(2),
+        3 | 7 | 9 | 0x19 => Some(4),
+        4 | 8 | 10 | 0x1A => Some(8),
+        0x44 => Some(16),
+        _ => None,
+    }
+}
+
+/// Values per channel in a segment's raw data. A chunk holds `value_count`
+/// values of every channel (`chunk_bytes`); a segment holds as many chunks as
+/// its raw bytes allow, the last one possibly partial, so the count is
+/// proportional rather than whole chunks. Unknown sizes or no raw data count
+/// one chunk.
+pub(crate) fn samples_in_segment(value_count: u64, chunk_bytes: u64, data_bytes: u64) -> u64 {
+    if chunk_bytes == 0 || data_bytes == 0 {
+        return value_count;
+    }
+    let n = value_count as u128 * data_bytes as u128 / chunk_bytes as u128;
+    u64::try_from(n).unwrap_or(u64::MAX).max(1)
+}
+
 /// Segments of `/'group'/'channel'`; quotes inside a name are doubled.
 fn path_segments(path: &str) -> usize {
     let mut n = 0;
@@ -202,12 +231,17 @@ fn parse_objects(meta: &[u8], big: bool) -> Result<Vec<Object>> {
     let count = c.u32()?;
     let mut objects: Vec<Object> = Vec::new();
     let mut last_samples: Option<u64> = None;
+    let mut last_bytes: Option<u64> = None;
     for _ in 0..count {
         let path = c.string()?;
         let index = c.u32()?;
+        let mut raw_bytes = None;
         let samples = match index {
             0xFFFF_FFFF => None,
-            0 => last_samples,
+            0 => {
+                raw_bytes = last_bytes;
+                last_samples
+            }
             0x1269 | 0x126A => {
                 // DAQmx: the marker is not a length. Skip type, dimension, chunk
                 // size, the scaler vector and the raw data width vector; the
@@ -221,6 +255,7 @@ fn parse_objects(meta: &[u8], big: bool) -> Result<Vec<Object>> {
                 let widths = c.u32()? as usize;
                 c.take(widths.checked_mul(4).ok_or_else(|| err("TDMS DAQmx width count overflows"))?)?;
                 last_samples = Some(n);
+                last_bytes = None;
                 Some(n)
             }
             len => {
@@ -228,13 +263,13 @@ fn parse_objects(meta: &[u8], big: bool) -> Result<Vec<Object>> {
                 let ty = c.u32()?;
                 let _dim = c.u32()?;
                 let n = c.u64()?;
-                if ty == 0x20 {
-                    c.u64()?;
-                }
+                let total = if ty == 0x20 { Some(c.u64()?) } else { None };
+                raw_bytes = total.or_else(|| type_size(ty).and_then(|w| w.checked_mul(n)));
                 // The declared length counts its own 4 bytes and wins over what was parsed.
                 c.pos = start;
                 c.take((len as usize).saturating_sub(4))?;
                 last_samples = Some(n);
+                last_bytes = raw_bytes;
                 Some(n)
             }
         };
@@ -249,6 +284,7 @@ fn parse_objects(meta: &[u8], big: bool) -> Result<Vec<Object>> {
             segments: path_segments(&path),
             path,
             samples,
+            raw_bytes,
             props,
         });
     }
@@ -345,20 +381,50 @@ pub async fn read_header(r: &dyn Ranged) -> Result<Header> {
             let n = objects.iter().filter(|o| o.segments == 2).count() as i64;
             (n > 0).then_some(n)
         });
-    // Continuous files are many equal segments; later ones carry no metadata
-    // (a 28 byte lead-in and the same raw data), so the first segment's count
-    // is multiplied by the segments that fit in the file.
-    let data_len = next_segment.saturating_sub(raw_offset);
-    let first_len = LEAD_IN.saturating_add(next_segment);
-    let segments = if next_segment != u64::MAX && data_len > 0 && size >= first_len {
-        1 + (size - first_len) / (LEAD_IN + data_len)
+    // Raw bytes of the first segment; an open-ended one runs to the file end.
+    let data_len = if next_segment == u64::MAX {
+        size.saturating_sub(LEAD_IN).saturating_sub(raw_offset)
     } else {
-        1
+        next_segment.saturating_sub(raw_offset).min(size.saturating_sub(LEAD_IN + raw_offset))
     };
-    let samples_per_trace = objects
+    let chunk_bytes = if objects.iter().any(|o| o.samples.is_some() && o.raw_bytes.is_none()) {
+        0
+    } else {
+        objects.iter().filter_map(|o| o.raw_bytes).sum()
+    };
+    let first_samples = objects
         .iter()
         .find(|o| o.segments == 2)
         .and_then(|o| o.samples)
+        .map(|n| samples_in_segment(n, chunk_bytes, data_len));
+    // Continuous files are many equal segments; later ones carry no metadata
+    // (a 28 byte lead-in and the same raw data). The multiplier is applied
+    // only when the second segment's lead-in confirms that: one extra Range
+    // read at the end of the first segment.
+    let first_len = LEAD_IN.saturating_add(next_segment);
+    let mut segments = 1u64;
+    let mut segments_assumed = None;
+    if next_segment != u64::MAX && data_len > 0 && size >= first_len.saturating_add(LEAD_IN) {
+        let lead2 = r.read(first_len, LEAD_IN).await?;
+        let same = lead2.len() == LEAD_IN as usize && &lead2[..4] == b"TDSm" && {
+            let toc2 = u32::from_le_bytes(lead2[4..8].try_into().unwrap());
+            let u64_at2 = |o: usize| {
+                let a: [u8; 8] = lead2[o..o + 8].try_into().unwrap();
+                if toc2 & TOC_BIG_ENDIAN != 0 {
+                    u64::from_be_bytes(a)
+                } else {
+                    u64::from_le_bytes(a)
+                }
+            };
+            toc2 & (TOC_META_DATA | TOC_NEW_OBJ_LIST) == 0
+                && u64_at2(12).saturating_sub(u64_at2(20)) == data_len
+        };
+        if same {
+            segments = 1 + (size - first_len) / (LEAD_IN + data_len);
+        }
+        segments_assumed = Some(same);
+    }
+    let samples_per_trace = first_samples
         .and_then(|n| n.checked_mul(segments))
         .and_then(|n| i64::try_from(n).ok());
     // The root `name` property is the file's own name, so it is the last resort.
@@ -393,6 +459,11 @@ pub async fn read_header(r: &dyn Ranged) -> Result<Header> {
     }
     let mut json = Map::new();
     json.insert("objects".into(), Value::Object(map));
+    if let Some(assumed) = segments_assumed {
+        // false: more segments follow but were not confirmed equal, so only
+        // the first one is counted.
+        json.insert("segments_assumed".into(), json!(assumed));
+    }
     if objects.len() > MAX_OBJECTS_IN_JSON {
         json.insert(
             "objects_omitted".into(),
