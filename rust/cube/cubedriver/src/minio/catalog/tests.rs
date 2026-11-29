@@ -281,8 +281,7 @@ fn zeros_f32(name: &str, rows: u64, cols: u64) -> DatasetBuilder {
         .raw_data(vec![0u8; (rows * cols * 4) as usize])
 }
 
-/// PRODML-like acquisition; the raw data is zeros, deflated so the file stays small, so
-/// the fixture stays small.
+/// PRODML-like acquisition; the raw data is zeros, deflated so the file stays small.
 fn prodml_builder() -> Hdf5Builder {
     Hdf5Builder::new()
         .group_attribute("Acquisition", AttributeBuilder::scalar("PulseRate", 2000.0_f64).unwrap())
@@ -364,4 +363,58 @@ async fn hdf5_reads_only_ranges() {
 async fn hdf5_not_hdf5_is_an_error() {
     let junk: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
     assert!(hdf5::read_header(Arc::new(MemRanged(junk))).await.is_err());
+}
+
+#[tokio::test]
+async fn hdf5_over_budget_is_an_error() {
+    let bytes = h5_bytes(prodml_builder());
+    // A zero budget fails at the first block.
+    let e = hdf5::read_header_with_budget(Arc::new(MemRanged(bytes)), 0)
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("HEADER_MAX_BYTES"), "{e}");
+}
+
+/// Fails every read that starts after `ok_until`.
+struct FailingAfter(MemRanged, u64);
+
+#[async_trait::async_trait]
+impl Ranged for FailingAfter {
+    fn size(&self) -> u64 {
+        self.0.size()
+    }
+
+    async fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        if offset >= self.1 {
+            return Err(crate::error::DriverError::Query("connection reset".into()));
+        }
+        self.0.read(offset, len).await
+    }
+}
+
+#[tokio::test]
+async fn hdf5_range_failure_is_an_error() {
+    let bytes = h5_bytes(prodml_builder());
+    let e = hdf5::read_header(Arc::new(FailingAfter(MemRanged(bytes), 0)))
+        .await
+        .unwrap_err();
+    assert!(e.to_string().contains("connection reset"), "{e}");
+}
+
+#[tokio::test]
+async fn hdf5_range_failure_mid_walk_is_an_error() {
+    // 100 datasets with 2 KiB attributes: the headers span several blocks.
+    let mut b = Hdf5Builder::new();
+    for i in 0..100 {
+        b = b.dataset(
+            DatasetBuilder::typed_data(format!("d{i}"), vec![1], &[1f32])
+                .unwrap()
+                .attribute(AttributeBuilder::fixed_string("note", "x".repeat(2048))),
+        );
+    }
+    let bytes = h5_bytes(b);
+    assert!(hdf5::read_header(Arc::new(MemRanged(bytes.clone()))).await.is_ok());
+    let r = hdf5::read_header(Arc::new(FailingAfter(MemRanged(bytes), 64 * 1024))).await;
+    let e = r.unwrap_err();
+    assert!(e.to_string().contains("connection reset"), "{e}");
 }

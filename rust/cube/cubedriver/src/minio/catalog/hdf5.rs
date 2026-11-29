@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{DateTime, Duration, NaiveDateTime, TimeZone, Utc};
-use hdf5_reader::{Attribute, ByteOrder, Datatype, Hdf5File, Storage, StorageBuffer, StringSize};
+use hdf5_reader::{Attribute, ByteOrder, Datatype, Hdf5File, Storage, StorageBuffer};
 use serde_json::{json, Map, Value};
 
 use super::{Header, Ranged, HEADER_MAX_BYTES};
@@ -35,15 +35,30 @@ struct RangedStorage {
     handle: tokio::runtime::Handle,
     blocks: Mutex<HashMap<u64, Arc<Vec<u8>>>>,
     fetched: AtomicU64,
+    budget: u64,
+    /// First storage failure. The reader or the walk may swallow an error and
+    /// go on with cached blocks, so a set failure always fails the header.
+    failure: Mutex<Option<String>>,
 }
 
 impl RangedStorage {
     fn block(&self, index: u64) -> hdf5_reader::error::Result<Arc<Vec<u8>>> {
+        let r = self.fetch(index);
+        if let Err(e) = &r {
+            self.failure
+                .lock()
+                .unwrap()
+                .get_or_insert_with(|| e.to_string());
+        }
+        r
+    }
+
+    fn fetch(&self, index: u64) -> hdf5_reader::error::Result<Arc<Vec<u8>>> {
         if let Some(b) = self.blocks.lock().unwrap().get(&index) {
             return Ok(b.clone());
         }
         let total = self.fetched.fetch_add(BLOCK, Ordering::SeqCst) + BLOCK;
-        if total > HEADER_MAX_BYTES {
+        if total > self.budget {
             return fail(format!(
                 "HDF5 header is larger than HEADER_MAX_BYTES ({HEADER_MAX_BYTES} bytes)"
             ));
@@ -193,10 +208,6 @@ fn dtype_name(t: &Datatype) -> String {
         Datatype::FixedPoint { size, signed, .. } => {
             format!("{}{}", if *signed { "i" } else { "u" }, *size as u32 * 8)
         }
-        Datatype::String {
-            size: StringSize::Fixed(_),
-            ..
-        } => "string".into(),
         Datatype::String { .. } | Datatype::VarLen { .. } => "string".into(),
         _ => "other".into(),
     }
@@ -269,7 +280,7 @@ fn walk_file(file: &Hdf5File) -> std::result::Result<Walk, String> {
             }
             objects += 1;
             let p = join(&path, g.name());
-            collect_attrs(&mut walk, &p, g.attributes().unwrap_or_default());
+            collect_attrs(&mut walk, &p, g.attributes().map_err(|e| e.to_string())?);
             queue.push_back((p, depth + 1, g));
         }
         for d in datasets {
@@ -425,15 +436,25 @@ fn build_header(walk: Walk) -> Header {
 }
 
 pub async fn read_header(r: Arc<dyn Ranged>) -> Result<Header> {
+    read_header_with_budget(r, HEADER_MAX_BYTES).await
+}
+
+pub(super) async fn read_header_with_budget(r: Arc<dyn Ranged>, budget: u64) -> Result<Header> {
     let storage = Arc::new(RangedStorage {
         r,
         handle: tokio::runtime::Handle::current(),
         blocks: Mutex::new(HashMap::new()),
         fetched: AtomicU64::new(0),
+        budget,
+        failure: Mutex::new(None),
     });
     tokio::task::spawn_blocking(move || {
-        let file = Hdf5File::from_storage(storage).map_err(|e| err(format!("HDF5: {e}")))?;
+        let file =
+            Hdf5File::from_storage(storage.clone()).map_err(|e| err(format!("HDF5: {e}")))?;
         let walk = walk_file(&file).map_err(|e| err(format!("HDF5: {e}")))?;
+        if let Some(e) = storage.failure.lock().unwrap().take() {
+            return Err(err(format!("HDF5: {e}")));
+        }
         Ok(build_header(walk))
     })
     .await
