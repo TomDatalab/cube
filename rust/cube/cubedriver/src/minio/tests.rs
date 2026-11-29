@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use super::layout::{classify, Dataset, Format};
+use super::layout::{classify, extensions_seen, Dataset, Format};
 use super::*;
 use crate::aws_test_server::{MockResponse, MockServer};
 
@@ -250,4 +250,74 @@ async fn a_missing_bucket_is_a_connection_error() {
     let err = MinioDriver::new(c).unwrap().test_connection().await.unwrap_err();
     assert!(matches!(err, DriverError::Connection { .. }), "{err:?}");
     assert!(err.to_string().contains("nope"), "{err}");
+}
+
+/// What lists the bucket's objects (not the bucket list itself).
+fn listings(server: &MockServer) -> usize {
+    server.requests().iter().filter(|r| r.target.contains("list-type=2")).count()
+}
+
+#[tokio::test]
+async fn the_listing_is_kept_for_the_next_driver() {
+    let server = MockServer::start(|r| s3_answer(&r.target)).await;
+    let c = config(&[
+        ("CUBEJS_DB_TYPE", "minio"),
+        ("CUBEJS_DB_MINIO_ENDPOINT", &server.endpoint),
+        ("CUBEJS_DB_USER", "ak"),
+        ("CUBEJS_DB_PASS", "sk"),
+    ])
+    .unwrap();
+    let first = MinioDriver::new(c.clone()).unwrap().cached_datasets().await.unwrap();
+    let read = listings(&server);
+    // The folder list and one sample per folder.
+    assert_eq!(read, 4);
+    // Each request makes a driver of its own: the next one does not list.
+    let second = MinioDriver::new(c.clone()).unwrap();
+    assert_eq!(second.cached_datasets().await.unwrap(), first);
+    assert_eq!(listings(&server), read);
+
+    // Another key may see other buckets: it lists for itself.
+    let mut other = c.clone();
+    other.access_key = Some("other".into());
+    MinioDriver::new(other).unwrap().cached_datasets().await.unwrap();
+    assert_eq!(listings(&server), read * 2);
+
+    // A write to the bucket drops it, for every driver.
+    second.forget_listing();
+    let third = MinioDriver::new(c).unwrap().cached_datasets().await.unwrap();
+    assert_eq!(third, first);
+    assert_eq!(listings(&server), read * 3);
+}
+
+#[tokio::test]
+async fn a_failed_listing_is_not_kept() {
+    let fail = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let failing = fail.clone();
+    let server = MockServer::start(move |r| {
+        if failing.load(Ordering::SeqCst) {
+            MockResponse { status: 500, headers: vec![], body: Vec::new() }
+        } else {
+            s3_answer(&r.target)
+        }
+    })
+    .await;
+    let c = config(&[
+        ("CUBEJS_DB_TYPE", "minio"),
+        ("CUBEJS_DB_MINIO_ENDPOINT", &server.endpoint),
+        ("CUBEJS_DB_MINIO_BUCKET", "lake"),
+    ])
+    .unwrap();
+    assert!(MinioDriver::new(c.clone()).unwrap().cached_datasets().await.is_err());
+    fail.store(false, Ordering::SeqCst);
+    let found = MinioDriver::new(c).unwrap().cached_datasets().await.unwrap();
+    assert_eq!(found.len(), 2);
+}
+
+#[test]
+fn a_folder_without_data_says_what_it_holds() {
+    assert_eq!(
+        extensions_seen(&keys(&["a/1.H5", "a/2.h5", "b.json", "README", "dir/", ".hidden"])),
+        "(no extension) ×2, h5 ×2, json ×1"
+    );
+    assert_eq!(extensions_seen(&[]), "none");
 }

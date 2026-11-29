@@ -118,6 +118,32 @@ pub fn classify(keys: &[String]) -> Option<(Format, bool)> {
     best.map(|(format, _)| (format, hive))
 }
 
+/// What a folder without data holds, for the log: `h5 ×812, json ×3`,
+/// most first; `none` when it is empty.
+pub fn extensions_seen(keys: &[String]) -> String {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for key in keys.iter().filter(|k| !k.ends_with('/')) {
+        let name = key.rsplit('/').next().unwrap_or(key);
+        let ext = match name.rsplit_once('.') {
+            Some((stem, ext)) if !stem.is_empty() => ext.to_ascii_lowercase(),
+            _ => "(no extension)".to_string(),
+        };
+        match counts.iter_mut().find(|(e, _)| *e == ext) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((ext, 1)),
+        }
+    }
+    if counts.is_empty() {
+        return "none".to_string();
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    counts
+        .iter()
+        .map(|(e, n)| format!("{e} ×{n}"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 fn quoted(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }

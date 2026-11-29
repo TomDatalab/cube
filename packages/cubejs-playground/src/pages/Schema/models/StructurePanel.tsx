@@ -341,6 +341,9 @@ function TableItem({
   );
 }
 
+// What a connection without tables says, so it still shows.
+export const NO_TABLES = 'No tables found in this connection';
+
 // The connections' tables, ds › schema › table, matching the search. A
 // model may read tables of any of them.
 function DatabaseTables({
@@ -359,7 +362,8 @@ function DatabaseTables({
         !needle || [ds, schema, t].some((part) => part.toLowerCase().includes(needle))
       )).map(([t, columns]) => ({ name: t, columns: columns || [] })),
     })).filter((s) => s.tables.length > 0),
-  })).filter((d) => d.schemas.length > 0);
+    empty: Object.values(schemas).every((list) => Object.keys(list).length === 0),
+  })).filter((d) => d.schemas.length > 0 || (d.empty && (!needle || d.ds.toLowerCase().includes(needle))));
 
   return (
     <div data-slot="model-table-panel" className="tw:flex tw:flex-col tw:gap-2 tw:pt-1">
@@ -367,12 +371,17 @@ function DatabaseTables({
       <p className="tw:m-0 tw:text-xs tw:text-muted-foreground">Drag a table onto the canvas</p>
       {tree.length === 0 ? <EmptyState>No table matches</EmptyState> : null}
       <ul className="tw:m-0 tw:list-none tw:p-0 tw:text-sm">
-        {tree.map(({ ds, schemas }) => (
+        {tree.map(({ ds, schemas, empty }) => (
           <li key={ds} className="tw:mb-2">
             <div className="tw:flex tw:items-center tw:gap-1 tw:font-medium">
               <Database aria-hidden className="tw:size-3.5" />
               {ds}
             </div>
+            {empty ? (
+              <p data-slot="model-connection-empty" className="tw:m-0 tw:pl-3 tw:text-xs tw:text-muted-foreground">
+                {NO_TABLES}
+              </p>
+            ) : null}
             <ul className="tw:m-0 tw:list-none tw:p-0 tw:pl-3">
               {schemas.map(({ schema, tables: names }) => (
                 <li key={schema}>

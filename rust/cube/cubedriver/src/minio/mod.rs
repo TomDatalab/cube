@@ -55,6 +55,19 @@ const POOL_NAME: &str = "minio";
 /// The most keys read from one folder to tell its format.
 const SAMPLE_KEYS: i32 = 1000;
 
+/// How long a bucket's listing serves before it is read again. Every
+/// request makes a driver of its own, and a large bucket takes many
+/// seconds to list.
+const LISTING_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// Folders sampled at once.
+const SAMPLE_CONCURRENCY: usize = 8;
+
+/// The listings read lately, by [`MinioDriver::listing_key`].
+static LISTINGS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<String, (std::time::Instant, Vec<Dataset>)>>,
+> = std::sync::LazyLock::new(Default::default);
+
 /// Configuration of [`MinioDriver`].
 #[derive(Clone, Default)]
 pub struct MinioConfig {
@@ -319,11 +332,24 @@ impl MinioDriver {
     }
 
     /// Every folder of every bucket that holds data, with how it is read.
+    /// The folders are sampled a few at once; the order is the listing's.
     pub async fn datasets(&self) -> Result<Vec<Dataset>> {
+        use futures::stream::{self, StreamExt, TryStreamExt};
         let mut out = Vec::new();
         for bucket in self.buckets().await? {
-            for folder in self.folders(&bucket).await? {
-                let keys = self.sample(&bucket, &folder).await?;
+            let folders = self.folders(&bucket).await?;
+            let sampled: Vec<(String, Vec<String>)> = stream::iter(folders)
+                .map(|folder| {
+                    let bucket = &bucket;
+                    async move {
+                        let keys = self.sample(bucket, &folder).await?;
+                        Ok::<_, DriverError>((folder, keys))
+                    }
+                })
+                .buffered(SAMPLE_CONCURRENCY)
+                .try_collect()
+                .await?;
+            for (folder, keys) in sampled {
                 match layout::classify(&keys) {
                     Some((format, hive)) => out.push(Dataset {
                         bucket: bucket.clone(),
@@ -331,11 +357,54 @@ impl MinioDriver {
                         format,
                         hive,
                     }),
-                    None => log::info!("MinIO: s3://{bucket}/{folder} has no data files"),
+                    None => log::info!(
+                        "MinIO: s3://{bucket}/{folder} has no data files (sampled: {})",
+                        layout::extensions_seen(&keys)
+                    ),
                 }
             }
         }
         Ok(out)
+    }
+
+    /// Whose listing this driver reads: the same server, key and bucket
+    /// see the same folders.
+    fn listing_key(&self) -> String {
+        format!(
+            "{}\0{}\0{}",
+            self.config.endpoint,
+            self.config.access_key.as_deref().unwrap_or(""),
+            self.config.bucket.as_deref().unwrap_or("")
+        )
+    }
+
+    /// [`Self::datasets`], read again only after [`LISTING_TTL`] or a
+    /// write to the bucket. A failed listing is not kept.
+    pub async fn cached_datasets(&self) -> Result<Vec<Dataset>> {
+        let key = self.listing_key();
+        let fresh = LISTINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .filter(|(at, _)| at.elapsed() < LISTING_TTL)
+            .map(|(_, datasets)| datasets.clone());
+        if let Some(datasets) = fresh {
+            return Ok(datasets);
+        }
+        let datasets = self.datasets().await?;
+        LISTINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(key, (std::time::Instant::now(), datasets.clone()));
+        Ok(datasets)
+    }
+
+    /// Drops the kept listing, so the next one reads the bucket.
+    pub fn forget_listing(&self) {
+        LISTINGS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.listing_key());
     }
 
     async fn run(&self, sql: &str) -> Result<QueryResult> {
@@ -362,7 +431,10 @@ impl MinioDriver {
         .await
         .map_err(|e| s3_error(format!("DuckDB S3 secret: {e}")))?;
 
-        let datasets = self.datasets().await?;
+        if stale {
+            self.forget_listing();
+        }
+        let datasets = self.cached_datasets().await?;
         let mut loaded: Vec<&str> = Vec::new();
         for ds in &datasets {
             if let Some(ext) = ds.format.extension() {
@@ -446,6 +518,8 @@ impl Driver for MinioDriver {
         let result = self.duck.query(sql, params, options).await;
         if result.is_ok() && writes_to_bucket(sql) {
             self.stale.store(true, Ordering::SeqCst);
+            // Other drivers of the bucket see the new folder too.
+            self.forget_listing();
         }
         result
     }

@@ -222,7 +222,7 @@ describe('ModelEditor', () => {
     flow.props = null;
   });
 
-  const render = async () => {
+  const render = async (over: Partial<ModelEditorProps> = {}) => {
     const props: ModelEditorProps = {
       api: api as any,
       org: { id: 'o1', slug: 'acme', name: 'Acme' } as any,
@@ -231,6 +231,7 @@ describe('ModelEditor', () => {
       onBuilt,
       onDeleted,
       onTablesCreated,
+      ...over,
     };
     // tsc's createElement inference gives up on this large file now and then;
     // the props are typed above.
@@ -383,6 +384,22 @@ describe('ModelEditor', () => {
     expect(events.getAttribute('title')).toBe('other.public.events');
     const products = panelItem('products');
     expect(products.getAttribute('draggable')).toBe('true');
+  });
+
+  it('lists a connection without tables in the panel, with a note', async () => {
+    // A connection that answers with no table (an empty bucket, say) or with
+    // only empty schemas is still one of the organization's connections.
+    await render({ tables: { ...tables, bucket: {}, blank: { main: {} } } as any });
+    const panel = document.querySelector('[data-slot="model-table-panel"]')!;
+    const list = [...panel.children].find((c) => c.tagName === 'UL')!;
+    const names = [...list.children].map((li) => li.firstElementChild!.textContent!.trim());
+    expect(names).toEqual(['warehouse', 'other', 'lake', 'bucket', 'blank']);
+    const notes = [...panel.querySelectorAll('[data-slot="model-connection-empty"]')];
+    expect(notes.map((n) => n.textContent)).toEqual([
+      'No tables found in this connection',
+      'No tables found in this connection',
+    ]);
+    expect(panel.textContent).not.toContain('No table matches');
   });
 
   it('shows a table\'s columns in the panel on demand', async () => {
