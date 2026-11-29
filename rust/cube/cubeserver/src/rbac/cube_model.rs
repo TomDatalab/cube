@@ -1316,28 +1316,53 @@ fn cube_connections(def: &Definition, cube: &CubeNode, sources: &BuildSources) -
 }
 
 /// The connections of `names` that `sql` qualifies a name with, as
-/// `"conn".` or `conn.` (case-sensitive, at a word boundary), outside
-/// single-quoted string literals. An over-approximation, so the permission
-/// check fails closed: comments and dollar-quoted strings are searched too,
+/// DataFusion resolves it: `"conn".` exactly, or `conn.` in any case (an
+/// unquoted name is lowercased) at a word boundary, with whitespace or
+/// comments allowed before the `.`, outside single-quoted string literals.
+/// An over-approximation, so the permission check fails closed: comments
+/// and dollar-quoted strings are searched too (and also read as blanks),
 /// and a literal is blanked under each reading of `\` (never an escape,
 /// always one, one only in `E'…'`), a name found under any reading counting.
 fn sql_connections<'a>(sql: &str, names: &'a BTreeSet<String>) -> Vec<&'a String> {
-    let masked = [Backslash::Never, Backslash::Always, Backslash::EString].map(|b| mask_literals(sql, b));
+    let mut texts = Vec::new();
+    for b in [Backslash::Never, Backslash::Always, Backslash::EString] {
+        texts.push(mask_literals(sql, b, false));
+        texts.push(tight_dots(&mask_literals(sql, b, true)));
+    }
+    let lowered: Vec<String> = texts.iter().map(|t| t.to_lowercase()).collect();
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     names
         .iter()
         .filter(|name| !name.is_empty())
         .filter(|name| {
             let quoted = format!("\"{}\".", name.replace('"', "\"\""));
-            let bare = format!("{name}.");
-            masked.iter().any(|text| {
-                text.contains(&quoted)
-                    || text
-                        .match_indices(&bare)
+            let bare = format!("{}.", name.to_lowercase());
+            texts.iter().any(|text| text.contains(&quoted))
+                || lowered.iter().any(|text| {
+                    text.match_indices(&bare)
                         .any(|(i, _)| !text[..i].chars().next_back().is_some_and(word))
-            })
+                })
         })
         .collect()
+}
+
+/// `text` without the whitespace before each `.`: `b .s` reads as `b.s`.
+fn tight_dots(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut pending = String::new();
+    for c in text.chars() {
+        if c.is_whitespace() {
+            pending.push(c);
+        } else {
+            if c != '.' {
+                out.push_str(&pending);
+            }
+            pending.clear();
+            out.push(c);
+        }
+    }
+    out.push_str(&pending);
+    out
 }
 
 /// When `\` escapes the next character inside a single-quoted literal.
@@ -1353,7 +1378,8 @@ enum Backslash {
 /// Double-quoted identifiers, comments (`--`, nested `/* */`) and
 /// dollar-quoted strings (`$tag$…$tag$`) are kept, and a quote inside them
 /// starts no literal: reading too much as a comment only keeps more text.
-fn mask_literals(sql: &str, backslash: Backslash) -> String {
+/// With `blank_comments`, each comment is a space instead.
+fn mask_literals(sql: &str, backslash: Backslash, blank_comments: bool) -> String {
     let chars: Vec<char> = sql.chars().collect();
     let word = |c: char| c.is_alphanumeric() || c == '_' || c == '$';
     let mut out = String::with_capacity(sql.len());
@@ -1379,7 +1405,11 @@ fn mask_literals(sql: &str, backslash: Backslash) -> String {
             i = end;
         } else if at(i, "--") {
             let end = chars[i..].iter().position(|&c| c == '\n').map_or(chars.len(), |k| i + k);
-            out.extend(&chars[i..end]);
+            if blank_comments {
+                out.push(' ');
+            } else {
+                out.extend(&chars[i..end]);
+            }
             i = end;
         } else if at(i, "/*") {
             let (mut j, mut depth) = (i + 2, 1);
@@ -1394,7 +1424,11 @@ fn mask_literals(sql: &str, backslash: Backslash) -> String {
                     j += 1;
                 }
             }
-            out.extend(&chars[i..j.min(chars.len())]);
+            if blank_comments {
+                out.push(' ');
+            } else {
+                out.extend(&chars[i..j.min(chars.len())]);
+            }
             i = j.min(chars.len());
         } else if c == '$' && !(i > 0 && word(chars[i - 1])) {
             // `$tag$`, the tag empty or not starting with a digit.
@@ -4212,13 +4246,34 @@ mod tests {
     }
 
     #[test]
+    fn a_cube_join_holds_no_sql() {
+        // Its condition is written from `on` (dimension names), so it names
+        // no connection; a `sql` of its own is refused.
+        let join: Result<CubeJoin, _> = serde_json::from_value(serde_json::json!({
+            "id": "j", "from": "a", "to": "b", "relationship": "many_to_one", "on": [], "points": [],
+            "sql": "{CUBE}.id IN (SELECT id FROM b.s.t)"
+        }));
+        assert!(join.unwrap_err().to_string().contains("unknown field `sql`"));
+    }
+
+    #[test]
     fn sql_connections_over_approximate() {
         let names = BTreeSet::from(["b".to_string(), "my conn".to_string()]);
         let found = |sql: &str| sql_connections(sql, &names).into_iter().cloned().collect::<Vec<_>>();
         let none: Vec<String> = vec![];
         assert_eq!(found("SELECT b.id FROM t b"), vec!["b"], "an alias equal to a name counts");
         assert_eq!(found("SELECT ab.id, b_c.x, \"xb\".y FROM t"), none, "word boundary");
-        assert_eq!(found("SELECT B.id FROM t"), none, "case-sensitive");
+        // As DataFusion resolves a qualifier: unquoted in any case, quoted
+        // exactly, with blanks or comments before the dot.
+        assert_eq!(found("SELECT * FROM B.s.t"), vec!["b"]);
+        assert_eq!(found("SELECT * FROM b .s.t"), vec!["b"]);
+        assert_eq!(found("SELECT * FROM b\n\t.s.t"), vec!["b"]);
+        assert_eq!(found(r#"SELECT * FROM "b" ."s"."t""#), vec!["b"]);
+        assert_eq!(found("SELECT * FROM b/**/.s.t"), vec!["b"]);
+        assert_eq!(found("SELECT * FROM b -- x\n.s.t"), vec!["b"]);
+        assert_eq!(found(r#"SELECT * FROM "b" /* x */ ."s"."t""#), vec!["b"]);
+        assert_eq!(found(r#"SELECT * FROM "B"."s"."t""#), none, "a quoted name is exact");
+        assert_eq!(found("SELECT 'b .x', 'B.x' FROM t"), none);
         assert_eq!(found(r#"SELECT * FROM "my conn"."s"."t""#), vec!["my conn"]);
         assert_eq!(found("SELECT 'b.' || x FROM t"), none);
         // A quote in a comment or dollar string starts no literal.
