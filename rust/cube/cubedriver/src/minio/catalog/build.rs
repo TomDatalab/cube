@@ -14,7 +14,9 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
 
-use super::{format_of_extension, hdf5, retryable, segy, split_name, CatalogRow, Header, Ranged};
+use super::{
+    format_of_extension, hdf5, retryable, segy, split_name, CatalogRow, Header, Ranged, READER_VERSION,
+};
 use crate::driver::Driver;
 use crate::duckdb::{DuckDbConfig, DuckDbDriver};
 use crate::error::{DriverError, Result};
@@ -56,6 +58,9 @@ struct IndexEntry {
     /// say no, so their errors are retried once.
     #[serde(default)]
     permanent: bool,
+    /// [`READER_VERSION`] that read the row; 0 in indexes before it existed.
+    #[serde(default)]
+    reader_version: u32,
 }
 
 fn hex8(text: &str) -> String {
@@ -228,6 +233,7 @@ async fn read_entry(
         key: o.key,
         etag: o.etag,
         permanent,
+        reader_version: READER_VERSION,
     }
 }
 
@@ -270,6 +276,7 @@ pub async fn build_folder(
                 && e.etag == o.etag
                 && e.row.size_bytes == o.size
                 && (e.row.header_error.is_none() || e.permanent)
+                && (e.row.format == "file" || e.reader_version == READER_VERSION)
         });
         match kept {
             Some(e) => entries.push(e),

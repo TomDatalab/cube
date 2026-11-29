@@ -15,6 +15,11 @@ use crate::error::{DriverError, Result};
 /// Upper bound of bytes read from one object to get its header.
 pub const HEADER_MAX_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Version of the header readers' output. Bump it whenever a reader's output
+/// changes: rows read by an older one are read again (reuse is otherwise on
+/// key + ETag + size, so a mapping fix would never reach catalogued files).
+pub const READER_VERSION: u32 = 2;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Header {
     pub start_time: Option<DateTime<Utc>>,

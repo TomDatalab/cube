@@ -5,6 +5,7 @@ use std::sync::{Arc, Mutex};
 use serde_json::Value;
 
 use super::build::{build_folder, paths};
+use super::READER_VERSION;
 use super::tests::{segy, tdms, TdmsValue};
 use crate::aws_test_server::{MockRequest, MockResponse, MockServer};
 use crate::driver::Driver;
@@ -598,5 +599,36 @@ async fn an_index_in_the_old_array_format_is_reused() {
     let gets = range_gets(&server);
     build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
     assert_eq!(range_gets(&server), gets);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_row_of_an_older_reader_is_read_again_but_a_file_row_is_not() {
+    let (server, _o, driver) = setup(vec![
+        ("gdr/x.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("gdr/notes.txt", vec![1u8]),
+    ])
+    .await;
+    let dir = temp("reader-version");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    let lines: Vec<Value> = std::fs::read_to_string(&p.index)
+        .unwrap()
+        .lines()
+        .map(|l| {
+            let mut v: Value = serde_json::from_str(l).unwrap();
+            assert_eq!(v["reader_version"], READER_VERSION);
+            v.as_object_mut().unwrap().remove("reader_version");
+            v
+        })
+        .collect();
+    let text: Vec<String> = lines.iter().map(|v| v.to_string()).collect();
+    std::fs::write(&p.index, text.join("\n") + "\n").unwrap();
+    let gets = range_gets(&server);
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    assert!(range_gets(&server) > gets, "the sgy row is read again");
+    let gets = range_gets(&server);
+    build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
+    assert_eq!(range_gets(&server), gets, "current rows are kept");
     let _ = std::fs::remove_dir_all(&dir);
 }
