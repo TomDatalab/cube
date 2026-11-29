@@ -643,6 +643,31 @@ fn the_s3_client_has_timeouts() {
     let t = driver.s3.config().timeout_config().unwrap();
     assert_eq!(t.operation_timeout(), Some(Duration::from_secs(60)));
     assert_eq!(t.operation_attempt_timeout(), Some(Duration::from_secs(30)));
+    // Listing calls wait for slow ListObjectsV2 pages.
+    let t = driver.s3_list.config().timeout_config().unwrap();
+    assert_eq!(t.operation_timeout(), Some(Duration::from_secs(600)));
+    assert_eq!(t.operation_attempt_timeout(), Some(Duration::from_secs(300)));
+    assert!(LISTING_TIMEOUT > Duration::from_secs(600));
+}
+
+#[tokio::test]
+async fn a_slow_list_answer_succeeds_within_the_list_timeout() {
+    let server = MockServer::start(|r| {
+        std::thread::sleep(Duration::from_secs(2));
+        s3_answer(&r.target)
+    })
+    .await;
+    let c = config(&[
+        ("CUBEJS_DB_TYPE", "minio"),
+        ("CUBEJS_DB_MINIO_ENDPOINT", &server.endpoint),
+        ("CUBEJS_DB_USER", "ak"),
+        ("CUBEJS_DB_PASS", "sk"),
+    ])
+    .unwrap();
+    let ok = MinioDriver::with_list_timeouts(c.clone(), Duration::from_secs(20), Duration::from_secs(10)).unwrap();
+    assert_eq!(ok.folders("lake").await.unwrap(), vec!["vendas", "clientes", "docs"]);
+    let short = MinioDriver::with_list_timeouts(c, Duration::from_secs(1), Duration::from_secs(1)).unwrap();
+    assert!(short.folders("lake").await.is_err());
 }
 
 #[tokio::test]

@@ -73,9 +73,14 @@ const SAMPLE_CONCURRENCY: usize = 8;
 const S3_OPERATION_TIMEOUT: Duration = Duration::from_secs(60);
 const S3_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The longest a bucket's listing may take; past it the read fails and the
-/// next request starts another.
-const LISTING_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// Listing calls (and bucket checks) get longer: this MinIO answers
+/// ListObjectsV2 pages of big prefixes in over a minute.
+const S3_LIST_OPERATION_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+const S3_LIST_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+
+/// The longest a bucket's listing may take (above one list call); past it
+/// the read fails and the next request starts another.
+const LISTING_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 type Listing = futures::future::Shared<
     futures::future::BoxFuture<'static, std::result::Result<Vec<Dataset>, String>>,
@@ -292,6 +297,8 @@ pub struct MinioDriver {
     config: MinioConfig,
     duck: DuckDbDriver,
     s3: aws_sdk_s3::Client,
+    /// Same endpoint with the long listing timeouts.
+    s3_list: aws_sdk_s3::Client,
     /// Whether the views were made, and by whom right now.
     views: tokio::sync::Mutex<bool>,
     /// A statement wrote to the bucket: list the folders again.
@@ -328,6 +335,14 @@ where
 
 impl MinioDriver {
     pub fn new(config: MinioConfig) -> Result<Self> {
+        Self::with_list_timeouts(config, S3_LIST_OPERATION_TIMEOUT, S3_LIST_ATTEMPT_TIMEOUT)
+    }
+
+    pub(crate) fn with_list_timeouts(
+        config: MinioConfig,
+        list_op: Duration,
+        list_attempt: Duration,
+    ) -> Result<Self> {
         let mut duck = DuckDbConfig::from_driver_config(config.driver.clone());
         duck.extensions = Some(vec!["httpfs".to_string()]);
         let credentials = Credentials::new(
@@ -337,22 +352,27 @@ impl MinioDriver {
             None,
             "minio",
         );
-        let s3 = aws_sdk_s3::config::Builder::new()
-            .behavior_version(BehaviorVersion::latest())
-            .region(Region::new(config.region.clone()))
-            .credentials_provider(credentials)
-            .endpoint_url(config.endpoint.clone())
-            .force_path_style(true)
-            .timeout_config(
-                aws_sdk_s3::config::timeout::TimeoutConfig::builder()
-                    .operation_timeout(S3_OPERATION_TIMEOUT)
-                    .operation_attempt_timeout(S3_ATTEMPT_TIMEOUT)
+        let client = |op: Duration, attempt: Duration| {
+            aws_sdk_s3::Client::from_conf(
+                aws_sdk_s3::config::Builder::new()
+                    .behavior_version(BehaviorVersion::latest())
+                    .region(Region::new(config.region.clone()))
+                    .credentials_provider(credentials.clone())
+                    .endpoint_url(config.endpoint.clone())
+                    .force_path_style(true)
+                    .timeout_config(
+                        aws_sdk_s3::config::timeout::TimeoutConfig::builder()
+                            .operation_timeout(op)
+                            .operation_attempt_timeout(attempt)
+                            .build(),
+                    )
                     .build(),
             )
-            .build();
+        };
         Ok(Self {
             duck: DuckDbDriver::new(duck)?,
-            s3: aws_sdk_s3::Client::from_conf(s3),
+            s3: client(S3_OPERATION_TIMEOUT, S3_ATTEMPT_TIMEOUT),
+            s3_list: client(list_op, list_attempt),
             views: tokio::sync::Mutex::new(false),
             stale: AtomicBool::new(false),
             config,
@@ -371,7 +391,7 @@ impl MinioDriver {
     /// The buckets the connection reads: the configured one, or all.
     pub async fn buckets(&self) -> Result<Vec<String>> {
         if let Some(bucket) = &self.config.bucket {
-            self.s3
+            self.s3_list
                 .head_bucket()
                 .bucket(bucket)
                 .send()
@@ -380,7 +400,7 @@ impl MinioDriver {
             return Ok(vec![bucket.clone()]);
         }
         let out = self
-            .s3
+            .s3_list
             .list_buckets()
             .send()
             .await
@@ -400,7 +420,7 @@ impl MinioDriver {
         let mut token: Option<String> = None;
         loop {
             let out = self
-                .s3
+                .s3_list
                 .list_objects_v2()
                 .bucket(bucket)
                 .delimiter("/")
@@ -427,7 +447,7 @@ impl MinioDriver {
     async fn sample(&self, bucket: &str, folder: &str) -> Result<Vec<String>> {
         let prefix = format!("{folder}/");
         let out = self
-            .s3
+            .s3_list
             .list_objects_v2()
             .bucket(bucket)
             .prefix(&prefix)
@@ -513,7 +533,7 @@ impl MinioDriver {
         let mut token: Option<String> = None;
         loop {
             let out = self
-                .s3
+                .s3_list
                 .list_objects_v2()
                 .bucket(bucket)
                 .prefix(prefix)
