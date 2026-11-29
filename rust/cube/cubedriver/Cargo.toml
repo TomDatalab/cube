@@ -73,6 +73,7 @@ oracledb = { version = "=26.0.0-beta.4", optional = true }
 aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest", "sso", "credentials-process"], optional = true }
 aws-sdk-athena = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"], optional = true }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"], optional = true }
+hdf5-reader = { version = "0.13", optional = true }
 aws-sdk-rdsdata = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"], optional = true }
 
 # Hive (HiveServer2 TCLIService over Thrift; pure Rust, binary protocol only)
@@ -118,11 +119,12 @@ dremio = []
 ksql = ["dep:rskafka", "dep:regex"]
 sqlite = ["dep:rusqlite"]
 duckdb = ["dep:duckdb"]
-minio = ["duckdb", "dep:aws-sdk-s3"]
+minio = ["duckdb", "dep:aws-sdk-s3", "dep:hdf5-reader"]
 databricks = []
 hive = ["dep:thrift"]
 federation = ["dep:datafusion"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
+hdf5-writer = "0.13"
 env_logger = "0.11"

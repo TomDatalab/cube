@@ -259,3 +259,109 @@ async fn tdms_without_metadata_flag_gives_an_empty_header() {
     let h = tdms::read_header(&MemRanged(b)).await.unwrap();
     assert_eq!(h, Header::default());
 }
+
+// ---- HDF5 ----
+
+use std::sync::Arc;
+
+use crate::error::Result;
+use hdf5_writer::{
+    AttributeBuilder, DatasetBuilder, FilterDescription, Hdf5Builder, WriteOptions, FILTER_DEFLATE,
+};
+
+fn h5_bytes(b: Hdf5Builder) -> Vec<u8> {
+    b.into_plan().unwrap().encode(WriteOptions::default()).unwrap()
+}
+
+/// 2-D f32 dataset of zeros, chunked and deflated (the writer needs the values).
+fn zeros_f32(name: &str, rows: u64, cols: u64) -> DatasetBuilder {
+    DatasetBuilder::typed::<f32>(name, vec![rows, cols])
+        .chunked(vec![rows.min(1000), cols])
+        .filter(FilterDescription { id: FILTER_DEFLATE, name: None, client_data: vec![1] })
+        .raw_data(vec![0u8; (rows * cols * 4) as usize])
+}
+
+/// PRODML-like acquisition; the raw data is zeros, deflated so the file stays small, so
+/// the fixture stays small.
+fn prodml_builder() -> Hdf5Builder {
+    Hdf5Builder::new()
+        .group_attribute("Acquisition", AttributeBuilder::scalar("PulseRate", 2000.0_f64).unwrap())
+        .group_attribute(
+            "Acquisition",
+            AttributeBuilder::scalar("SpatialSamplingInterval", 1.0_f64).unwrap(),
+        )
+        .group_attribute("Acquisition", AttributeBuilder::scalar("GaugeLength", 10.0_f64).unwrap())
+        .group_attribute("Acquisition", AttributeBuilder::scalar("NumberOfLoci", 500_i64).unwrap())
+        .group_attribute(
+            "Acquisition",
+            AttributeBuilder::fixed_string("MeasurementStartTime", "2024-08-01T10:00:00Z"),
+        )
+        .dataset(zeros_f32("Acquisition/Raw[0]/RawData", 60000, 500))
+}
+
+#[tokio::test]
+async fn hdf5_reads_prodml_acquisition() {
+    let bytes = h5_bytes(prodml_builder());
+    let h = hdf5::read_header(Arc::new(MemRanged(bytes))).await.unwrap();
+    let start = Utc.with_ymd_and_hms(2024, 8, 1, 10, 0, 0).unwrap();
+    assert_eq!(h.sample_rate_hz, Some(2000.0));
+    assert_eq!(h.channel_spacing_m, Some(1.0));
+    assert_eq!(h.gauge_length_m, Some(10.0));
+    assert_eq!(h.channel_count, Some(500));
+    assert_eq!(h.samples_per_trace, Some(60000));
+    assert_eq!(h.start_time, Some(start));
+    assert_eq!(h.end_time, Some(start + chrono::Duration::seconds(30)));
+    assert_eq!(h.duration_s, Some(30.0));
+    let json = h.json.unwrap();
+    assert_eq!(json["attributes"]["/Acquisition"]["PulseRate"], 2000.0);
+    assert_eq!(json["datasets"]["/Acquisition/Raw[0]/RawData"]["shape"][0], 60000);
+}
+
+#[tokio::test]
+async fn hdf5_without_attributes_uses_the_dataset_shape() {
+    let bytes = h5_bytes(Hdf5Builder::new().dataset(zeros_f32("data", 1000, 64)));
+    let h = hdf5::read_header(Arc::new(MemRanged(bytes))).await.unwrap();
+    assert_eq!(h.channel_count, Some(64));
+    assert_eq!(h.samples_per_trace, Some(1000));
+    assert_eq!(h.sample_rate_hz, None);
+    assert_eq!(h.start_time, None);
+}
+
+struct Counting {
+    inner: MemRanged,
+    read: Arc<std::sync::atomic::AtomicU64>,
+}
+
+#[async_trait::async_trait]
+impl Ranged for Counting {
+    fn size(&self) -> u64 {
+        self.inner.size()
+    }
+
+    async fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        let v = self.inner.read(offset, len).await?;
+        self.read.fetch_add(v.len() as u64, std::sync::atomic::Ordering::SeqCst);
+        Ok(v)
+    }
+}
+
+#[tokio::test]
+async fn hdf5_reads_only_ranges() {
+    let pad = vec![0f32; 5 * 1024 * 1024]; // 20 MiB
+    let bytes = h5_bytes(
+        prodml_builder().dataset(DatasetBuilder::typed_data("Pad", vec![pad.len() as u64], &pad).unwrap()),
+    );
+    assert!(bytes.len() > 20 * 1024 * 1024);
+    let read = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let r = Counting { inner: MemRanged(bytes), read: read.clone() };
+    let h = hdf5::read_header(Arc::new(r)).await.unwrap();
+    assert_eq!(h.channel_count, Some(500));
+    let n = read.load(std::sync::atomic::Ordering::SeqCst);
+    assert!(n < 1024 * 1024, "read {n} bytes");
+}
+
+#[tokio::test]
+async fn hdf5_not_hdf5_is_an_error() {
+    let junk: Vec<u8> = (0..4096u32).map(|i| (i.wrapping_mul(2654435761) >> 13) as u8).collect();
+    assert!(hdf5::read_header(Arc::new(MemRanged(junk))).await.is_err());
+}

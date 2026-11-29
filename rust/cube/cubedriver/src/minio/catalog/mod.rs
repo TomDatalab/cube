@@ -1,6 +1,7 @@
 //! Catalog of raw DAS/DTS files: one row per object with the file columns and
 //! the header fields read with ranged requests (never the whole object).
 
+pub mod hdf5;
 pub mod segy;
 pub mod tdms;
 
