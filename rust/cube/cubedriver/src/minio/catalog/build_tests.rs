@@ -365,3 +365,76 @@ async fn an_empty_folder_makes_an_empty_parquet_and_a_failed_listing_keeps_the_o
     assert_eq!(std::fs::read(&p.index).unwrap(), index);
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn a_failed_header_is_retried_and_unsafe_rows_are_not_reused() {
+    let objects: Objects = Arc::new(Mutex::new(BTreeMap::from([
+        (
+            "gdr/x.sgy".to_string(),
+            (segy(true, 500, 100, 5, 3, false), "e1".to_string()),
+        ),
+        ("gdr/y.tdms".to_string(), (tdms_file(), "e2".to_string())),
+    ])));
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let (o, f) = (objects.clone(), fail.clone());
+    let server = MockServer::start(move |r| {
+        if r.target.contains("x.sgy") && f.load(std::sync::atomic::Ordering::SeqCst) {
+            return MockResponse {
+                status: 403,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        answer(&o, r)
+    })
+    .await;
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let dir = temp("retry");
+    let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
+    let query = format!(
+        "SELECT path, channel_count, header_error FROM read_parquet('{}') ORDER BY path",
+        p.parquet.display()
+    );
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    let rows = sql(&query).await;
+    assert!(rows[0][2].is_string());
+    let after_first = range_gets(&server);
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    let rows = sql(&query).await;
+    assert_eq!(rows[0][1], "3");
+    assert!(rows[0][2].is_null());
+    assert_eq!(
+        range_gets(&server),
+        after_first + 1,
+        "only the failed file is read again"
+    );
+    // Same ETag, new size: read again.
+    objects.lock().unwrap().get_mut("gdr/x.sgy").unwrap().0 = segy(true, 500, 100, 5, 5, false);
+    let before = range_gets(&server);
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    assert_eq!(range_gets(&server), before + 1);
+    assert_eq!(sql(&query).await[0][1], "5");
+    // No ETag: never reused.
+    objects.lock().unwrap().get_mut("gdr/y.tdms").unwrap().1 = String::new();
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    let before = range_gets(&server);
+    build_folder(&driver, "lake", "gdr", &p, 1000)
+        .await
+        .unwrap();
+    assert!(range_gets(&server) > before);
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -123,7 +123,14 @@ pub async fn build_folder(
         .map(|(o, rel)| {
             let kept = previous
                 .remove(&o.key)
-                .filter(|e| e.etag == o.etag)
+                // A failed header is retried (the failure may be transient);
+                // without an ETag a replaced file cannot be told apart.
+                .filter(|e| {
+                    !o.etag.is_empty()
+                        && e.etag == o.etag
+                        && e.row.size_bytes == o.size
+                        && e.row.header_error.is_none()
+                })
                 .map(|e| e.row);
             (o, rel, kept)
         })
