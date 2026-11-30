@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use super::build::{build_folder, build_folder_checkpointed, paths, publish_due};
+use super::build::{build_folder, build_folder_checkpointed, paths, publication_rows, publish_due};
 use super::READER_VERSION;
 use super::tests::{segy, tdms, TdmsValue};
 use crate::aws_test_server::{MockRequest, MockResponse, MockServer};
@@ -688,11 +688,12 @@ async fn walk_lists_every_depth_once() {
         vec!["a.sgy", "x/b.sgy", "x/c.sgy", "x/d.sgy", "x/y/e.sgy", "z/f.dat"],
         "every file once, in key order"
     );
+    // A fast whole listing of the root: no level listing at all.
     let listed = listed_prefixes(&server);
-    assert!(listed.iter().all(|(_, delimited)| *delimited), "{listed:?}");
-    for prefix in ["das/", "das/x/", "das/x/y/", "das/z/"] {
-        assert!(listed.iter().any(|(p, _)| p == prefix), "{prefix} in {listed:?}");
-    }
+    assert!(
+        listed.iter().all(|(p, delimited)| p == "das/" && !*delimited),
+        "{listed:?}"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -729,10 +730,9 @@ async fn walk_stops_at_the_cap() {
     let rows = sql(&format!("SELECT count(*) FROM read_parquet('{}')", p.parquet.display())).await;
     assert_eq!(rows[0][0], "3");
     let lists = listed_prefixes(&server).len();
-    // A whole listing is 7 pages (the root's 2, p's 2, q's 2, r's 1). The
-    // second page of p or q is asked for only once the first pages of both
-    // came, which hold 4 files: the cap stops the walk before the other.
-    assert!(lists <= 6, "{lists} list requests");
+    // The whole listing is 4 pages of 2: after the second, 4 files are
+    // found and no page more is asked for.
+    assert!(lists <= 2, "{lists} list requests");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -752,9 +752,10 @@ async fn failed_page_keeps_previous_catalog() {
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (o, f) = (objects.clone(), fail.clone());
     let server = MockServer::start(move |r| {
+        // The second page of the root's whole listing.
         if f.load(std::sync::atomic::Ordering::SeqCst)
             && r.target.contains("list-type=2")
-            && r.target.contains("prefix=das%2Fx%2F")
+            && r.target.contains("continuation-token=")
         {
             return MockResponse {
                 status: 500,
@@ -775,8 +776,9 @@ async fn failed_page_keeps_previous_catalog() {
     let p = paths(&dir, &driver.listing_key(), "lake", "das");
     assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 4);
     let (parquet, index) = (std::fs::read(&p.parquet).unwrap(), std::fs::read(&p.index).unwrap());
-    // Not "unchanged": a file under the failing folder changed.
-    objects.lock().unwrap().get_mut("das/x/b.sgy").unwrap().1 = "changed".into();
+    // Not "unchanged": a file of the failing page (a.sgy, x/b.sgy | x/c.dat,
+    // z/f.dat) changed.
+    objects.lock().unwrap().get_mut("das/z/f.dat").unwrap().1 = "changed".into();
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(build_folder(&driver, "lake", "das", &p, 1000).await.is_err());
     assert_eq!(std::fs::read(&p.parquet).unwrap(), parquet);
@@ -851,9 +853,10 @@ async fn a_checkpoint_keeps_the_rows_not_reached_yet() {
     let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
     let (o, f) = (objects.clone(), fail.clone());
     let server = MockServer::start(move |r| {
+        // The second page of the root's whole listing.
         if f.load(std::sync::atomic::Ordering::SeqCst)
             && r.target.contains("list-type=2")
-            && r.target.contains("prefix=das%2Fx%2F")
+            && r.target.contains("continuation-token=")
         {
             return MockResponse {
                 status: 500,
@@ -873,7 +876,8 @@ async fn a_checkpoint_keeps_the_rows_not_reached_yet() {
     let dir = temp("checkpoint-unseen");
     let p = paths(&dir, &driver.listing_key(), "lake", "das");
     assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 3);
-    // a.sgy is read again and checkpointed; then das/x/ fails.
+    // a.sgy is read again and checkpointed; then the page of x/c.sgy fails
+    // (pages: a.sgy, x/b.sgy | x/c.sgy).
     objects.lock().unwrap().get_mut("das/a.sgy").unwrap().1 = "changed".into();
     fail.store(true, std::sync::atomic::Ordering::SeqCst);
     assert!(build_folder_checkpointed(&driver, "lake", "das", &p, 1000, 1).await.is_err());
@@ -915,10 +919,10 @@ async fn the_walk_lists_on_while_the_receiver_is_full() {
     let (tx, mut rx) = futures::channel::mpsc::channel(0);
     let walk = driver.walk("lake", "das/", 1000, tx);
     let receive = async {
-        // Nothing taken until every page was asked for: das/ is 2 pages,
-        // each subfolder 2.
+        // Nothing taken until every page was asked for: 9 keys in pages
+        // of 2.
         for _ in 0..250 {
-            if listed_prefixes(&server).len() >= 8 {
+            if listed_prefixes(&server).len() >= 5 {
                 break;
             }
             tokio::time::sleep(std::time::Duration::from_millis(20)).await;
@@ -932,9 +936,159 @@ async fn the_walk_lists_on_while_the_receiver_is_full() {
     };
     let (walked, (pages, mut keys)) = futures::join!(walk, receive);
     assert!(!walked.unwrap(), "not cut");
-    assert_eq!(pages, 8, "every page asked for while the receiver was full");
+    assert_eq!(pages, 5, "every page asked for while the receiver was full");
     keys.sort();
     let mut expected: Vec<String> = files.into_iter().map(|(k, _)| k).collect();
     expected.sort();
     assert_eq!(keys, expected);
+}
+
+/// `name`'s value in the request's query.
+fn query_param(r: &MockRequest, name: &str) -> Option<String> {
+    let query = r.target.split_once('?')?.1;
+    query.split('&').find_map(|kv| {
+        let (k, v) = kv.split_once('=')?;
+        (k == name).then(|| unescape(v))
+    })
+}
+
+/// A whole (no delimiter) list request of `prefix`.
+fn recursive_list(r: &MockRequest, prefix: &str) -> bool {
+    r.target.contains("list-type=2")
+        && query_param(r, "delimiter").is_none()
+        && query_param(r, "prefix").as_deref() == Some(prefix)
+}
+
+/// `setup` with `hang` answering after 2 s the requests it picks, and a
+/// recursive page timeout of 300 ms.
+async fn setup_slow(
+    files: Vec<(&str, Vec<u8>)>,
+    hang: impl Fn(&MockRequest) -> bool + Send + Sync + 'static,
+) -> (MockServer, MinioDriver) {
+    let objects: Objects = Arc::new(Mutex::new(
+        files
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), (v, format!("etag-{k}"))))
+            .collect(),
+    ));
+    let server = MockServer::start(move |r| {
+        if hang(r) {
+            std::thread::sleep(std::time::Duration::from_secs(2));
+        }
+        answer(&objects, r)
+    })
+    .await;
+    let mut driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    driver.set_recursive_page_timeout(std::time::Duration::from_millis(300));
+    (server, driver)
+}
+
+fn split_files() -> Vec<(&'static str, Vec<u8>)> {
+    [
+        "das/a.dat",
+        "das/b.dat",
+        "das/x/c.dat",
+        "das/x/d.dat",
+        "das/x/e.dat",
+        "das/x/y/g.dat",
+        "das/z/f.dat",
+    ]
+    .into_iter()
+    .map(|k| (k, vec![1u8]))
+    .collect()
+}
+
+async fn catalog_paths(p: &super::build::CatalogPaths) -> Vec<String> {
+    sql(&format!("SELECT path FROM read_parquet('{}')", p.parquet.display()))
+        .await
+        .iter()
+        .map(|r| r[0].as_str().unwrap().to_string())
+        .collect()
+}
+
+const SPLIT_PATHS: [&str; 7] = ["a.dat", "b.dat", "x/c.dat", "x/d.dat", "x/e.dat", "x/y/g.dat", "z/f.dat"];
+
+// The slow answers block a runtime thread: more than one is needed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_slow_whole_listing_is_listed_folder_by_folder() {
+    let (server, driver) = setup_slow(split_files(), |r| {
+        recursive_list(r, "das/") && query_param(r, "continuation-token").is_none()
+    })
+    .await;
+    let dir = temp("split-root");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 7);
+    assert_eq!(catalog_paths(&p).await, SPLIT_PATHS);
+    let listed = listed_prefixes(&server);
+    assert!(listed.contains(&("das/".to_string(), true)), "{listed:?}");
+    // The subfolders are tried whole first, and answer.
+    assert!(listed.contains(&("das/x/".to_string(), false)), "{listed:?}");
+    assert!(!listed.contains(&("das/x/".to_string(), true)), "{listed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_whole_listing_slow_after_its_first_page_sends_no_key_twice() {
+    // Page 1 of das/ (a.dat, b.dat) answers; page 2 is slow.
+    let (server, driver) = setup_slow(split_files(), |r| {
+        recursive_list(r, "das/") && query_param(r, "continuation-token").is_some()
+    })
+    .await;
+    let dir = temp("split-later");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 7);
+    assert_eq!(catalog_paths(&p).await, SPLIT_PATHS, "every file once");
+    assert!(listed_prefixes(&server).contains(&("das/".to_string(), true)));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_fast_whole_listing_makes_no_level_listing() {
+    let objects: Objects = Arc::new(Mutex::new(
+        split_files()
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), (v, format!("etag-{k}"))))
+            .collect(),
+    ));
+    let server = MockServer::start(move |r| {
+        if query_param(r, "delimiter").is_some() {
+            return MockResponse {
+                status: 500,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        answer(&objects, r)
+    })
+    .await;
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let dir = temp("no-split");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 7);
+    assert_eq!(catalog_paths(&p).await, SPLIT_PATHS);
+    let listed = listed_prefixes(&server);
+    assert!(listed.iter().all(|(_, delimited)| !*delimited), "{listed:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_publication_holds_at_most_max_rows() {
+    let rows = |listed: &[&'static str], unseen: &[&'static str], max| {
+        publication_rows(listed.iter().copied(), unseen.iter().copied(), |k| k, max)
+    };
+    // Listed rows always; the unseen previous ones fill the room by key.
+    assert_eq!(rows(&["d", "b"], &["e", "a", "c"], 4), vec!["a", "b", "c", "d"]);
+    assert_eq!(rows(&["d", "b"], &["e", "a", "c"], 2), vec!["b", "d"]);
+    assert_eq!(rows(&["b"], &["a"], 10), vec!["a", "b"]);
+    assert_eq!(rows(&["c", "a", "b"], &[], 2).len(), 2);
 }

@@ -383,7 +383,7 @@ pub(crate) async fn build_folder_checkpointed(
                             std::mem::take(&mut previous),
                             std::mem::take(&mut rereading),
                         );
-                        let (back, written) = publish(sets, paths).await?;
+                        let (back, written) = publish(sets, paths, max).await?;
                         (entries, previous, rereading) = back;
                         (tried, last_try) = (true, std::time::Instant::now());
                         match written {
@@ -461,14 +461,18 @@ type BuildSets = (
 /// Writes the Parquet of a build under way from every row of `sets`, in key
 /// order; the index is left alone. The sets come back with how many rows
 /// were written, or why not.
-async fn publish(sets: BuildSets, paths: &CatalogPaths) -> Result<(BuildSets, Result<usize>)> {
+async fn publish(
+    sets: BuildSets,
+    paths: &CatalogPaths,
+    max: usize,
+) -> Result<(BuildSets, Result<usize>)> {
     let ndjson = partial_ndjson(paths);
     let to = ndjson.clone();
     let (sets, written) = blocking(move || {
         let written = {
-            let mut rows: Vec<&IndexEntry> =
-                sets.0.iter().chain(sets.1.values()).chain(sets.2.values()).collect();
-            rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+            // Listed in this build: the rows so far and the rows read again.
+            let listed = sets.0.iter().chain(sets.2.values());
+            let rows = publication_rows(listed, sets.1.values(), |e| e.key.as_str(), max);
             write_ndjson(&rows, &to).map(|()| rows.len())
         };
         (sets, written)
@@ -482,6 +486,26 @@ async fn publish(sets: BuildSets, paths: &CatalogPaths) -> Result<(BuildSets, Re
         }
     };
     Ok((sets, written))
+}
+
+/// The rows of a publication, in key order: every row `listed` in this
+/// build, then the previous rows not seen yet, the first ones by key, up to
+/// `max` rows in all (the cap the final catalog has).
+pub(crate) fn publication_rows<T>(
+    listed: impl Iterator<Item = T>,
+    unseen: impl Iterator<Item = T>,
+    key: impl Fn(&T) -> &str,
+    max: usize,
+) -> Vec<T> {
+    let mut rows: Vec<T> = listed.take(max).collect();
+    let room = max - rows.len();
+    if room > 0 {
+        let mut unseen: Vec<T> = unseen.collect();
+        unseen.sort_unstable_by(|a, b| key(a).cmp(key(b)));
+        rows.extend(unseen.into_iter().take(room));
+    }
+    rows.sort_unstable_by(|a, b| key(a).cmp(key(b)));
+    rows
 }
 
 /// The rows of a publication on their way to DuckDB: a name apart from the
