@@ -4,11 +4,12 @@
 use std::collections::HashMap;
 use std::io::{BufRead, BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use chrono::{DateTime, Datelike, Utc};
-use futures::stream::{self, StreamExt};
+use futures::stream::{FuturesUnordered, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -33,6 +34,10 @@ pub const HEADER_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// Newly read rows between two writes of the index, so a build cut short
 /// (a restart, a late failure) keeps what it read.
 pub const CHECKPOINT_ROWS: usize = 5000;
+/// The least time between two publications of a build under way.
+pub const PUBLISH_INTERVAL: Duration = Duration::from_secs(30);
+/// Listed files waiting for the build to take them.
+const LISTED_BUFFER: usize = 1024;
 
 static HEADER_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(HEADER_CONCURRENCY));
 static BUILD_SLOTS: LazyLock<Semaphore> = LazyLock::new(|| Semaphore::new(BUILD_CONCURRENCY));
@@ -237,10 +242,31 @@ async fn read_entry(
     }
 }
 
+/// Whether a build publishes its Parquet now, after `read` header reads:
+/// at the first read, then every [`PUBLISH_INTERVAL`].
+pub(crate) fn publish_due(read: usize, since_last: Duration, published_once: bool) -> bool {
+    read > 0 && (!published_once || since_last >= PUBLISH_INTERVAL)
+}
+
+/// The previous row of `o` when it can be kept: same ETag and size, no
+/// transient failure, read by this reader. Without an ETag a replaced file
+/// cannot be told apart.
+fn reusable(e: &IndexEntry, o: &ObjectInfo) -> bool {
+    !o.etag.is_empty()
+        && e.etag == o.etag
+        && e.row.size_bytes == o.size
+        && (e.row.header_error.is_none() || e.permanent)
+        && (e.row.format == "file" || e.reader_version == READER_VERSION)
+}
+
 /// Lists `bucket/folder/` and writes its Parquet and index. Files whose key,
 /// ETag and size are in the previous index are not read again, nor are files
-/// whose header failed with a format error. A failed listing is an error and
-/// leaves the previous catalog as it was.
+/// whose header failed with a format error. The headers are read as the
+/// listing finds the files, and the Parquet is published while the build
+/// goes on (see [`publish_due`]): the rows so far plus the previous rows not
+/// seen yet, which are presumed still there. The last Parquet holds exactly
+/// the files listed. A failed listing is an error, publishes nothing more
+/// and leaves the index as the last checkpoint wrote it.
 pub async fn build_folder(
     driver: &MinioDriver,
     bucket: &str,
@@ -254,86 +280,190 @@ pub async fn build_folder(
     let probe = paths.clone();
     blocking(move || prepare_dir(&probe)).await??;
     let prefix = format!("{folder}/");
-    let (objects, truncated) = driver.list_all(bucket, &prefix, max).await?;
-    if truncated {
-        log::warn!("MinIO: s3://{bucket}/{folder} has more than {max} files; only the first {max} are catalogued");
-    }
     let index = paths.index.clone();
     let mut previous = blocking(move || load_index(&index)).await?;
-    let mut entries = Vec::new();
-    let mut to_read = Vec::new();
-    for o in objects.into_iter().filter(|o| !o.key.ends_with('/')) {
-        let Some(rel) = o.key.strip_prefix(&prefix).map(str::to_string) else {
-            continue;
-        };
-        if layout::hidden(&rel) {
-            continue;
-        }
-        // A transient failure is retried; without an ETag a replaced file
-        // cannot be told apart.
-        let kept = previous.remove(&o.key).filter(|e| {
-            !o.etag.is_empty()
-                && e.etag == o.etag
-                && e.row.size_bytes == o.size
-                && (e.row.header_error.is_none() || e.permanent)
-                && (e.row.format == "file" || e.reader_version == READER_VERSION)
-        });
-        match kept {
-            Some(e) => entries.push(e),
-            None => to_read.push((o, rel)),
-        }
-    }
-    let reused = entries.len();
-    // Nothing new, changed or gone: the Parquet holds these rows already.
-    if to_read.is_empty() && previous.is_empty() && parquet_is_current(paths) {
-        let parquet = paths.parquet.clone();
-        blocking(move || {
-            std::fs::File::options()
-                .write(true)
-                .open(&parquet)
-                .and_then(|f| f.set_modified(std::time::SystemTime::now()))
-        })
-        .await?
-        .map_err(catalog_error)?;
-        log::info!(
-            "MinIO catalog: s3://{bucket}/{folder} unchanged: {reused} rows, {:.1} s",
-            started.elapsed().as_secs_f64()
-        );
-        return Ok(reused);
-    }
-    drop(previous);
+    let mut entries: Vec<IndexEntry> = Vec::new();
+    let (mut reused, mut read, mut published) = (0usize, 0usize, false);
 
-    let mut reads = stream::iter(to_read)
-        .map(|(o, rel)| read_entry(driver, bucket, o, rel))
-        .buffer_unordered(HEADER_CONCURRENCY);
-    let mut read = 0;
-    while let Some(entry) = reads.next().await {
-        entries.push(entry);
-        read += 1;
-        if read % CHECKPOINT_ROWS == 0 {
-            let index = paths.index.clone();
-            let (back, written) = blocking(move || {
-                let written = write_index(&entries, &index);
-                (entries, written)
-            })
-            .await?;
-            entries = back;
-            if let Err(e) = written {
-                log::warn!("MinIO catalog: s3://{bucket}/{folder}: index not saved: {e}");
+    let (tx, mut listed) = futures::channel::mpsc::channel::<ObjectInfo>(LISTED_BUFFER);
+    let failed = AtomicBool::new(false);
+    let walk = async {
+        let walked = driver.walk(bucket, &prefix, max, tx).await;
+        if walked.is_err() {
+            failed.store(true, Ordering::SeqCst);
+        }
+        walked
+    };
+    let consume = async {
+        // The previous rows of the files being read again: a publication
+        // shows them until the new ones come.
+        let mut rereading: HashMap<String, IndexEntry> = HashMap::new();
+        let mut reads = FuturesUnordered::new();
+        let mut listing = true;
+        let (mut tried, mut last_try) = (false, std::time::Instant::now());
+        loop {
+            // A failed listing hands out nothing more; the reads in flight end.
+            if failed.load(Ordering::SeqCst) {
+                listing = false;
+            }
+            tokio::select! {
+                o = listed.next(), if listing && reads.len() < HEADER_CONCURRENCY => {
+                    let Some(o) = o else {
+                        listing = false;
+                        continue;
+                    };
+                    if o.key.ends_with('/') {
+                        continue;
+                    }
+                    let Some(rel) = o.key.strip_prefix(prefix.as_str()).map(str::to_string) else {
+                        continue;
+                    };
+                    if layout::hidden(&rel) {
+                        continue;
+                    }
+                    match previous.remove(&o.key) {
+                        Some(e) if reusable(&e, &o) => {
+                            entries.push(e);
+                            reused += 1;
+                        }
+                        old => {
+                            if let Some(e) = old {
+                                rereading.insert(o.key.clone(), e);
+                            }
+                            reads.push(read_entry(driver, bucket, o, rel));
+                        }
+                    }
+                }
+                Some(entry) = reads.next(), if !reads.is_empty() => {
+                    rereading.remove(&entry.key);
+                    entries.push(entry);
+                    read += 1;
+                    if read % CHECKPOINT_ROWS == 0 {
+                        let index = paths.index.clone();
+                        let so_far = std::mem::take(&mut entries);
+                        let (back, written) = blocking(move || {
+                            let written = write_index(&so_far, &index);
+                            (so_far, written)
+                        })
+                        .await?;
+                        entries = back;
+                        if let Err(e) = written {
+                            log::warn!("MinIO catalog: s3://{bucket}/{folder}: index not saved: {e}");
+                        }
+                    }
+                    if !failed.load(Ordering::SeqCst) && publish_due(read, last_try.elapsed(), tried) {
+                        let sets = (
+                            std::mem::take(&mut entries),
+                            std::mem::take(&mut previous),
+                            std::mem::take(&mut rereading),
+                        );
+                        let (back, written) = publish(sets, paths).await?;
+                        (entries, previous, rereading) = back;
+                        (tried, last_try) = (true, std::time::Instant::now());
+                        match written {
+                            Ok(rows) => {
+                                published = true;
+                                log::info!(
+                                    "MinIO catalog: s3://{bucket}/{folder} published while building: {rows} rows, {read} read"
+                                );
+                            }
+                            Err(e) => log::warn!("MinIO catalog: s3://{bucket}/{folder}: not published: {e}"),
+                        }
+                    }
+                }
+                else => break,
             }
         }
-    }
-    drop(reads);
-    // Reads end in any order; the catalog is in key order.
-    entries.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        Ok::<_, DriverError>(())
+    };
+    let (walked, consumed) = futures::join!(walk, consume);
 
-    let rows = entries.len();
-    write_catalog(entries, paths).await?;
-    log::info!(
-        "MinIO catalog: built s3://{bucket}/{folder}: {rows} rows, {reused} reused, {read} read, {:.1} s",
-        started.elapsed().as_secs_f64()
-    );
-    Ok(rows)
+    let built = async {
+        let truncated = walked?;
+        consumed?;
+        if truncated {
+            log::warn!("MinIO: s3://{bucket}/{folder} has more than {max} files; only {max} are catalogued");
+        }
+        // Nothing new, changed or gone: the Parquet holds these rows already.
+        if read == 0 && previous.is_empty() && parquet_is_current(paths) {
+            touch(&paths.parquet, std::time::SystemTime::now()).await?;
+            log::info!(
+                "MinIO catalog: s3://{bucket}/{folder} unchanged: {reused} rows, {:.1} s",
+                started.elapsed().as_secs_f64()
+            );
+            return Ok(reused);
+        }
+        drop(previous);
+        // Reads end in any order; the catalog is in key order.
+        entries.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+        let rows = entries.len();
+        write_catalog(entries, paths).await?;
+        log::info!(
+            "MinIO catalog: built s3://{bucket}/{folder}: {rows} rows, {reused} reused, {read} read, {:.1} s",
+            started.elapsed().as_secs_f64()
+        );
+        Ok(rows)
+    }
+    .await;
+    // A publication is newer than the index: without this, a later build
+    // that finds nothing to read would keep its presumed rows.
+    if built.is_err() && published {
+        let _ = touch(&paths.parquet, std::time::SystemTime::UNIX_EPOCH).await;
+    }
+    built
+}
+
+/// Sets `path`'s modification time.
+async fn touch(path: &Path, time: std::time::SystemTime) -> Result<()> {
+    let path = path.to_path_buf();
+    blocking(move || {
+        std::fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|f| f.set_modified(time))
+    })
+    .await?
+    .map_err(catalog_error)
+}
+
+type BuildSets = (
+    Vec<IndexEntry>,
+    HashMap<String, IndexEntry>,
+    HashMap<String, IndexEntry>,
+);
+
+/// Writes the Parquet of a build under way from every row of `sets`, in key
+/// order; the index is left alone. The sets come back with how many rows
+/// were written, or why not.
+async fn publish(sets: BuildSets, paths: &CatalogPaths) -> Result<(BuildSets, Result<usize>)> {
+    let ndjson = partial_ndjson(paths);
+    let to = ndjson.clone();
+    let (sets, written) = blocking(move || {
+        let written = {
+            let mut rows: Vec<&IndexEntry> =
+                sets.0.iter().chain(sets.1.values()).chain(sets.2.values()).collect();
+            rows.sort_unstable_by(|a, b| a.key.cmp(&b.key));
+            write_ndjson(&rows, &to).map(|()| rows.len())
+        };
+        (sets, written)
+    })
+    .await?;
+    let written = match written {
+        Ok(rows) => write_parquet(&ndjson, paths).await.map(|()| rows),
+        Err(e) => {
+            let _ = std::fs::remove_file(&ndjson);
+            Err(e)
+        }
+    };
+    Ok((sets, written))
+}
+
+/// The rows of a publication on their way to DuckDB: a name apart from the
+/// final build's.
+fn partial_ndjson(paths: &CatalogPaths) -> PathBuf {
+    let mut name = paths.ndjson.file_name().unwrap_or_default().to_os_string();
+    name.push(".partial");
+    paths.ndjson.with_file_name(name)
 }
 
 /// DuckDB's `TIMESTAMP` has years 1 to 9999; anything else is no time.
@@ -381,25 +511,37 @@ fn tmp_of(path: &Path) -> PathBuf {
 /// with no rows.
 async fn write_catalog(entries: Vec<IndexEntry>, paths: &CatalogPaths) -> Result<()> {
     let (index, ndjson) = (paths.index.clone(), paths.ndjson.clone());
+    let written = blocking(move || {
+        write_index(&entries, &index)?;
+        let rows: Vec<&IndexEntry> = entries.iter().collect();
+        write_ndjson(&rows, &ndjson)
+    })
+    .await
+    .and_then(|r| r);
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&paths.ndjson);
+        return Err(e);
+    }
+    write_parquet(&paths.ndjson, paths).await
+}
+
+/// The Parquet from the rows in `ndjson`, through a temp file renamed into
+/// place. `ndjson` is removed.
+async fn write_parquet(ndjson: &Path, paths: &CatalogPaths) -> Result<()> {
     let parquet_tmp = tmp_of(&paths.parquet);
     let result = async {
-        blocking(move || {
-            write_index(&entries, &index)?;
-            write_ndjson(&entries, &ndjson)
-        })
-        .await??;
-        copy_to_parquet(&paths.ndjson, &parquet_tmp).await?;
+        copy_to_parquet(ndjson, &parquet_tmp).await?;
         std::fs::rename(&parquet_tmp, &paths.parquet).map_err(catalog_error)
     }
     .await;
-    let _ = std::fs::remove_file(&paths.ndjson);
+    let _ = std::fs::remove_file(ndjson);
     if result.is_err() {
         let _ = std::fs::remove_file(&parquet_tmp);
     }
     result
 }
 
-fn write_ndjson(entries: &[IndexEntry], path: &Path) -> Result<()> {
+fn write_ndjson(entries: &[&IndexEntry], path: &Path) -> Result<()> {
     let written = (|| {
         let mut out = BufWriter::new(std::fs::File::create(path)?);
         for e in entries {

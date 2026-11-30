@@ -210,7 +210,7 @@ fn s3_answer(target: &str) -> MockResponse {
             .map(|k| format!("<Contents><Key>{k}</Key><Size>1</Size></Contents>"))
             .collect::<String>()
     };
-    let body = if target.contains("delimiter=%2F") {
+    let body = if target.contains("delimiter=%2F") && !target.contains("prefix=") {
         "<CommonPrefixes><Prefix>vendas/</Prefix></CommonPrefixes>\
          <CommonPrefixes><Prefix>clientes/</Prefix></CommonPrefixes>\
          <CommonPrefixes><Prefix>docs/</Prefix></CommonPrefixes>"
@@ -291,7 +291,8 @@ fn listings(server: &MockServer) -> usize {
         .iter()
         .filter(|r| {
             r.target.contains("list-type=2")
-                && (r.target.contains("delimiter=%2F") || r.target.contains("max-keys="))
+                && ((r.target.contains("delimiter=%2F") && !r.target.contains("prefix="))
+                    || r.target.contains("max-keys="))
         })
         .count()
 }
@@ -424,7 +425,7 @@ async fn a_listing_is_kept_when_its_caller_gives_up() {
 
 /// A bucket `lake` with a table (`vendas`) and a folder of raw files
 /// (`das/a.sgy`, served with `Range`, after `delay`). `das/` is listed
-/// recursively with its ETag, which `etag` changes.
+/// with its ETag, which `etag` changes.
 fn das_answer(
     r: &crate::aws_test_server::MockRequest,
     sgy: &[u8],
@@ -447,7 +448,7 @@ fn das_answer(
             body: sgy[a..(b + 1).min(sgy.len())].to_vec(),
         };
     }
-    if query.contains("delimiter=%2F") {
+    if query.contains("delimiter=%2F") && !query.contains("prefix=") {
         return xml(&format!(
             "<ListBucketResult xmlns=\"{ns}\"><Name>lake</Name><IsTruncated>false</IsTruncated>\
              <CommonPrefixes><Prefix>vendas/</Prefix></CommonPrefixes>\
@@ -477,7 +478,7 @@ fn das_config(server: &MockServer) -> MinioConfig {
     .unwrap()
 }
 
-/// Recursive listings of `das/`, which are the catalog builds'.
+/// Listings of `das/` itself, one per catalog build.
 fn das_builds(server: &MockServer) -> usize {
     server
         .requests()

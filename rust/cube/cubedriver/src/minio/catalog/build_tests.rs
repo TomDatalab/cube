@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use super::build::{build_folder, paths};
+use super::build::{build_folder, paths, publish_due};
 use super::READER_VERSION;
 use super::tests::{segy, tdms, TdmsValue};
 use crate::aws_test_server::{MockRequest, MockResponse, MockServer};
@@ -35,8 +35,33 @@ fn escape_xml(s: &str) -> String {
     s.replace('&', "&amp;").replace('<', "&lt;")
 }
 
-/// A bucket `lake` holding `objects`; lists in pages of 2 keys, answers
-/// `GET` with `Range` from the bytes.
+/// One entry of a listing page.
+enum Entry {
+    Key(String, usize, String),
+    Folder(String),
+}
+
+/// The prefixes of the list requests made so far, with whether each had
+/// the delimiter `/`.
+fn listed_prefixes(server: &MockServer) -> Vec<(String, bool)> {
+    server
+        .requests()
+        .iter()
+        .filter(|r| r.target.contains("list-type=2"))
+        .map(|r| {
+            let query = r.target.split_once('?').map_or("", |(_, q)| q);
+            let prefix = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("prefix="))
+                .map(unescape)
+                .unwrap_or_default();
+            (prefix, query.split('&').any(|kv| kv == "delimiter=%2F"))
+        })
+        .collect()
+}
+
+/// A bucket `lake` holding `objects`; lists in pages of 2 entries (keys and,
+/// with the delimiter, folders), answers `GET` with `Range` from the bytes.
 fn answer(objects: &Objects, r: &MockRequest) -> MockResponse {
     let (path, query) = r.target.split_once('?').unwrap_or((&r.target, ""));
     let objects = objects.lock().unwrap();
@@ -49,21 +74,35 @@ fn answer(objects: &Objects, r: &MockRequest) -> MockResponse {
         };
         let prefix = param("prefix").unwrap_or_default();
         let start: usize = param("continuation-token").map_or(0, |t| t.parse().unwrap());
-        let all: Vec<_> = objects
-            .iter()
-            .filter(|(k, _)| k.starts_with(&prefix))
-            .collect();
+        // Keys directly under the prefix, and (with the delimiter) the
+        // next level's folders, in key order.
+        let mut all: Vec<Entry> = Vec::new();
+        for (k, (b, etag)) in objects.iter().filter(|(k, _)| k.starts_with(&prefix)) {
+            let rest = &k[prefix.len()..];
+            match rest.find('/') {
+                Some(i) if param("delimiter").as_deref() == Some("/") => {
+                    let folder = format!("{prefix}{}", &rest[..=i]);
+                    if !all.iter().any(|e| matches!(e, Entry::Folder(f) if *f == folder)) {
+                        all.push(Entry::Folder(folder));
+                    }
+                }
+                _ => all.push(Entry::Key(k.clone(), b.len(), etag.clone())),
+            }
+        }
         let page = &all[start.min(all.len())..(start + 2).min(all.len())];
         let more = start + 2 < all.len();
         let contents: String = page
             .iter()
-            .map(|(k, (b, etag))| {
-                format!(
-                    "<Contents><Key>{}</Key><Size>{}</Size><ETag>{etag}</ETag>\
+            .map(|e| match e {
+                Entry::Key(k, size, etag) => format!(
+                    "<Contents><Key>{}</Key><Size>{size}</Size><ETag>{etag}</ETag>\
                      <LastModified>2026-01-02T03:04:05.000Z</LastModified></Contents>",
-                    escape_xml(k),
-                    b.len()
-                )
+                    escape_xml(k)
+                ),
+                Entry::Folder(f) => format!(
+                    "<CommonPrefixes><Prefix>{}</Prefix></CommonPrefixes>",
+                    escape_xml(f)
+                ),
             })
             .collect();
         let next = if more {
@@ -278,11 +317,6 @@ async fn max_files_cuts_the_listing() {
         .collect();
     let (_s, _o, driver) =
         setup(files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()).await;
-    let (found, truncated) = driver.list_all("lake", "gdr/", 3).await.unwrap();
-    assert_eq!(found.len(), 3);
-    assert!(truncated);
-    let (found, truncated) = driver.list_all("lake", "gdr/", 5).await.unwrap();
-    assert_eq!((found.len(), truncated), (5, false));
     let dir = temp("max");
     let p = paths(&dir, &driver.listing_key(), "lake", "gdr");
     assert_eq!(
@@ -631,4 +665,173 @@ async fn a_row_of_an_older_reader_is_read_again_but_a_file_row_is_not() {
     build_folder(&driver, "lake", "gdr", &p, 1000).await.unwrap();
     assert_eq!(range_gets(&server), gets, "current rows are kept");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn walk_lists_every_depth_once() {
+    let (server, _o, driver) = setup(vec![
+        ("das/a.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("das/x/b.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("das/x/c.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("das/x/d.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("das/x/y/e.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("das/z/f.dat", vec![1]),
+    ])
+    .await;
+    let dir = temp("walk");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 6);
+    let rows = sql(&format!("SELECT path FROM read_parquet('{}')", p.parquet.display())).await;
+    let found: Vec<&str> = rows.iter().map(|r| r[0].as_str().unwrap()).collect();
+    assert_eq!(
+        found,
+        vec!["a.sgy", "x/b.sgy", "x/c.sgy", "x/d.sgy", "x/y/e.sgy", "z/f.dat"],
+        "every file once, in key order"
+    );
+    let listed = listed_prefixes(&server);
+    assert!(listed.iter().all(|(_, delimited)| *delimited), "{listed:?}");
+    for prefix in ["das/", "das/x/", "das/x/y/", "das/z/"] {
+        assert!(listed.iter().any(|(p, _)| p == prefix), "{prefix} in {listed:?}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn walk_hides_markers_and_hidden_keys() {
+    let (_s, _o, driver) = setup(vec![
+        ("das/x/", vec![]),
+        ("das/x/b.dat", vec![1]),
+        ("das/_staging/c.dat", vec![1]),
+        ("das/.x", vec![1]),
+        ("das/a.dat", vec![1]),
+    ])
+    .await;
+    let dir = temp("walk-hidden");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 2);
+    let rows = sql(&format!("SELECT path FROM read_parquet('{}')", p.parquet.display())).await;
+    assert_eq!(rows, vec![vec![Value::from("a.dat")], vec![Value::from("x/b.dat")]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn walk_stops_at_the_cap() {
+    let files: Vec<(String, Vec<u8>)> = ["p", "q", "r"]
+        .iter()
+        .flat_map(|d| (0..3).map(move |i| (format!("das/{d}/f{i}.dat"), vec![0u8])))
+        .take(7)
+        .collect();
+    let (server, _o, driver) =
+        setup(files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()).await;
+    let dir = temp("walk-cap");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 3).await.unwrap(), 3);
+    let rows = sql(&format!("SELECT count(*) FROM read_parquet('{}')", p.parquet.display())).await;
+    assert_eq!(rows[0][0], "3");
+    let lists = listed_prefixes(&server).len();
+    // A whole listing is 7 pages (the root's 2, p's 2, q's 2, r's 1). The
+    // second page of p or q is asked for only once the first pages of both
+    // came, which hold 4 files: the cap stops the walk before the other.
+    assert!(lists <= 6, "{lists} list requests");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn failed_page_keeps_previous_catalog() {
+    let objects: Objects = Arc::new(Mutex::new(
+        [
+            ("das/a.sgy", segy(true, 500, 100, 5, 3, false)),
+            ("das/x/b.sgy", segy(true, 500, 100, 5, 3, false)),
+            ("das/x/c.dat", vec![1]),
+            ("das/z/f.dat", vec![1]),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), (v, format!("etag-{k}"))))
+        .collect(),
+    ));
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (o, f) = (objects.clone(), fail.clone());
+    let server = MockServer::start(move |r| {
+        if f.load(std::sync::atomic::Ordering::SeqCst)
+            && r.target.contains("list-type=2")
+            && r.target.contains("prefix=das%2Fx%2F")
+        {
+            return MockResponse {
+                status: 500,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        answer(&o, r)
+    })
+    .await;
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let dir = temp("failed-page");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 4);
+    let (parquet, index) = (std::fs::read(&p.parquet).unwrap(), std::fs::read(&p.index).unwrap());
+    // Not "unchanged": a file under the failing folder changed.
+    objects.lock().unwrap().get_mut("das/x/b.sgy").unwrap().1 = "changed".into();
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(build_folder(&driver, "lake", "das", &p, 1000).await.is_err());
+    assert_eq!(std::fs::read(&p.parquet).unwrap(), parquet);
+    assert_eq!(std::fs::read(&p.index).unwrap(), index);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_subfolder_of_many_pages_is_listed_whole() {
+    let files: Vec<(String, Vec<u8>)> = (0..7)
+        .map(|i| (format!("das/x/f{i}.dat"), vec![0u8]))
+        .chain([("das/a.dat".to_string(), vec![0u8])])
+        .collect();
+    let (_s, _o, driver) =
+        setup(files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()).await;
+    let dir = temp("walk-pages");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 8);
+    let rows = sql(&format!(
+        "SELECT count(DISTINCT path) FROM read_parquet('{}')",
+        p.parquet.display()
+    ))
+    .await;
+    assert_eq!(rows[0][0], "8");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_rebuild_drops_deleted_files() {
+    let (_s, objects, driver) = setup(vec![
+        ("das/a.dat", vec![1]),
+        ("das/x/b.sgy", segy(true, 500, 100, 5, 3, false)),
+        ("das/x/c.dat", vec![1]),
+    ])
+    .await;
+    let dir = temp("walk-deleted");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 3);
+    {
+        let mut objects = objects.lock().unwrap();
+        objects.remove("das/x/c.dat");
+        objects.get_mut("das/x/b.sgy").unwrap().1 = "changed".into();
+    }
+    // b.sgy is read again: a publication comes before the final Parquet.
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 2);
+    let rows = sql(&format!("SELECT path FROM read_parquet('{}')", p.parquet.display())).await;
+    assert_eq!(rows, vec![vec![Value::from("a.dat")], vec![Value::from("x/b.sgy")]]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn publish_due_rule() {
+    use std::time::Duration;
+    assert!(!publish_due(0, Duration::ZERO, false));
+    assert!(publish_due(1, Duration::ZERO, false));
+    assert!(!publish_due(10, Duration::from_secs(10), true));
+    assert!(publish_due(10, Duration::from_secs(31), true));
 }

@@ -34,11 +34,11 @@
 pub mod catalog;
 pub mod layout;
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use aws_sdk_s3::config::{BehaviorVersion, Credentials, Region};
@@ -67,6 +67,12 @@ const LISTING_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// Folders sampled at once.
 const SAMPLE_CONCURRENCY: usize = 8;
+
+/// `ListObjectsV2` pages in flight in one catalog walk.
+const LIST_CONCURRENCY: usize = 8;
+
+/// The least time between two progress lines of a catalog walk.
+const LIST_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 
 /// The longest one S3 call may take, retries included, and one attempt of
 /// it: a stalled server must not hold a header slot or a build forever.
@@ -245,7 +251,7 @@ fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 
-/// An object found by [`MinioDriver::list_all`].
+/// An object found by [`MinioDriver::walk`].
 #[derive(Clone, Debug)]
 pub(crate) struct ObjectInfo {
     pub key: String,
@@ -521,43 +527,104 @@ impl MinioDriver {
         Ok(out)
     }
 
-    /// Every object under `bucket/prefix`, in listing order, up to `max`
-    /// (the flag says the listing was cut there).
-    pub(crate) async fn list_all(
+    /// One `ListObjectsV2` page of `prefix`'s own level (delimiter `/`).
+    async fn list_level(
+        &self,
+        bucket: &str,
+        prefix: String,
+        token: Option<String>,
+    ) -> Result<(String, aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Output)> {
+        let out = self
+            .s3_list
+            .list_objects_v2()
+            .bucket(bucket)
+            .prefix(&prefix)
+            .delimiter("/")
+            .set_continuation_token(token)
+            .send()
+            .await
+            .map_err(|e| s3_error(format!("{bucket}/{prefix}: {}", sdk_message(e))))?;
+        Ok((prefix, out))
+    }
+
+    /// Sends every object under `bucket/prefix`, whatever the depth, to
+    /// `tx`, up to `max` (the flag says the walk stopped there). The folder
+    /// is listed one level at a time: each subfolder is a listing of its
+    /// own, and up to [`LIST_CONCURRENCY`] pages, of any folders, are read
+    /// at once, so no call asks for the whole tree. The order is the pages'
+    /// arrival. A closed receiver ends the walk.
+    pub(crate) async fn walk(
         &self,
         bucket: &str,
         prefix: &str,
         max: usize,
-    ) -> Result<(Vec<ObjectInfo>, bool)> {
-        let mut found = Vec::new();
-        let mut token: Option<String> = None;
+        mut tx: futures::channel::mpsc::Sender<ObjectInfo>,
+    ) -> Result<bool> {
+        use futures::stream::{FuturesUnordered, StreamExt};
+        use futures::SinkExt;
+        let mut queue: VecDeque<(String, Option<String>)> =
+            VecDeque::from([(prefix.to_string(), None)]);
+        let mut pages = FuturesUnordered::new();
+        let (mut sent, mut folders) = (0usize, 0usize);
+        let mut logged = Instant::now();
         loop {
-            let out = self
-                .s3_list
-                .list_objects_v2()
-                .bucket(bucket)
-                .prefix(prefix)
-                .set_continuation_token(token.take())
-                .send()
-                .await
-                .map_err(|e| s3_error(format!("{bucket}/{prefix}: {}", sdk_message(e))))?;
-            for o in out.contents() {
-                let Some(key) = o.key() else { continue };
-                if found.len() >= max {
-                    return Ok((found, true));
+            if sent >= max {
+                return Ok(!queue.is_empty() || !pages.is_empty());
+            }
+            while pages.len() < LIST_CONCURRENCY {
+                let Some((p, token)) = queue.pop_front() else {
+                    break;
+                };
+                pages.push(self.list_level(bucket, p, token));
+            }
+            let Some(page) = pages.next().await else {
+                return Ok(false);
+            };
+            let (p, out) = page?;
+            // A subfolder is below its parent: anything else would loop.
+            for sub in out.common_prefixes().iter().filter_map(|c| c.prefix()) {
+                if sub.len() > p.len() && sub.starts_with(p.as_str()) {
+                    queue.push_back((sub.to_string(), None));
+                    folders += 1;
                 }
-                found.push(ObjectInfo {
-                    key: key.to_string(),
-                    size: o.size().unwrap_or(0),
-                    etag: o.e_tag().unwrap_or("").to_string(),
-                    last_modified: o
-                        .last_modified()
-                        .and_then(|d| chrono::DateTime::from_timestamp(d.secs(), d.subsec_nanos())),
-                });
             }
             match out.next_continuation_token() {
-                Some(next) if out.is_truncated() == Some(true) => token = Some(next.to_string()),
-                _ => return Ok((found, false)),
+                Some(next) if out.is_truncated() == Some(true) => {
+                    queue.push_back((p, Some(next.to_string())))
+                }
+                _ => {}
+            }
+            // Owned before the sends: a borrowing iterator held across an
+            // await would make the walk's future not `Send`.
+            let objects: Vec<ObjectInfo> = out
+                .contents()
+                .iter()
+                .filter_map(|o| {
+                    Some(ObjectInfo {
+                        key: o.key()?.to_string(),
+                        size: o.size().unwrap_or(0),
+                        etag: o.e_tag().unwrap_or("").to_string(),
+                        last_modified: o.last_modified().and_then(|d| {
+                            chrono::DateTime::from_timestamp(d.secs(), d.subsec_nanos())
+                        }),
+                    })
+                })
+                .collect();
+            let count = objects.len();
+            for (i, object) in objects.into_iter().enumerate() {
+                if tx.send(object).await.is_err() {
+                    return Ok(false);
+                }
+                sent += 1;
+                if sent >= max && i + 1 < count {
+                    return Ok(true);
+                }
+            }
+            if logged.elapsed() >= LIST_PROGRESS_INTERVAL {
+                logged = Instant::now();
+                log::info!(
+                    "MinIO catalog: listing s3://{bucket}/{prefix}: {folders} folders, {sent} files so far"
+                );
             }
         }
     }
