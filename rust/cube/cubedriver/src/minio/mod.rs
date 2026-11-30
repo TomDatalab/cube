@@ -34,7 +34,7 @@
 pub mod catalog;
 pub mod layout;
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -67,28 +67,6 @@ const LISTING_TTL: Duration = Duration::from_secs(5 * 60);
 
 /// Folders sampled at once.
 const SAMPLE_CONCURRENCY: usize = 8;
-
-/// `ListObjectsV2` pages in flight in one catalog walk.
-const LIST_CONCURRENCY: usize = 8;
-
-/// How a catalog walk lists a prefix.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ListMode {
-    /// The whole tree below it, no delimiter: the fewest calls.
-    Recursive,
-    /// Its own level (delimiter `/`), each subfolder apart.
-    Delimited,
-}
-
-/// The longest one page of a whole-tree listing may take: past it the
-/// prefix is listed level by level. Some prefixes of this MinIO answer
-/// recursive pages in seconds and level pages in over 10 min; others the
-/// other way round.
-const RECURSIVE_PAGE_TIMEOUT: Duration = Duration::from_secs(90);
-
-/// Objects a catalog walk holds for its receiver before it starts no new
-/// pages (a page is up to 1000).
-const WALK_BUFFER: usize = 4000;
 
 /// The least time between two progress lines of a catalog walk.
 const LIST_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
@@ -328,9 +306,6 @@ pub struct MinioDriver {
     views: tokio::sync::Mutex<bool>,
     /// A statement wrote to the bucket: list the folders again.
     stale: AtomicBool,
-    /// How long one page of a whole-tree listing may take before the walk
-    /// lists that prefix level by level.
-    recursive_page_timeout: Duration,
 }
 
 impl std::fmt::Debug for MinioDriver {
@@ -403,15 +378,8 @@ impl MinioDriver {
             s3_list: client(list_op, list_attempt),
             views: tokio::sync::Mutex::new(false),
             stale: AtomicBool::new(false),
-            recursive_page_timeout: RECURSIVE_PAGE_TIMEOUT,
             config,
         })
-    }
-
-    /// The recursive page timeout, shortened by tests.
-    #[cfg(test)]
-    pub(crate) fn set_recursive_page_timeout(&mut self, timeout: Duration) {
-        self.recursive_page_timeout = timeout;
     }
 
     pub fn from_env(data_source: Option<&str>) -> Result<Self> {
@@ -556,62 +524,14 @@ impl MinioDriver {
         Ok(out)
     }
 
-    /// One `ListObjectsV2` page of `prefix`: the whole tree below it
-    /// ([`ListMode::Recursive`], which gives up after the driver's
-    /// recursive page timeout: `None`) or its own level (delimiter `/`).
-    async fn list_page(
-        &self,
-        bucket: &str,
-        prefix: String,
-        mode: ListMode,
-        token: Option<String>,
-    ) -> (
-        String,
-        ListMode,
-        Option<Result<aws_sdk_s3::operation::list_objects_v2::ListObjectsV2Output>>,
-    ) {
-        let mut request = self
-            .s3_list
-            .list_objects_v2()
-            .bucket(bucket)
-            .prefix(&prefix)
-            .set_continuation_token(token);
-        if mode == ListMode::Delimited {
-            request = request.delimiter("/");
-        }
-        let out = {
-            let send = async {
-                request
-                    .send()
-                    .await
-                    .map_err(|e| s3_error(format!("{bucket}/{prefix}: {}", sdk_message(e))))
-            };
-            match mode {
-                ListMode::Recursive => tokio::time::timeout(self.recursive_page_timeout, send)
-                    .await
-                    .ok(),
-                ListMode::Delimited => Some(send.await),
-            }
-        };
-        (prefix, mode, out)
-    }
-
     /// Sends every object under `bucket/prefix`, whatever the depth, to
-    /// `tx`, once each, up to `max` (the flag says the walk stopped there).
-    /// The order is the pages' arrival. A closed receiver ends the walk.
+    /// `tx` as each page arrives, up to `max` (the flag says the walk
+    /// stopped there, with more to list). A closed receiver ends the walk
+    /// quietly.
     ///
-    /// A prefix is listed whole first (no delimiter), page after page. When
-    /// one of those pages takes longer than the recursive page timeout, the
-    /// prefix is listed again from its start one level at a time (delimiter
-    /// `/`): its own files, and each subfolder, which is tried whole first
-    /// again. The keys sent already are not sent again. Up to
-    /// [`LIST_CONCURRENCY`] pages, of any prefixes, are read at once. A
-    /// failed page (not a slow whole one) fails the walk.
-    ///
-    /// The pages in flight are polled all along, even while the receiver
-    /// is full: their timeouts run meanwhile. Found objects wait in a buffer
-    /// of the walk's own, and a full buffer (or `max` objects found) stops
-    /// new pages from starting, never the pages already asked for.
+    /// The tree is listed whole (no delimiter), one page at a time: this
+    /// MinIO slows sharply under concurrent listings, so nothing is listed
+    /// in parallel and no page is given up on early.
     pub(crate) async fn walk(
         &self,
         bucket: &str,
@@ -619,97 +539,45 @@ impl MinioDriver {
         max: usize,
         mut tx: futures::channel::mpsc::Sender<ObjectInfo>,
     ) -> Result<bool> {
-        use futures::stream::{FuturesUnordered, StreamExt};
-        let mut queue: VecDeque<(String, ListMode, Option<String>)> =
-            VecDeque::from([(prefix.to_string(), ListMode::Recursive, None)]);
-        let mut pages = FuturesUnordered::new();
-        let mut found: VecDeque<ObjectInfo> = VecDeque::new();
-        // Every key found, sent or about to be: a prefix listed again level
-        // by level finds again what its whole listing had found.
-        let mut seen: HashSet<String> = HashSet::new();
-        let (mut sent, mut folders) = (0usize, 0usize);
+        use futures::SinkExt;
+        let mut token: Option<String> = None;
+        let mut sent = 0usize;
         let mut logged = Instant::now();
         loop {
-            if sent >= max {
-                return Ok(!found.is_empty() || !queue.is_empty() || !pages.is_empty());
-            }
-            while pages.len() < LIST_CONCURRENCY
-                && found.len() < WALK_BUFFER
-                && sent + found.len() < max
-            {
-                let Some((p, mode, token)) = queue.pop_front() else {
-                    break;
+            let out = self
+                .s3_list
+                .list_objects_v2()
+                .bucket(bucket)
+                .prefix(prefix)
+                .set_continuation_token(token.take())
+                .send()
+                .await
+                .map_err(|e| s3_error(format!("{bucket}/{prefix}: {}", sdk_message(e))))?;
+            for o in out.contents() {
+                let Some(key) = o.key() else { continue };
+                if sent >= max {
+                    return Ok(true);
+                }
+                let object = ObjectInfo {
+                    key: key.to_string(),
+                    size: o.size().unwrap_or(0),
+                    etag: o.e_tag().unwrap_or("").to_string(),
+                    last_modified: o
+                        .last_modified()
+                        .and_then(|d| chrono::DateTime::from_timestamp(d.secs(), d.subsec_nanos())),
                 };
-                pages.push(self.list_page(bucket, p, mode, token));
-            }
-            if pages.is_empty() && found.is_empty() {
-                return Ok(!queue.is_empty());
-            }
-            tokio::select! {
-                page = pages.next(), if !pages.is_empty() => {
-                    let Some((p, mode, out)) = page else { continue };
-                    let Some(out) = out else {
-                        log::warn!(
-                            "MinIO catalog: s3://{bucket}/{p} lists slowly; listing it folder by folder"
-                        );
-                        queue.push_back((p, ListMode::Delimited, None));
-                        continue;
-                    };
-                    let out = out?;
-                    if mode == ListMode::Delimited {
-                        // A subfolder is below its parent: anything else would loop.
-                        for sub in out.common_prefixes().iter().filter_map(|c| c.prefix()) {
-                            if sub.len() > p.len() && sub.starts_with(p.as_str()) {
-                                queue.push_back((sub.to_string(), ListMode::Recursive, None));
-                                folders += 1;
-                            }
-                        }
-                    }
-                    match out.next_continuation_token() {
-                        Some(next) if out.is_truncated() == Some(true) => {
-                            queue.push_back((p, mode, Some(next.to_string())))
-                        }
-                        _ => {}
-                    }
-                    for o in out.contents() {
-                        let Some(key) = o.key() else { continue };
-                        if !seen.insert(key.to_string()) {
-                            continue;
-                        }
-                        found.push_back(ObjectInfo {
-                            key: key.to_string(),
-                            size: o.size().unwrap_or(0),
-                            etag: o.e_tag().unwrap_or("").to_string(),
-                            last_modified: o.last_modified().and_then(|d| {
-                                chrono::DateTime::from_timestamp(d.secs(), d.subsec_nanos())
-                            }),
-                        });
-                    }
-                    if logged.elapsed() >= LIST_PROGRESS_INTERVAL {
-                        logged = Instant::now();
-                        log::info!(
-                            "MinIO catalog: listing s3://{bucket}/{prefix}: {folders} folders, {} files so far",
-                            sent + found.len()
-                        );
-                    }
+                if tx.send(object).await.is_err() {
+                    return Ok(false);
                 }
-                ready = futures::future::poll_fn(|cx| tx.poll_ready(cx)), if !found.is_empty() => {
-                    if ready.is_err() {
-                        return Ok(false);
-                    }
-                    // As many as the receiver takes now, up to `max`.
-                    while sent < max {
-                        let Some(object) = found.pop_front() else { break };
-                        match tx.try_send(object) {
-                            Ok(()) => sent += 1,
-                            Err(e) if e.is_full() => {
-                                found.push_front(e.into_inner());
-                                break;
-                            }
-                            Err(_) => return Ok(false),
-                        }
-                    }
-                }
+                sent += 1;
+            }
+            if logged.elapsed() >= LIST_PROGRESS_INTERVAL {
+                logged = Instant::now();
+                log::info!("MinIO catalog: listing s3://{bucket}/{prefix}: {sent} files so far");
+            }
+            match out.next_continuation_token() {
+                Some(next) if out.is_truncated() == Some(true) => token = Some(next.to_string()),
+                _ => return Ok(false),
             }
         }
     }

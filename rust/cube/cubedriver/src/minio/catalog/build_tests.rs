@@ -688,7 +688,7 @@ async fn walk_lists_every_depth_once() {
         vec!["a.sgy", "x/b.sgy", "x/c.sgy", "x/d.sgy", "x/y/e.sgy", "z/f.dat"],
         "every file once, in key order"
     );
-    // A fast whole listing of the root: no level listing at all.
+    // One whole listing of the root: no delimiter anywhere.
     let listed = listed_prefixes(&server);
     assert!(
         listed.iter().all(|(p, delimited)| p == "das/" && !*delimited),
@@ -907,180 +907,6 @@ async fn a_checkpoint_keeps_the_rows_not_reached_yet() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[tokio::test]
-async fn the_walk_lists_on_while_the_receiver_is_full() {
-    use futures::StreamExt;
-    let files: Vec<(String, Vec<u8>)> = ["p", "q", "r"]
-        .iter()
-        .flat_map(|d| (0..3).map(move |i| (format!("das/{d}/f{i}.dat"), vec![0u8])))
-        .collect();
-    let (server, _o, driver) =
-        setup(files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()).await;
-    let (tx, mut rx) = futures::channel::mpsc::channel(0);
-    let walk = driver.walk("lake", "das/", 1000, tx);
-    let receive = async {
-        // Nothing taken until every page was asked for: 9 keys in pages
-        // of 2.
-        for _ in 0..250 {
-            if listed_prefixes(&server).len() >= 5 {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
-        }
-        let pages = listed_prefixes(&server).len();
-        let mut keys = Vec::new();
-        while let Some(o) = rx.next().await {
-            keys.push(o.key);
-        }
-        (pages, keys)
-    };
-    let (walked, (pages, mut keys)) = futures::join!(walk, receive);
-    assert!(!walked.unwrap(), "not cut");
-    assert_eq!(pages, 5, "every page asked for while the receiver was full");
-    keys.sort();
-    let mut expected: Vec<String> = files.into_iter().map(|(k, _)| k).collect();
-    expected.sort();
-    assert_eq!(keys, expected);
-}
-
-/// `name`'s value in the request's query.
-fn query_param(r: &MockRequest, name: &str) -> Option<String> {
-    let query = r.target.split_once('?')?.1;
-    query.split('&').find_map(|kv| {
-        let (k, v) = kv.split_once('=')?;
-        (k == name).then(|| unescape(v))
-    })
-}
-
-/// A whole (no delimiter) list request of `prefix`.
-fn recursive_list(r: &MockRequest, prefix: &str) -> bool {
-    r.target.contains("list-type=2")
-        && query_param(r, "delimiter").is_none()
-        && query_param(r, "prefix").as_deref() == Some(prefix)
-}
-
-/// `setup` with `hang` answering after 2 s the requests it picks, and a
-/// recursive page timeout of 300 ms.
-async fn setup_slow(
-    files: Vec<(&str, Vec<u8>)>,
-    hang: impl Fn(&MockRequest) -> bool + Send + Sync + 'static,
-) -> (MockServer, MinioDriver) {
-    let objects: Objects = Arc::new(Mutex::new(
-        files
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), (v, format!("etag-{k}"))))
-            .collect(),
-    ));
-    let server = MockServer::start(move |r| {
-        if hang(r) {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-        }
-        answer(&objects, r)
-    })
-    .await;
-    let mut driver = MinioDriver::new(MinioConfig {
-        endpoint: server.endpoint.clone(),
-        region: "us-east-1".into(),
-        ..Default::default()
-    })
-    .unwrap();
-    driver.set_recursive_page_timeout(std::time::Duration::from_millis(300));
-    (server, driver)
-}
-
-fn split_files() -> Vec<(&'static str, Vec<u8>)> {
-    [
-        "das/a.dat",
-        "das/b.dat",
-        "das/x/c.dat",
-        "das/x/d.dat",
-        "das/x/e.dat",
-        "das/x/y/g.dat",
-        "das/z/f.dat",
-    ]
-    .into_iter()
-    .map(|k| (k, vec![1u8]))
-    .collect()
-}
-
-async fn catalog_paths(p: &super::build::CatalogPaths) -> Vec<String> {
-    sql(&format!("SELECT path FROM read_parquet('{}')", p.parquet.display()))
-        .await
-        .iter()
-        .map(|r| r[0].as_str().unwrap().to_string())
-        .collect()
-}
-
-const SPLIT_PATHS: [&str; 7] = ["a.dat", "b.dat", "x/c.dat", "x/d.dat", "x/e.dat", "x/y/g.dat", "z/f.dat"];
-
-// The slow answers block a runtime thread: more than one is needed.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_slow_whole_listing_is_listed_folder_by_folder() {
-    let (server, driver) = setup_slow(split_files(), |r| {
-        recursive_list(r, "das/") && query_param(r, "continuation-token").is_none()
-    })
-    .await;
-    let dir = temp("split-root");
-    let p = paths(&dir, &driver.listing_key(), "lake", "das");
-    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 7);
-    assert_eq!(catalog_paths(&p).await, SPLIT_PATHS);
-    let listed = listed_prefixes(&server);
-    assert!(listed.contains(&("das/".to_string(), true)), "{listed:?}");
-    // The subfolders are tried whole first, and answer.
-    assert!(listed.contains(&("das/x/".to_string(), false)), "{listed:?}");
-    assert!(!listed.contains(&("das/x/".to_string(), true)), "{listed:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_whole_listing_slow_after_its_first_page_sends_no_key_twice() {
-    // Page 1 of das/ (a.dat, b.dat) answers; page 2 is slow.
-    let (server, driver) = setup_slow(split_files(), |r| {
-        recursive_list(r, "das/") && query_param(r, "continuation-token").is_some()
-    })
-    .await;
-    let dir = temp("split-later");
-    let p = paths(&dir, &driver.listing_key(), "lake", "das");
-    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 7);
-    assert_eq!(catalog_paths(&p).await, SPLIT_PATHS, "every file once");
-    assert!(listed_prefixes(&server).contains(&("das/".to_string(), true)));
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_fast_whole_listing_makes_no_level_listing() {
-    let objects: Objects = Arc::new(Mutex::new(
-        split_files()
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), (v, format!("etag-{k}"))))
-            .collect(),
-    ));
-    let server = MockServer::start(move |r| {
-        if query_param(r, "delimiter").is_some() {
-            return MockResponse {
-                status: 500,
-                headers: vec![],
-                body: vec![],
-            };
-        }
-        answer(&objects, r)
-    })
-    .await;
-    let driver = MinioDriver::new(MinioConfig {
-        endpoint: server.endpoint.clone(),
-        region: "us-east-1".into(),
-        ..Default::default()
-    })
-    .unwrap();
-    let dir = temp("no-split");
-    let p = paths(&dir, &driver.listing_key(), "lake", "das");
-    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 7);
-    assert_eq!(catalog_paths(&p).await, SPLIT_PATHS);
-    let listed = listed_prefixes(&server);
-    assert!(listed.iter().all(|(_, delimited)| !*delimited), "{listed:?}");
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
 #[test]
 fn a_publication_holds_at_most_max_rows() {
     let rows = |listed: &[&'static str], unseen: &[&'static str], max| {
@@ -1091,4 +917,41 @@ fn a_publication_holds_at_most_max_rows() {
     assert_eq!(rows(&["d", "b"], &["e", "a", "c"], 2), vec!["b", "d"]);
     assert_eq!(rows(&["b"], &["a"], 10), vec!["a", "b"]);
     assert_eq!(rows(&["c", "a", "b"], &[], 2).len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn walk_lists_one_page_at_a_time() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let objects: Objects = Arc::new(Mutex::new(
+        (0..9)
+            .map(|i| (format!("das/x/f{i}.dat"), (vec![1u8], format!("etag-{i}"))))
+            .collect(),
+    ));
+    let (now, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let (n, m) = (now.clone(), most.clone());
+    let server = MockServer::start(move |r| {
+        let listing = r.target.contains("list-type=2");
+        if listing {
+            m.fetch_max(n.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+            std::thread::sleep(std::time::Duration::from_millis(40));
+        }
+        let out = answer(&objects, r);
+        if listing {
+            n.fetch_sub(1, Ordering::SeqCst);
+        }
+        out
+    })
+    .await;
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let (tx, rx) = futures::channel::mpsc::channel(100);
+    assert!(!driver.walk("lake", "das/", 1000, tx).await.unwrap());
+    use futures::StreamExt;
+    assert_eq!(rx.collect::<Vec<_>>().await.len(), 9);
+    assert!(listed_prefixes(&server).len() > 2, "more than 2 pages");
+    assert_eq!(most.load(Ordering::SeqCst), 1, "one list request at a time");
 }
