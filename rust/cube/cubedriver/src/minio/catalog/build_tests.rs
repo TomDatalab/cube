@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
-use super::build::{build_folder, paths, publish_due};
+use super::build::{build_folder, build_folder_checkpointed, paths, publish_due};
 use super::READER_VERSION;
 use super::tests::{segy, tdms, TdmsValue};
 use crate::aws_test_server::{MockRequest, MockResponse, MockServer};
@@ -834,4 +834,107 @@ fn publish_due_rule() {
     assert!(publish_due(1, Duration::ZERO, false));
     assert!(!publish_due(10, Duration::from_secs(10), true));
     assert!(publish_due(10, Duration::from_secs(31), true));
+}
+
+#[tokio::test]
+async fn a_checkpoint_keeps_the_rows_not_reached_yet() {
+    let objects: Objects = Arc::new(Mutex::new(
+        [
+            ("das/a.sgy", segy(true, 500, 100, 5, 3, false)),
+            ("das/x/b.sgy", segy(true, 500, 100, 5, 3, false)),
+            ("das/x/c.sgy", segy(true, 500, 100, 5, 3, false)),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), (v, format!("etag-{k}"))))
+        .collect(),
+    ));
+    let fail = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let (o, f) = (objects.clone(), fail.clone());
+    let server = MockServer::start(move |r| {
+        if f.load(std::sync::atomic::Ordering::SeqCst)
+            && r.target.contains("list-type=2")
+            && r.target.contains("prefix=das%2Fx%2F")
+        {
+            return MockResponse {
+                status: 500,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        answer(&o, r)
+    })
+    .await;
+    let driver = MinioDriver::new(MinioConfig {
+        endpoint: server.endpoint.clone(),
+        region: "us-east-1".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let dir = temp("checkpoint-unseen");
+    let p = paths(&dir, &driver.listing_key(), "lake", "das");
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 3);
+    // a.sgy is read again and checkpointed; then das/x/ fails.
+    objects.lock().unwrap().get_mut("das/a.sgy").unwrap().1 = "changed".into();
+    fail.store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(build_folder_checkpointed(&driver, "lake", "das", &p, 1000, 1).await.is_err());
+    let index: Vec<Value> = std::fs::read_to_string(&p.index)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    let mut keys: Vec<(&str, &str)> = index
+        .iter()
+        .map(|e| (e["key"].as_str().unwrap(), e["etag"].as_str().unwrap()))
+        .collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        vec![
+            ("das/a.sgy", "changed"),
+            ("das/x/b.sgy", "etag-das/x/b.sgy"),
+            ("das/x/c.sgy", "etag-das/x/c.sgy"),
+        ],
+        "the checkpoint holds the new read and the rows not reached"
+    );
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
+    let gets = range_gets(&server);
+    assert_eq!(build_folder(&driver, "lake", "das", &p, 1000).await.unwrap(), 3);
+    assert_eq!(range_gets(&server), gets, "nothing read again");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_walk_lists_on_while_the_receiver_is_full() {
+    use futures::StreamExt;
+    let files: Vec<(String, Vec<u8>)> = ["p", "q", "r"]
+        .iter()
+        .flat_map(|d| (0..3).map(move |i| (format!("das/{d}/f{i}.dat"), vec![0u8])))
+        .collect();
+    let (server, _o, driver) =
+        setup(files.iter().map(|(k, v)| (k.as_str(), v.clone())).collect()).await;
+    let (tx, mut rx) = futures::channel::mpsc::channel(0);
+    let walk = driver.walk("lake", "das/", 1000, tx);
+    let receive = async {
+        // Nothing taken until every page was asked for: das/ is 2 pages,
+        // each subfolder 2.
+        for _ in 0..250 {
+            if listed_prefixes(&server).len() >= 8 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let pages = listed_prefixes(&server).len();
+        let mut keys = Vec::new();
+        while let Some(o) = rx.next().await {
+            keys.push(o.key);
+        }
+        (pages, keys)
+    };
+    let (walked, (pages, mut keys)) = futures::join!(walk, receive);
+    assert!(!walked.unwrap(), "not cut");
+    assert_eq!(pages, 8, "every page asked for while the receiver was full");
+    keys.sort();
+    let mut expected: Vec<String> = files.into_iter().map(|(k, _)| k).collect();
+    expected.sort();
+    assert_eq!(keys, expected);
 }

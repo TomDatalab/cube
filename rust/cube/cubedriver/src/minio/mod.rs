@@ -71,6 +71,10 @@ const SAMPLE_CONCURRENCY: usize = 8;
 /// `ListObjectsV2` pages in flight in one catalog walk.
 const LIST_CONCURRENCY: usize = 8;
 
+/// Objects a catalog walk holds for its receiver before it starts no new
+/// pages (a page is up to 1000).
+const WALK_BUFFER: usize = 4000;
+
 /// The least time between two progress lines of a catalog walk.
 const LIST_PROGRESS_INTERVAL: Duration = Duration::from_secs(30);
 
@@ -553,6 +557,11 @@ impl MinioDriver {
     /// own, and up to [`LIST_CONCURRENCY`] pages, of any folders, are read
     /// at once, so no call asks for the whole tree. The order is the pages'
     /// arrival. A closed receiver ends the walk.
+    ///
+    /// The pages in flight are polled all along, even while the receiver
+    /// is full: their timeouts run meanwhile. Found objects wait in a buffer
+    /// of the walk's own, and a full buffer (or `max` objects found) stops
+    /// new pages from starting, never the pages already asked for.
     pub(crate) async fn walk(
         &self,
         bucket: &str,
@@ -561,70 +570,80 @@ impl MinioDriver {
         mut tx: futures::channel::mpsc::Sender<ObjectInfo>,
     ) -> Result<bool> {
         use futures::stream::{FuturesUnordered, StreamExt};
-        use futures::SinkExt;
         let mut queue: VecDeque<(String, Option<String>)> =
             VecDeque::from([(prefix.to_string(), None)]);
         let mut pages = FuturesUnordered::new();
+        let mut found: VecDeque<ObjectInfo> = VecDeque::new();
         let (mut sent, mut folders) = (0usize, 0usize);
         let mut logged = Instant::now();
         loop {
             if sent >= max {
-                return Ok(!queue.is_empty() || !pages.is_empty());
+                return Ok(!found.is_empty() || !queue.is_empty() || !pages.is_empty());
             }
-            while pages.len() < LIST_CONCURRENCY {
+            while pages.len() < LIST_CONCURRENCY
+                && found.len() < WALK_BUFFER
+                && sent + found.len() < max
+            {
                 let Some((p, token)) = queue.pop_front() else {
                     break;
                 };
                 pages.push(self.list_level(bucket, p, token));
             }
-            let Some(page) = pages.next().await else {
-                return Ok(false);
-            };
-            let (p, out) = page?;
-            // A subfolder is below its parent: anything else would loop.
-            for sub in out.common_prefixes().iter().filter_map(|c| c.prefix()) {
-                if sub.len() > p.len() && sub.starts_with(p.as_str()) {
-                    queue.push_back((sub.to_string(), None));
-                    folders += 1;
-                }
+            if pages.is_empty() && found.is_empty() {
+                return Ok(!queue.is_empty());
             }
-            match out.next_continuation_token() {
-                Some(next) if out.is_truncated() == Some(true) => {
-                    queue.push_back((p, Some(next.to_string())))
+            tokio::select! {
+                page = pages.next(), if !pages.is_empty() => {
+                    let Some(page) = page else { continue };
+                    let (p, out) = page?;
+                    // A subfolder is below its parent: anything else would loop.
+                    for sub in out.common_prefixes().iter().filter_map(|c| c.prefix()) {
+                        if sub.len() > p.len() && sub.starts_with(p.as_str()) {
+                            queue.push_back((sub.to_string(), None));
+                            folders += 1;
+                        }
+                    }
+                    match out.next_continuation_token() {
+                        Some(next) if out.is_truncated() == Some(true) => {
+                            queue.push_back((p, Some(next.to_string())))
+                        }
+                        _ => {}
+                    }
+                    found.extend(out.contents().iter().filter_map(|o| {
+                        Some(ObjectInfo {
+                            key: o.key()?.to_string(),
+                            size: o.size().unwrap_or(0),
+                            etag: o.e_tag().unwrap_or("").to_string(),
+                            last_modified: o.last_modified().and_then(|d| {
+                                chrono::DateTime::from_timestamp(d.secs(), d.subsec_nanos())
+                            }),
+                        })
+                    }));
+                    if logged.elapsed() >= LIST_PROGRESS_INTERVAL {
+                        logged = Instant::now();
+                        log::info!(
+                            "MinIO catalog: listing s3://{bucket}/{prefix}: {folders} folders, {} files so far",
+                            sent + found.len()
+                        );
+                    }
                 }
-                _ => {}
-            }
-            // Owned before the sends: a borrowing iterator held across an
-            // await would make the walk's future not `Send`.
-            let objects: Vec<ObjectInfo> = out
-                .contents()
-                .iter()
-                .filter_map(|o| {
-                    Some(ObjectInfo {
-                        key: o.key()?.to_string(),
-                        size: o.size().unwrap_or(0),
-                        etag: o.e_tag().unwrap_or("").to_string(),
-                        last_modified: o.last_modified().and_then(|d| {
-                            chrono::DateTime::from_timestamp(d.secs(), d.subsec_nanos())
-                        }),
-                    })
-                })
-                .collect();
-            let count = objects.len();
-            for (i, object) in objects.into_iter().enumerate() {
-                if tx.send(object).await.is_err() {
-                    return Ok(false);
+                ready = futures::future::poll_fn(|cx| tx.poll_ready(cx)), if !found.is_empty() => {
+                    if ready.is_err() {
+                        return Ok(false);
+                    }
+                    // As many as the receiver takes now, up to `max`.
+                    while sent < max {
+                        let Some(object) = found.pop_front() else { break };
+                        match tx.try_send(object) {
+                            Ok(()) => sent += 1,
+                            Err(e) if e.is_full() => {
+                                found.push_front(e.into_inner());
+                                break;
+                            }
+                            Err(_) => return Ok(false),
+                        }
+                    }
                 }
-                sent += 1;
-                if sent >= max && i + 1 < count {
-                    return Ok(true);
-                }
-            }
-            if logged.elapsed() >= LIST_PROGRESS_INTERVAL {
-                logged = Instant::now();
-                log::info!(
-                    "MinIO catalog: listing s3://{bucket}/{prefix}: {folders} folders, {sent} files so far"
-                );
             }
         }
     }

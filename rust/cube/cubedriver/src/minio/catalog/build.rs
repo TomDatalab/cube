@@ -155,7 +155,7 @@ fn load_index(path: &Path) -> HashMap<String, IndexEntry> {
 }
 
 /// Writes the index through a temp file and renames it into place.
-fn write_index(entries: &[IndexEntry], path: &Path) -> Result<()> {
+fn write_index<'a>(entries: impl IntoIterator<Item = &'a IndexEntry>, path: &Path) -> Result<()> {
     let tmp = tmp_of(path);
     let written = (|| {
         let mut out = BufWriter::new(std::fs::File::create(&tmp)?);
@@ -266,7 +266,10 @@ fn reusable(e: &IndexEntry, o: &ObjectInfo) -> bool {
 /// goes on (see [`publish_due`]): the rows so far plus the previous rows not
 /// seen yet, which are presumed still there. The last Parquet holds exactly
 /// the files listed. A failed listing is an error, publishes nothing more
-/// and leaves the index as the last checkpoint wrote it.
+/// and leaves the index as the last checkpoint wrote it. A publication may
+/// come before such a failure: the progressive publication wins over
+/// keeping the previous Parquet, which a failed build that published marks
+/// stale (an epoch mtime), so the next build writes it again.
 pub async fn build_folder(
     driver: &MinioDriver,
     bucket: &str,
@@ -274,6 +277,19 @@ pub async fn build_folder(
     paths: &CatalogPaths,
     max: usize,
 ) -> Result<usize> {
+    build_folder_checkpointed(driver, bucket, folder, paths, max, CHECKPOINT_ROWS).await
+}
+
+/// [`build_folder`], writing the index every `checkpoint_rows` reads.
+pub(crate) async fn build_folder_checkpointed(
+    driver: &MinioDriver,
+    bucket: &str,
+    folder: &str,
+    paths: &CatalogPaths,
+    max: usize,
+    checkpoint_rows: usize,
+) -> Result<usize> {
+    let checkpoint_rows = checkpoint_rows.max(1);
     let _slot = BUILD_SLOTS.acquire().await.map_err(catalog_error)?;
     log::info!("MinIO catalog: building s3://{bucket}/{folder}");
     let started = std::time::Instant::now();
@@ -338,15 +354,25 @@ pub async fn build_folder(
                     rereading.remove(&entry.key);
                     entries.push(entry);
                     read += 1;
-                    if read % CHECKPOINT_ROWS == 0 {
+                    if read % checkpoint_rows == 0 {
+                        // The rows read so far, and the previous rows not
+                        // read again yet: a build cut short loses no reuse.
+                        // A key is in one set only.
                         let index = paths.index.clone();
-                        let so_far = std::mem::take(&mut entries);
+                        let sets = (
+                            std::mem::take(&mut entries),
+                            std::mem::take(&mut previous),
+                            std::mem::take(&mut rereading),
+                        );
                         let (back, written) = blocking(move || {
-                            let written = write_index(&so_far, &index);
-                            (so_far, written)
+                            let written = write_index(
+                                sets.0.iter().chain(sets.1.values()).chain(sets.2.values()),
+                                &index,
+                            );
+                            (sets, written)
                         })
                         .await?;
-                        entries = back;
+                        (entries, previous, rereading) = back;
                         if let Err(e) = written {
                             log::warn!("MinIO catalog: s3://{bucket}/{folder}: index not saved: {e}");
                         }
