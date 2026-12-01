@@ -953,9 +953,14 @@ mod youtube {
 
     /// `videos` uploads; video `i` is published `i * 7 + 10` days before
     /// `day0`. Statistics grow by 1000 views per `phase`.
+    /// Analytics: the "top videos" report lists `active` (every video when
+    /// `None`); the daily report of the video `failing` names answers its
+    /// status; daily views are 10 + 100 per `phase`.
     struct YtFake {
         videos: usize,
         phase: AtomicUsize,
+        active: std::sync::Mutex<Option<Vec<usize>>>,
+        failing: std::sync::Mutex<Option<(String, u16)>>,
     }
 
     impl YtFake {
@@ -963,6 +968,8 @@ mod youtube {
             Arc::new(Self {
                 videos,
                 phase: AtomicUsize::new(0),
+                active: std::sync::Mutex::new(None),
+                failing: std::sync::Mutex::new(None),
             })
         }
 
@@ -1015,6 +1022,28 @@ mod youtube {
                 if request.header("authorization") != Some(&format!("Bearer {YT_ACCESS_TOKEN}")) {
                     return Self::error(401, "no token");
                 }
+                assert_eq!(query["ids"], "channel==MINE");
+                if query["dimensions"] == "video" {
+                    assert_eq!(query["sort"], "-views");
+                    assert_eq!(query["maxResults"], "200");
+                    let active = lock(&self.active)
+                        .clone()
+                        .unwrap_or_else(|| (0..self.videos).collect());
+                    let rows: Vec<Value> = active
+                        .iter()
+                        .map(|i| json!([Self::video_id(*i), 50]))
+                        .collect();
+                    return Self::ok(json!({
+                        "columnHeaders": [{"name": "video"}, {"name": "views"}],
+                        "rows": rows,
+                    }));
+                }
+                if let Some((video, status)) = lock(&self.failing).clone() {
+                    if query.get("filters") == Some(&format!("video=={video}")) {
+                        return Self::error(status, "The request cannot be completed");
+                    }
+                }
+                let views = 10 + 100 * self.phase.load(Ordering::SeqCst);
                 let start = NaiveDate::parse_from_str(&query["startDate"], "%Y-%m-%d").unwrap();
                 let end = NaiveDate::parse_from_str(&query["endDate"], "%Y-%m-%d").unwrap();
                 let mut rows = Vec::new();
@@ -1022,7 +1051,7 @@ mod youtube {
                 while day <= end {
                     rows.push(json!([
                         day.format("%Y-%m-%d").to_string(),
-                        10,
+                        views,
                         20,
                         30,
                         1,
@@ -1403,7 +1432,11 @@ mod youtube {
             as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_daily").await),
             11 + 18
         );
-        let reports = requests_to(&server, "/v2/reports");
+        let (top, reports) = analytics_requests(&server);
+        // One "top videos" report over the same window picks the videos.
+        assert_eq!(top.len(), 1);
+        assert_eq!(top[0]["metrics"], "views");
+        assert_eq!(top[0]["endDate"], day0().format("%Y-%m-%d").to_string());
         assert_eq!(reports.len(), 3);
         for q in &reports {
             assert_eq!(q["ids"], "channel==MINE");
@@ -1425,13 +1458,15 @@ mod youtube {
         let later = day0() + chrono::Duration::days(20);
         driver.source().set_today(Some(later));
         driver.refresh_now().await.unwrap();
-        let reports = requests_to(&server, "/v2/reports");
+        let (top, reports) = analytics_requests(&server);
+        assert_eq!(top.len(), 2);
         let again = &reports[3..];
         assert_eq!(again.len(), 3);
         let from = (day0() - chrono::Duration::days(7))
             .format("%Y-%m-%d")
             .to_string();
         assert!(again.iter().all(|q| q["startDate"] == from), "{again:?}");
+        assert_eq!(top[1]["startDate"], from);
         assert_eq!(
             as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.channel_daily").await),
             366 + 20
@@ -1449,6 +1484,159 @@ mod youtube {
         assert_eq!(
             as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_daily").await),
             11 + 18 + 2 * 20
+        );
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    type Query = HashMap<String, String>;
+
+    /// The Analytics requests: ("top videos" reports, daily reports).
+    fn analytics_requests(server: &MockServer) -> (Vec<Query>, Vec<Query>) {
+        requests_to(server, "/v2/reports")
+            .into_iter()
+            .partition(|q| q["dimensions"] == "video")
+    }
+
+    /// `video_daily`'s rows of `video` and their sum of views.
+    async fn video_rows(driver: &GoogleDriver<YoutubeSource>, video: &str) -> (i64, i64) {
+        let result = driver
+            .query(
+                &format!(
+                    "SELECT count(*), coalesce(sum(views), 0) FROM youtube.video_daily \
+                     WHERE video_id = '{video}'"
+                ),
+                &[],
+                &QueryOptions::default(),
+            )
+            .await
+            .unwrap();
+        (as_i64(&result.rows[0][0]), as_i64(&result.rows[0][1]))
+    }
+
+    #[tokio::test]
+    async fn youtube_analytics_once_a_day() {
+        let fake = YtFake::new(2);
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        driver.refresh_now().await.unwrap();
+        let analytics = requests_to(&server, "/v2/reports").len();
+        let videos = requests_to(&server, "/youtube/v3/videos").len();
+        assert_eq!(analytics, 4);
+
+        // The same day again: the public tables refresh, Analytics is not asked.
+        fake.phase.store(1, Ordering::SeqCst);
+        driver.refresh_now().await.unwrap();
+        assert_eq!(requests_to(&server, "/v2/reports").len(), analytics);
+        assert!(requests_to(&server, "/youtube/v3/videos").len() > videos);
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT sum(view_count) FROM youtube.video_stats").await),
+            300 + 2000
+        );
+        assert_eq!(video_rows(&driver, "vid0000").await, (11, 110));
+
+        // A new driver on the same cache (a restart) on the same day: still not.
+        driver.release().await.unwrap();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(requests_to(&server, "/v2/reports").len(), analytics);
+
+        // The next day: asked again, and the window's rows replaced.
+        driver
+            .source()
+            .set_today(Some(day0() + chrono::Duration::days(1)));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(requests_to(&server, "/v2/reports").len(), analytics * 2);
+        // vid0000: 11 days + 1 new; the last 9 (day0-7 .. day0+1) at 110 views.
+        assert_eq!(video_rows(&driver, "vid0000").await, (12, 3 * 10 + 9 * 110));
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[tokio::test]
+    async fn youtube_one_video_failing_keeps_its_rows_and_stores_the_others() {
+        let fake = YtFake::new(3);
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        driver.refresh_now().await.unwrap();
+        let before_failing = video_rows(&driver, "vid0001").await;
+        assert_eq!(before_failing, (18, 180));
+
+        // The next day vid0001 answers 429; the others change.
+        *lock(&fake.failing) = Some(("vid0001".to_string(), 429));
+        fake.phase.store(1, Ordering::SeqCst);
+        driver
+            .source()
+            .set_today(Some(day0() + chrono::Duration::days(1)));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(video_rows(&driver, "vid0001").await, before_failing);
+        assert_eq!(video_rows(&driver, "vid0000").await, (12, 3 * 10 + 9 * 110));
+        assert_eq!(video_rows(&driver, "vid0002").await.0, 26);
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(*) FROM (SELECT video_id, day FROM youtube.video_daily \
+                     GROUP BY 1, 2 HAVING count(*) > 1)"
+                )
+                .await
+            ),
+            0
+        );
+
+        // A 403 (not the token owner's video): skipped, the table still refreshes.
+        *lock(&fake.failing) = Some(("vid0002".to_string(), 403));
+        fake.phase.store(2, Ordering::SeqCst);
+        driver
+            .source()
+            .set_today(Some(day0() + chrono::Duration::days(2)));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(video_rows(&driver, "vid0000").await.0, 13);
+        assert_eq!(video_rows(&driver, "vid0002").await.0, 26);
+
+        // Every video failing: the table fails, its previous file stays.
+        let file = driver.store().parquet("video_daily");
+        let bytes = std::fs::read(&file).unwrap();
+        *lock(&fake.active) = Some(vec![1]);
+        *lock(&fake.failing) = Some(("vid0001".to_string(), 500));
+        driver
+            .source()
+            .set_today(Some(day0() + chrono::Duration::days(3)));
+        let err = driver.refresh_now().await.unwrap_err().to_string();
+        assert!(err.contains("500"), "{err}");
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[tokio::test]
+    async fn youtube_top_videos_report_picks_the_videos_asked() {
+        let fake = YtFake::new(3);
+        *lock(&fake.active) = Some(vec![0, 2]);
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        driver.refresh_now().await.unwrap();
+        let (top, reports) = analytics_requests(&server);
+        assert_eq!(top.len(), 1);
+        let mut filters: Vec<&str> = reports
+            .iter()
+            .filter_map(|q| q.get("filters").map(String::as_str))
+            .collect();
+        filters.sort();
+        assert_eq!(filters, vec!["video==vid0000", "video==vid0002"]);
+        assert_eq!(video_rows(&driver, "vid0001").await.0, 0);
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(DISTINCT video_id) FROM youtube.video_daily"
+                )
+                .await
+            ),
+            2
         );
         driver.release().await.unwrap();
         let _ = std::fs::remove_dir_all(&cache);

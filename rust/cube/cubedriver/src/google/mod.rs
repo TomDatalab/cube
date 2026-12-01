@@ -188,12 +188,30 @@ impl TableStore {
         columns: &[(&str, &str)],
         rows: Vec<Vec<Value>>,
     ) -> Result<()> {
-        if !columns.iter().any(|(name, _)| *name == key_column) {
-            return Err(store_error(format!(
-                "{table}: the merge key {key_column} is not a column"
-            )));
+        self.merge_by_keys(table, &[key_column], columns, rows)
+            .await
+    }
+
+    /// [`Self::merge_by`] with a key of several columns: an old row is
+    /// replaced when a new row has the same values in every `key_columns`.
+    pub async fn merge_by_keys(
+        &self,
+        table: &str,
+        key_columns: &[&str],
+        columns: &[(&str, &str)],
+        rows: Vec<Vec<Value>>,
+    ) -> Result<()> {
+        if key_columns.is_empty() {
+            return Err(store_error(format!("{table}: no merge key")));
         }
-        let key = self.has(table).then_some(key_column);
+        for key_column in key_columns {
+            if !columns.iter().any(|(name, _)| name == key_column) {
+                return Err(store_error(format!(
+                    "{table}: the merge key {key_column} is not a column"
+                )));
+            }
+        }
+        let key = self.has(table).then_some(key_columns);
         self.publish(table, columns, rows, key).await
     }
 
@@ -203,7 +221,7 @@ impl TableStore {
         table: &str,
         columns: &[(&str, &str)],
         rows: Vec<Vec<Value>>,
-        merge_key: Option<&str>,
+        merge_key: Option<&[&str]>,
     ) -> Result<()> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| store_error(format!("{}: {e}", self.dir.display())))?;
@@ -219,19 +237,23 @@ impl TableStore {
             let new_rows = select_new(columns, &ndjson);
             let select = match merge_key {
                 None => new_rows,
-                Some(key) => {
+                Some(keys) => {
                     let kept: Vec<String> = columns
                         .iter()
                         .map(|(name, ty)| format!("TRY_CAST(o.{0} AS {ty}) AS {0}", ident(name)))
                         .collect();
+                    let same: Vec<String> = keys
+                        .iter()
+                        .map(|k| format!("n.{0} IS NOT DISTINCT FROM o.{0}", ident(k)))
+                        .collect();
                     format!(
                         "WITH n AS ({new_rows}) \
                          SELECT {} FROM read_parquet({}) o \
-                         WHERE NOT EXISTS (SELECT 1 FROM n WHERE n.{k} IS NOT DISTINCT FROM o.{k}) \
+                         WHERE NOT EXISTS (SELECT 1 FROM n WHERE {}) \
                          UNION ALL SELECT * FROM n",
                         kept.join(", "),
                         literal(&parquet.to_string_lossy()),
-                        k = ident(key),
+                        same.join(" AND "),
                     )
                 }
             };

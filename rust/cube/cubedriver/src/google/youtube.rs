@@ -17,7 +17,13 @@
 //! first time, then from [`ANALYTICS_REFRESH_DAYS`] days before the newest
 //! day stored, replacing those days (so days with no refresh leave no gap).
 //! Analytics reports are of the channel that owns the refresh token
-//! (`ids=channel==MINE`).
+//! (`ids=channel==MINE`). Analytics data changes once a day, so the two
+//! Analytics tables are fetched at most once a day (the public ones every
+//! refresh). `video_daily` asks only for the videos with views in the
+//! window (one "top videos" report, at most [`TOP_VIDEOS`]), one request
+//! each, and merges by (video_id, day): a video refused with 403 (not the
+//! token owner's) is skipped, and one that fails otherwise keeps its
+//! previous rows while the others are stored.
 //!
 //! # Configuration
 //!
@@ -41,7 +47,7 @@ use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::NaiveDate;
-use futures::{StreamExt, TryStreamExt};
+use futures::StreamExt;
 use serde_json::Value;
 
 use super::auth::{RefreshTokenProvider, DEFAULT_TOKEN_URI};
@@ -64,6 +70,9 @@ pub const ANALYTICS_REFRESH_DAYS: i64 = 7;
 /// How long a fetched list of channels or videos serves the other tables
 /// of the same refresh before it is asked for again.
 const REUSE_FOR: Duration = Duration::from_secs(10 * 60);
+/// Videos of the "top videos" report, the most it gives: the videos whose
+/// `video_daily` rows are asked for.
+pub const TOP_VIDEOS: usize = 200;
 /// Analytics requests in flight at once for `video_daily`.
 const ANALYTICS_PARALLEL: usize = 4;
 const POOL_NAME: &str = "youtube";
@@ -377,6 +386,24 @@ fn google_message(body: &str) -> String {
         .unwrap_or_else(|| body.trim().chars().take(300).collect())
 }
 
+/// An error of a Google call, with the HTTP status when Google refused it.
+struct ApiError {
+    status: Option<u16>,
+    error: DriverError,
+}
+
+impl From<DriverError> for ApiError {
+    fn from(error: DriverError) -> Self {
+        Self {
+            status: None,
+            error,
+        }
+    }
+}
+
+/// One video's daily rows, or why it has none.
+type VideoAnswer = std::result::Result<Vec<Vec<Value>>, ApiError>;
+
 /// A list fetched for one table and reused by the next ones for a while.
 type Memo = tokio::sync::Mutex<Option<(Instant, Arc<Vec<Value>>)>>;
 
@@ -451,6 +478,17 @@ impl YoutubeSource {
     }
 
     async fn send(&self, request: reqwest::RequestBuilder, service: &str) -> Result<Value> {
+        self.send_checked(request, service)
+            .await
+            .map_err(|e| e.error)
+    }
+
+    /// [`Self::send`], keeping the HTTP status of a refused request.
+    async fn send_checked(
+        &self,
+        request: reqwest::RequestBuilder,
+        service: &str,
+    ) -> std::result::Result<Value, ApiError> {
         let response = request
             .send()
             .await
@@ -461,14 +499,17 @@ impl YoutubeSource {
             .await
             .map_err(|e| youtube_error(format!("{service}: {}", e.without_url())))?;
         if !status.is_success() {
-            return Err(youtube_error(format!(
-                "{service} ({}): {}",
-                status.as_u16(),
-                google_message(&body)
-            )));
+            return Err(ApiError {
+                status: Some(status.as_u16()),
+                error: youtube_error(format!(
+                    "{service} ({}): {}",
+                    status.as_u16(),
+                    google_message(&body)
+                )),
+            });
         }
         serde_json::from_str(&body)
-            .map_err(|e| youtube_error(format!("{service}: unexpected answer: {e}")))
+            .map_err(|e| youtube_error(format!("{service}: unexpected answer: {e}")).into())
     }
 
     /// The configured channels' `channels.list` items, fetched again when
@@ -563,14 +604,9 @@ impl YoutubeSource {
         Ok(items)
     }
 
-    /// One Analytics report of the token owner's channel, by day, from
-    /// `start` to `end`, optionally of one video; rows as `analytics_columns`.
-    async fn daily_report(
-        &self,
-        start: NaiveDate,
-        end: NaiveDate,
-        video: Option<&str>,
-    ) -> Result<Vec<Vec<Value>>> {
+    /// One Analytics `reports` call of the token owner's channel
+    /// (`ids=channel==MINE`) with `query` besides.
+    async fn analytics(&self, query: &[(&str, &str)]) -> std::result::Result<Value, ApiError> {
         let token = self
             .token
             .as_ref()
@@ -582,13 +618,62 @@ impl YoutubeSource {
             })?
             .access_token()
             .await?;
+        let url = format!("{}/v2/reports", self.config.analytics_url);
+        let request = self
+            .client
+            .get(&url)
+            .bearer_auth(token)
+            .query(&[("ids", "channel==MINE")])
+            .query(query);
+        self.send_checked(request, "YouTube Analytics").await
+    }
+
+    /// The videos of the token owner's channel with views from `start` to
+    /// `end`: one "top videos" report, the [`TOP_VIDEOS`] most viewed.
+    async fn active_videos(&self, start: NaiveDate, end: NaiveDate) -> Result<Vec<String>> {
+        let start = start.format("%Y-%m-%d").to_string();
+        let end = end.format("%Y-%m-%d").to_string();
+        let max = TOP_VIDEOS.to_string();
+        let answer = self
+            .analytics(&[
+                ("startDate", start.as_str()),
+                ("endDate", end.as_str()),
+                ("metrics", "views"),
+                ("dimensions", "video"),
+                ("sort", "-views"),
+                ("maxResults", max.as_str()),
+            ])
+            .await
+            .map_err(|e| e.error)?;
+        let at = answer["columnHeaders"]
+            .as_array()
+            .and_then(|h| h.iter().position(|c| c["name"] == "video"))
+            .unwrap_or(0);
+        let mut ids: Vec<String> = Vec::new();
+        for row in answer["rows"].as_array().into_iter().flatten() {
+            if let Some(id) = row[at].as_str() {
+                if !ids.iter().any(|known| known == id) {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+        Ok(ids)
+    }
+
+    /// One Analytics report by day, from `start` to `end`, optionally of
+    /// one video; rows as `analytics_columns`.
+    async fn daily_report(
+        &self,
+        start: NaiveDate,
+        end: NaiveDate,
+        video: Option<&str>,
+    ) -> std::result::Result<Vec<Vec<Value>>, ApiError> {
         let metrics: Vec<&str> = METRICS.iter().map(|(m, _)| *m).collect();
         let metrics = metrics.join(",");
         let start = start.format("%Y-%m-%d").to_string();
         let end = end.format("%Y-%m-%d").to_string();
         let filter = video.map(|v| format!("video=={v}"));
         let mut query = vec![
-            ("ids", "channel==MINE"),
             ("startDate", start.as_str()),
             ("endDate", end.as_str()),
             ("metrics", metrics.as_str()),
@@ -598,9 +683,7 @@ impl YoutubeSource {
         if let Some(filter) = &filter {
             query.push(("filters", filter.as_str()));
         }
-        let url = format!("{}/v2/reports", self.config.analytics_url);
-        let request = self.client.get(&url).bearer_auth(token).query(&query);
-        let answer = self.send(request, "YouTube Analytics").await?;
+        let answer = self.analytics(&query).await?;
         // Each column's place in a row, by its header (else in the order asked).
         let headers: Vec<String> = answer["columnHeaders"]
             .as_array()
@@ -727,43 +810,135 @@ impl YoutubeSource {
             .await
     }
 
-    async fn fetch_channel_daily(&self, store: &TableStore) -> Result<()> {
-        let today = self.today();
-        let columns = analytics_columns(false);
+    /// Where `table` notes the last day it was fetched on.
+    fn fetched_marker(store: &TableStore, table: &str) -> PathBuf {
+        store.dir().join(format!("{table}.fetched"))
+    }
+
+    /// Whether the Analytics `table` was already fetched today: its data
+    /// changes once a day, so it is fetched once a day, not every refresh.
+    fn fetched_today(&self, store: &TableStore, table: &str) -> bool {
+        store.has(table)
+            && std::fs::read_to_string(Self::fetched_marker(store, table))
+                .is_ok_and(|day| day.trim() == self.today().format("%Y-%m-%d").to_string())
+    }
+
+    fn mark_fetched(&self, store: &TableStore, table: &str) {
+        let day = self.today().format("%Y-%m-%d").to_string();
+        if let Err(e) = std::fs::write(Self::fetched_marker(store, table), day) {
+            log::warn!("YouTube: youtube.{table}: the day of the fetch is not noted: {e}");
+        }
+    }
+
+    /// The creation day of the oldest configured channel (today without one).
+    async fn oldest_channel(&self) -> Result<NaiveDate> {
         let channels = self.channel_items(false).await?;
-        let created = channels
+        Ok(channels
             .iter()
             .filter_map(published_day)
             .min()
-            .unwrap_or(today);
-        let newest = store.max_date("channel_daily", "day").await?;
-        let start = self.analytics_start(newest, created).min(today);
-        let rows = self.daily_report(start, today, None).await?;
-        store.merge_by("channel_daily", "day", &columns, rows).await
+            .unwrap_or_else(|| self.today()))
     }
 
-    /// Each video's days, from its publication or the window's start.
+    async fn fetch_channel_daily(&self, store: &TableStore) -> Result<()> {
+        if self.fetched_today(store, "channel_daily") {
+            return Ok(());
+        }
+        let today = self.today();
+        let columns = analytics_columns(false);
+        let newest = store.max_date("channel_daily", "day").await?;
+        let start = self
+            .analytics_start(newest, self.oldest_channel().await?)
+            .min(today);
+        let rows = self
+            .daily_report(start, today, None)
+            .await
+            .map_err(|e| e.error)?;
+        store
+            .merge_by("channel_daily", "day", &columns, rows)
+            .await?;
+        self.mark_fetched(store, "channel_daily");
+        Ok(())
+    }
+
+    /// The days of each video with views in the window (one "top videos"
+    /// report), from its publication or the window's start, merged by
+    /// (video_id, day). A video refused with 403 is not the token owner's
+    /// and is skipped; one that fails otherwise keeps its previous rows,
+    /// and the others are stored all the same.
     async fn fetch_video_daily(&self, store: &TableStore) -> Result<()> {
+        if self.fetched_today(store, "video_daily") {
+            return Ok(());
+        }
         let today = self.today();
         let columns = analytics_columns(true);
-        let videos = self.video_items(false).await?;
         let newest = store.max_date("video_daily", "day").await?;
-        let floor = self.analytics_start(newest, NaiveDate::MIN);
-        let wanted: Vec<(String, NaiveDate)> = videos
-            .iter()
-            .filter_map(|v| {
-                let id = v["id"].as_str()?.to_string();
-                let start = published_day(v).unwrap_or(floor).max(floor);
-                (start <= today).then_some((id, start))
+        let start = self
+            .analytics_start(newest, self.oldest_channel().await?)
+            .min(today);
+        let active = self.active_videos(start, today).await?;
+        // Publication days, to ask no days before a video existed.
+        let published: std::collections::HashMap<String, NaiveDate> = self
+            .video_items(false)
+            .await
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|v| Some((v["id"].as_str()?.to_string(), published_day(v)?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let wanted: Vec<(String, NaiveDate)> = active
+            .into_iter()
+            .map(|id| {
+                let from = published
+                    .get(&id)
+                    .map_or(start, |p| (*p).max(start))
+                    .min(today);
+                (id, from)
             })
             .collect();
-        let reports: Vec<Vec<Vec<Value>>> = futures::stream::iter(wanted)
-            .map(|(id, start)| async move { self.daily_report(start, today, Some(&id)).await })
+        let asked = wanted.len();
+        let answers: Vec<(String, VideoAnswer)> = futures::stream::iter(wanted)
+            .map(|(id, from)| async move {
+                let answer = self.daily_report(from, today, Some(&id)).await;
+                (id, answer)
+            })
             .buffered(ANALYTICS_PARALLEL)
-            .try_collect()
+            .collect()
+            .await;
+        let mut rows = Vec::new();
+        let mut not_owned = 0usize;
+        let mut failed: Vec<DriverError> = Vec::new();
+        for (_, answer) in answers {
+            match answer {
+                Ok(video_rows) => rows.extend(video_rows),
+                Err(ApiError {
+                    status: Some(403), ..
+                }) => not_owned += 1,
+                Err(e) => failed.push(e.error),
+            }
+        }
+        if not_owned > 0 {
+            log::debug!(
+                "YouTube: youtube.video_daily: {not_owned} videos refused (403), not of the token's channel"
+            );
+        }
+        if !failed.is_empty() && failed.len() + not_owned == asked {
+            // Nothing new: the previous file stays, and the next refresh retries.
+            return Err(failed.swap_remove(0));
+        }
+        store
+            .merge_by_keys("video_daily", &["video_id", "day"], &columns, rows)
             .await?;
-        let rows: Vec<Vec<Value>> = reports.into_iter().flatten().collect();
-        store.merge_by("video_daily", "day", &columns, rows).await
+        if let Some(first) = failed.first() {
+            log::warn!(
+                "YouTube: youtube.video_daily: {} of {asked} videos not refreshed, their previous rows stay: {first}",
+                failed.len()
+            );
+        }
+        self.mark_fetched(store, "video_daily");
+        Ok(())
     }
 }
 
@@ -838,7 +1013,8 @@ impl GoogleSource for YoutubeSource {
         if self.token.is_some() {
             let today = self.today();
             self.daily_report(today - chrono::Duration::days(1), today, None)
-                .await?;
+                .await
+                .map_err(|e| e.error)?;
         }
         Ok(())
     }
