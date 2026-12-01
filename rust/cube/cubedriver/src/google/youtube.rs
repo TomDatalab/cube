@@ -1,0 +1,853 @@
+//! YouTube (`CUBEJS_DB_TYPE=youtube`): the configured channels and their
+//! videos, from the YouTube Data API v3 (public data, with an API key), and,
+//! with the channel owner's OAuth, daily reports of the YouTube Analytics
+//! API, as tables of the `youtube` schema.
+//!
+//! | Table | Source | Rows |
+//! |---|---|---|
+//! | `channels` | `channels.list` | one per channel, as of the last refresh |
+//! | `videos` | uploads playlist + `videos.list` | one per uploaded video |
+//! | `video_stats` | `videos.list` statistics | one per video and day of collection |
+//! | `channel_daily` | Analytics `reports`, `dimensions=day` | one per day (OAuth only) |
+//! | `video_daily` | Analytics `reports`, `day` with `filters=video==…` | one per video and day (OAuth only) |
+//!
+//! `video_stats` keeps a row per (video, `collected_date`): a second
+//! refresh the same day replaces that day's rows. The Analytics tables read
+//! from the channel's creation (at most [`ANALYTICS_FIRST_DAYS`] days) the
+//! first time, then from [`ANALYTICS_REFRESH_DAYS`] days before the newest
+//! day stored, replacing those days (so days with no refresh leave no gap).
+//! Analytics reports are of the channel that owns the refresh token
+//! (`ids=channel==MINE`).
+//!
+//! # Configuration
+//!
+//! | Variable | Default | |
+//! |---|---|---|
+//! | `CUBEJS_DB_YOUTUBE_API_KEY` | | a Google Cloud API key with the YouTube Data API v3 enabled |
+//! | `CUBEJS_DB_YOUTUBE_CHANNEL_IDS` | | channel ids (`UC…`), comma-separated |
+//! | `CUBEJS_DB_YOUTUBE_CLIENT_ID` | | OAuth client of the channel owner (optional, all three or none) |
+//! | `CUBEJS_DB_YOUTUBE_CLIENT_SECRET` | | |
+//! | `CUBEJS_DB_YOUTUBE_REFRESH_TOKEN` | | granted for [`YOUTUBE_ANALYTICS_SCOPE`] |
+//! | `CUBEJS_DB_YOUTUBE_API_URL` | `https://www.googleapis.com` | |
+//! | `CUBEJS_DB_YOUTUBE_ANALYTICS_URL` | `https://youtubeanalytics.googleapis.com` | |
+//! | `CUBEJS_DB_GOOGLE_TOKEN_URL` | `https://oauth2.googleapis.com/token` | |
+//! | `CUBEJS_GOOGLE_CACHE_DIR` | `google-cache` | |
+//!
+//! The API key goes in the `X-Goog-Api-Key` header, never in a URL.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use async_trait::async_trait;
+use chrono::NaiveDate;
+use futures::{StreamExt, TryStreamExt};
+use serde_json::Value;
+
+use super::auth::{RefreshTokenProvider, DEFAULT_TOKEN_URI};
+use super::{cache_root, connection_cache_dir, GoogleSource, TableStore};
+use crate::config::{data_sources, env_key, DriverConfig, EnvSource};
+use crate::error::{DriverError, Result};
+
+/// The scope the refresh token must be granted for.
+pub const YOUTUBE_ANALYTICS_SCOPE: &str = "https://www.googleapis.com/auth/yt-analytics.readonly";
+pub const DEFAULT_API_URL: &str = "https://www.googleapis.com";
+pub const DEFAULT_ANALYTICS_URL: &str = "https://youtubeanalytics.googleapis.com";
+/// The most ids a `channels.list` / `videos.list` call takes, and the page
+/// size of `playlistItems.list`.
+pub const BATCH: usize = 50;
+/// Days of Analytics history read the first time, at most.
+pub const ANALYTICS_FIRST_DAYS: i64 = 365;
+/// Days before the newest stored day that a later Analytics fetch reads
+/// again (YouTube revises recent days).
+pub const ANALYTICS_REFRESH_DAYS: i64 = 7;
+/// How long a fetched list of channels or videos serves the other tables
+/// of the same refresh before it is asked for again.
+const REUSE_FOR: Duration = Duration::from_secs(10 * 60);
+/// Analytics requests in flight at once for `video_daily`.
+const ANALYTICS_PARALLEL: usize = 4;
+const POOL_NAME: &str = "youtube";
+
+const PUBLIC_TABLES: &[&str] = &["channels", "videos", "video_stats"];
+const ALL_TABLES: &[&str] = &[
+    "channels",
+    "videos",
+    "video_stats",
+    "channel_daily",
+    "video_daily",
+];
+
+const CHANNEL_COLUMNS: &[(&str, &str)] = &[
+    ("channel_id", "VARCHAR"),
+    ("title", "VARCHAR"),
+    ("custom_url", "VARCHAR"),
+    ("country", "VARCHAR"),
+    ("published_at", "TIMESTAMP"),
+    ("subscriber_count", "BIGINT"),
+    ("view_count", "BIGINT"),
+    ("video_count", "BIGINT"),
+    ("collected_at", "TIMESTAMP"),
+];
+
+const VIDEO_COLUMNS: &[(&str, &str)] = &[
+    ("video_id", "VARCHAR"),
+    ("channel_id", "VARCHAR"),
+    ("title", "VARCHAR"),
+    ("description", "VARCHAR"),
+    ("published_at", "TIMESTAMP"),
+    ("duration_seconds", "BIGINT"),
+    ("tags", "VARCHAR"),
+    ("category_id", "VARCHAR"),
+];
+
+const VIDEO_STATS_COLUMNS: &[(&str, &str)] = &[
+    ("collected_date", "DATE"),
+    ("video_id", "VARCHAR"),
+    ("channel_id", "VARCHAR"),
+    ("view_count", "BIGINT"),
+    ("like_count", "BIGINT"),
+    ("comment_count", "BIGINT"),
+];
+
+/// The Analytics metrics, (API name, column name).
+const METRICS: &[(&str, &str)] = &[
+    ("views", "views"),
+    ("estimatedMinutesWatched", "estimated_minutes_watched"),
+    ("averageViewDuration", "average_view_duration"),
+    ("subscribersGained", "subscribers_gained"),
+    ("subscribersLost", "subscribers_lost"),
+    ("likes", "likes"),
+    ("comments", "comments"),
+    ("shares", "shares"),
+];
+
+fn analytics_columns(video: bool) -> Vec<(&'static str, &'static str)> {
+    let mut columns = vec![("day", "DATE")];
+    if video {
+        columns.push(("video_id", "VARCHAR"));
+    }
+    columns.extend(METRICS.iter().map(|(_, column)| (*column, "BIGINT")));
+    columns
+}
+
+/// The channel owner's OAuth client and refresh token. `Debug` shows only
+/// the client id.
+#[derive(Clone)]
+pub struct YoutubeOAuth {
+    pub client_id: String,
+    pub client_secret: String,
+    pub refresh_token: String,
+}
+
+impl std::fmt::Debug for YoutubeOAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("YoutubeOAuth")
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Configuration of the `youtube` connector. `Debug` hides the API key and
+/// the OAuth secrets.
+#[derive(Clone)]
+pub struct YoutubeConfig {
+    pub driver: DriverConfig,
+    pub api_key: String,
+    pub channel_ids: Vec<String>,
+    /// For the Analytics tables.
+    pub oauth: Option<YoutubeOAuth>,
+    /// The Data API's base URL, without a trailing `/`.
+    pub api_url: String,
+    /// The Analytics API's base URL, without a trailing `/`.
+    pub analytics_url: String,
+    pub token_url: String,
+    /// This connection's cache directory.
+    pub cache_dir: PathBuf,
+}
+
+impl std::fmt::Debug for YoutubeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("YoutubeConfig")
+            .field("channel_ids", &self.channel_ids)
+            .field("oauth", &self.oauth)
+            .field("api_url", &self.api_url)
+            .field("analytics_url", &self.analytics_url)
+            .field("token_url", &self.token_url)
+            .field("cache_dir", &self.cache_dir)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A channel id from a list entry: the id itself, or a channel URL
+/// (`…/channel/UC…`).
+fn channel_id(entry: &str) -> String {
+    let entry = entry.trim();
+    match entry.rsplit_once("/channel/") {
+        Some((_, rest)) => rest.split(['/', '?', '#']).next().unwrap_or("").to_string(),
+        None => entry.to_string(),
+    }
+}
+
+impl YoutubeConfig {
+    /// Reads the settings of `driver`'s data source from `env`.
+    pub fn from_env_source(driver: DriverConfig, env: &dyn EnvSource) -> Result<Self> {
+        let declared = data_sources(env);
+        let ds = driver.data_source.data_source.clone();
+        let pre_aggs = driver.data_source.pre_aggregations;
+        let read = |origin: &str| -> Result<Option<String>> {
+            let key = env_key(origin, &declared, Some(&ds), pre_aggs)?;
+            Ok(env
+                .get(&key)
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty()))
+        };
+        let api_key = read("CUBEJS_DB_YOUTUBE_API_KEY")?.ok_or_else(|| {
+            DriverError::Config(
+                "YouTube needs CUBEJS_DB_YOUTUBE_API_KEY (an API key with the YouTube Data API v3 enabled)"
+                    .to_string(),
+            )
+        })?;
+        let mut channel_ids: Vec<String> = Vec::new();
+        for id in read("CUBEJS_DB_YOUTUBE_CHANNEL_IDS")?
+            .unwrap_or_default()
+            .split([',', ';', '\n', ' '])
+            .map(channel_id)
+            .filter(|id| !id.is_empty())
+        {
+            if !channel_ids.contains(&id) {
+                channel_ids.push(id);
+            }
+        }
+        if channel_ids.is_empty() {
+            return Err(DriverError::Config(
+                "YouTube needs CUBEJS_DB_YOUTUBE_CHANNEL_IDS (channel ids such as UC…, comma-separated)"
+                    .to_string(),
+            ));
+        }
+        let client_id = read("CUBEJS_DB_YOUTUBE_CLIENT_ID")?;
+        let client_secret = read("CUBEJS_DB_YOUTUBE_CLIENT_SECRET")?;
+        let refresh_token = read("CUBEJS_DB_YOUTUBE_REFRESH_TOKEN")?;
+        let oauth = match (client_id, client_secret, refresh_token) {
+            (None, None, None) => None,
+            (Some(client_id), Some(client_secret), Some(refresh_token)) => Some(YoutubeOAuth {
+                client_id,
+                client_secret,
+                refresh_token,
+            }),
+            (id, secret, token) => {
+                let missing: Vec<&str> = [
+                    (id.is_none(), "CUBEJS_DB_YOUTUBE_CLIENT_ID"),
+                    (secret.is_none(), "CUBEJS_DB_YOUTUBE_CLIENT_SECRET"),
+                    (token.is_none(), "CUBEJS_DB_YOUTUBE_REFRESH_TOKEN"),
+                ]
+                .into_iter()
+                .filter_map(|(gone, name)| gone.then_some(name))
+                .collect();
+                return Err(DriverError::Config(format!(
+                    "YouTube Analytics needs the client id, client secret and refresh token together; missing {}",
+                    missing.join(", ")
+                )));
+            }
+        };
+        let url = |name: &str, default: &str| -> Result<String> {
+            Ok(read(name)?
+                .unwrap_or_else(|| default.to_string())
+                .trim_end_matches('/')
+                .to_string())
+        };
+        let api_url = url("CUBEJS_DB_YOUTUBE_API_URL", DEFAULT_API_URL)?;
+        let analytics_url = url("CUBEJS_DB_YOUTUBE_ANALYTICS_URL", DEFAULT_ANALYTICS_URL)?;
+        let token_url =
+            read("CUBEJS_DB_GOOGLE_TOKEN_URL")?.unwrap_or_else(|| DEFAULT_TOKEN_URI.to_string());
+        let cache_dir = connection_cache_dir(
+            &cache_root(env),
+            &cache_identity(&channel_ids, &api_key, oauth.as_ref()),
+        );
+        Ok(Self {
+            driver,
+            api_key,
+            channel_ids,
+            oauth,
+            api_url,
+            analytics_url,
+            token_url,
+            cache_dir,
+        })
+    }
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(text.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+/// What a YouTube cache belongs to: the channels and the credentials that
+/// read them (SHA-256 of the API key; with OAuth the client id and a
+/// SHA-256 of the refresh token), so other credentials are never served
+/// this connection's files. Only the hash of this text names the directory.
+fn cache_identity(channel_ids: &[String], api_key: &str, oauth: Option<&YoutubeOAuth>) -> String {
+    let mut channels = channel_ids.to_vec();
+    channels.sort();
+    let oauth = oauth.map_or_else(String::new, |o| {
+        format!("{}\0{}", o.client_id, sha256_hex(&o.refresh_token))
+    });
+    format!(
+        "youtube\0{}\0{}\0{oauth}",
+        channels.join(","),
+        sha256_hex(api_key)
+    )
+}
+
+/// An ISO-8601 duration (`PT1H2M3S`, `P1DT2H`, `P1W`) in seconds.
+pub fn duration_seconds(iso: &str) -> Option<i64> {
+    let rest = iso.trim().strip_prefix('P')?;
+    let mut total: i64 = 0;
+    let mut number = String::new();
+    let mut in_time = false;
+    let mut any = false;
+    for c in rest.chars() {
+        match c {
+            'T' if number.is_empty() => in_time = true,
+            '0'..='9' | '.' => number.push(c),
+            unit => {
+                let n: f64 = number.parse().ok()?;
+                number.clear();
+                let factor = match (unit, in_time) {
+                    ('W', false) => 7 * 86_400,
+                    ('D', false) => 86_400,
+                    ('H', true) => 3_600,
+                    ('M', true) => 60,
+                    ('S', true) => 1,
+                    _ => return None,
+                };
+                total += (n * factor as f64).round() as i64;
+                any = true;
+            }
+        }
+    }
+    (number.is_empty() && any).then_some(total)
+}
+
+/// An RFC 3339 instant as `YYYY-MM-DD HH:MM:SS` UTC, for a TIMESTAMP column;
+/// null when it is none.
+fn timestamp(value: &Value) -> Value {
+    value
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map_or(Value::Null, |t| {
+            Value::String(
+                t.with_timezone(&chrono::Utc)
+                    .format("%Y-%m-%d %H:%M:%S")
+                    .to_string(),
+            )
+        })
+}
+
+fn text(value: &Value) -> Value {
+    match value {
+        Value::String(s) => Value::String(s.clone()),
+        Value::Number(n) => Value::String(n.to_string()),
+        _ => Value::Null,
+    }
+}
+
+fn published_day(item: &Value) -> Option<NaiveDate> {
+    item["snippet"]["publishedAt"]
+        .as_str()
+        .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+        .map(|t| t.with_timezone(&chrono::Utc).date_naive())
+}
+
+fn youtube_error(message: String) -> DriverError {
+    DriverError::Connection {
+        pool_name: POOL_NAME.to_string(),
+        message,
+    }
+}
+
+/// Google's own message from an error body (`error.message`), else the
+/// start of the body.
+fn google_message(body: &str) -> String {
+    serde_json::from_str::<Value>(body)
+        .ok()
+        .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
+        .unwrap_or_else(|| body.trim().chars().take(300).collect())
+}
+
+/// A list fetched for one table and reused by the next ones for a while.
+type Memo = tokio::sync::Mutex<Option<(Instant, Arc<Vec<Value>>)>>;
+
+/// The YouTube APIs as a [`GoogleSource`].
+pub struct YoutubeSource {
+    config: YoutubeConfig,
+    client: reqwest::Client,
+    token: Option<RefreshTokenProvider>,
+    /// `channels.list` items of the configured channels.
+    channels: Memo,
+    /// `videos.list` items of their uploads.
+    videos: Memo,
+    /// The day of collection, when set (tests); else today in UTC.
+    today: std::sync::Mutex<Option<NaiveDate>>,
+}
+
+impl std::fmt::Debug for YoutubeSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("YoutubeSource")
+            .field("config", &self.config)
+            .finish_non_exhaustive()
+    }
+}
+
+impl YoutubeSource {
+    pub fn new(config: YoutubeConfig) -> Self {
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_secs(120))
+            .build()
+            .unwrap_or_default();
+        let token = config.oauth.as_ref().map(|o| {
+            RefreshTokenProvider::new(
+                config.token_url.clone(),
+                o.client_id.clone(),
+                o.client_secret.clone(),
+                o.refresh_token.clone(),
+                client.clone(),
+            )
+        });
+        Self {
+            config,
+            client,
+            token,
+            channels: Memo::default(),
+            videos: Memo::default(),
+            today: std::sync::Mutex::new(None),
+        }
+    }
+
+    pub fn youtube_config(&self) -> &YoutubeConfig {
+        &self.config
+    }
+
+    /// Sets the day of collection (`None`: today in UTC), for tests.
+    pub fn set_today(&self, day: Option<NaiveDate>) {
+        *super::lock(&self.today) = day;
+    }
+
+    fn today(&self) -> NaiveDate {
+        super::lock(&self.today).unwrap_or_else(|| chrono::Utc::now().date_naive())
+    }
+
+    /// One Data API GET of `{api}/youtube/v3/{resource}`.
+    async fn data_api(&self, resource: &str, query: &[(&str, &str)]) -> Result<Value> {
+        let url = format!("{}/youtube/v3/{resource}", self.config.api_url);
+        let request = self
+            .client
+            .get(&url)
+            .header("X-Goog-Api-Key", &self.config.api_key)
+            .query(query);
+        self.send(request, "YouTube").await
+    }
+
+    async fn send(&self, request: reqwest::RequestBuilder, service: &str) -> Result<Value> {
+        let response = request
+            .send()
+            .await
+            .map_err(|e| youtube_error(format!("{service}: {}", e.without_url())))?;
+        let status = response.status();
+        let body = response
+            .text()
+            .await
+            .map_err(|e| youtube_error(format!("{service}: {}", e.without_url())))?;
+        if !status.is_success() {
+            return Err(youtube_error(format!(
+                "{service} ({}): {}",
+                status.as_u16(),
+                google_message(&body)
+            )));
+        }
+        serde_json::from_str(&body)
+            .map_err(|e| youtube_error(format!("{service}: unexpected answer: {e}")))
+    }
+
+    /// The configured channels' `channels.list` items, fetched again when
+    /// `fresh` or older than [`REUSE_FOR`].
+    async fn channel_items(&self, fresh: bool) -> Result<Arc<Vec<Value>>> {
+        let mut memo = self.channels.lock().await;
+        if let Some((at, items)) = memo.as_ref() {
+            if !fresh && at.elapsed() < REUSE_FOR {
+                return Ok(items.clone());
+            }
+        }
+        let mut items = Vec::new();
+        for ids in self.config.channel_ids.chunks(BATCH) {
+            let ids = ids.join(",");
+            let answer = self
+                .data_api(
+                    "channels",
+                    &[
+                        ("part", "snippet,contentDetails,statistics"),
+                        ("id", &ids),
+                        ("maxResults", "50"),
+                    ],
+                )
+                .await?;
+            items.extend(answer["items"].as_array().cloned().unwrap_or_default());
+        }
+        let items = Arc::new(items);
+        *memo = Some((Instant::now(), items.clone()));
+        Ok(items)
+    }
+
+    /// Every uploaded video's `videos.list` item, fetched again when `fresh`
+    /// or older than [`REUSE_FOR`].
+    async fn video_items(&self, fresh: bool) -> Result<Arc<Vec<Value>>> {
+        let mut memo = self.videos.lock().await;
+        if let Some((at, items)) = memo.as_ref() {
+            if !fresh && at.elapsed() < REUSE_FOR {
+                return Ok(items.clone());
+            }
+        }
+        let channels = self.channel_items(false).await?;
+        let mut ids: Vec<String> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for channel in channels.iter() {
+            let Some(playlist) = channel["contentDetails"]["relatedPlaylists"]["uploads"].as_str()
+            else {
+                continue;
+            };
+            let mut page_token = String::new();
+            loop {
+                let mut query = vec![
+                    ("part", "contentDetails"),
+                    ("playlistId", playlist),
+                    ("maxResults", "50"),
+                ];
+                if !page_token.is_empty() {
+                    query.push(("pageToken", page_token.as_str()));
+                }
+                let answer = self.data_api("playlistItems", &query).await?;
+                for item in answer["items"].as_array().into_iter().flatten() {
+                    if let Some(id) = item["contentDetails"]["videoId"].as_str() {
+                        if seen.insert(id.to_string()) {
+                            ids.push(id.to_string());
+                        }
+                    }
+                }
+                match answer["nextPageToken"].as_str() {
+                    Some(next) if !next.is_empty() && next != page_token => {
+                        page_token = next.to_string()
+                    }
+                    _ => break,
+                }
+            }
+        }
+        let mut items = Vec::new();
+        for batch in ids.chunks(BATCH) {
+            let ids = batch.join(",");
+            let answer = self
+                .data_api(
+                    "videos",
+                    &[
+                        ("part", "snippet,contentDetails,statistics"),
+                        ("id", &ids),
+                        ("maxResults", "50"),
+                    ],
+                )
+                .await?;
+            items.extend(answer["items"].as_array().cloned().unwrap_or_default());
+        }
+        let items = Arc::new(items);
+        *memo = Some((Instant::now(), items.clone()));
+        Ok(items)
+    }
+
+    /// One Analytics report of the token owner's channel, by day, from
+    /// `start` to `end`, optionally of one video; rows as `analytics_columns`.
+    async fn daily_report(
+        &self,
+        start: NaiveDate,
+        end: NaiveDate,
+        video: Option<&str>,
+    ) -> Result<Vec<Vec<Value>>> {
+        let token = self
+            .token
+            .as_ref()
+            .ok_or_else(|| {
+                DriverError::Config(
+                    "YouTube Analytics needs CUBEJS_DB_YOUTUBE_CLIENT_ID, CUBEJS_DB_YOUTUBE_CLIENT_SECRET and CUBEJS_DB_YOUTUBE_REFRESH_TOKEN"
+                        .to_string(),
+                )
+            })?
+            .access_token()
+            .await?;
+        let metrics: Vec<&str> = METRICS.iter().map(|(m, _)| *m).collect();
+        let metrics = metrics.join(",");
+        let start = start.format("%Y-%m-%d").to_string();
+        let end = end.format("%Y-%m-%d").to_string();
+        let filter = video.map(|v| format!("video=={v}"));
+        let mut query = vec![
+            ("ids", "channel==MINE"),
+            ("startDate", start.as_str()),
+            ("endDate", end.as_str()),
+            ("metrics", metrics.as_str()),
+            ("dimensions", "day"),
+            ("sort", "day"),
+        ];
+        if let Some(filter) = &filter {
+            query.push(("filters", filter.as_str()));
+        }
+        let url = format!("{}/v2/reports", self.config.analytics_url);
+        let request = self.client.get(&url).bearer_auth(token).query(&query);
+        let answer = self.send(request, "YouTube Analytics").await?;
+        // Each column's place in a row, by its header (else in the order asked).
+        let headers: Vec<String> = answer["columnHeaders"]
+            .as_array()
+            .map(|h| {
+                h.iter()
+                    .map(|c| c["name"].as_str().unwrap_or("").to_string())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let place = |name: &str, default: usize| {
+            headers
+                .iter()
+                .position(|h| h == name)
+                .unwrap_or(if headers.is_empty() {
+                    default
+                } else {
+                    usize::MAX
+                })
+        };
+        let day_at = place("day", 0);
+        let metric_at: Vec<usize> = METRICS
+            .iter()
+            .enumerate()
+            .map(|(i, (m, _))| place(m, i + 1))
+            .collect();
+        let mut rows = Vec::new();
+        for row in answer["rows"].as_array().into_iter().flatten() {
+            let mut out = vec![text(&row[day_at])];
+            if let Some(video) = video {
+                out.push(Value::String(video.to_string()));
+            }
+            out.extend(metric_at.iter().map(|i| text(&row[*i])));
+            rows.push(out);
+        }
+        Ok(rows)
+    }
+
+    /// Where an Analytics fetch starts: [`ANALYTICS_REFRESH_DAYS`] before
+    /// the newest day stored, else `first`; never before
+    /// [`ANALYTICS_FIRST_DAYS`] ago.
+    fn analytics_start(&self, newest: Option<NaiveDate>, first: NaiveDate) -> NaiveDate {
+        let floor = self.today() - chrono::Duration::days(ANALYTICS_FIRST_DAYS);
+        newest
+            .map_or(first, |d| {
+                d - chrono::Duration::days(ANALYTICS_REFRESH_DAYS)
+            })
+            .max(floor)
+    }
+
+    async fn fetch_channels(&self, store: &TableStore) -> Result<()> {
+        let items = self.channel_items(true).await?;
+        let now = Value::String(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string());
+        let rows = items
+            .iter()
+            .map(|c| {
+                vec![
+                    text(&c["id"]),
+                    text(&c["snippet"]["title"]),
+                    text(&c["snippet"]["customUrl"]),
+                    text(&c["snippet"]["country"]),
+                    timestamp(&c["snippet"]["publishedAt"]),
+                    text(&c["statistics"]["subscriberCount"]),
+                    text(&c["statistics"]["viewCount"]),
+                    text(&c["statistics"]["videoCount"]),
+                    now.clone(),
+                ]
+            })
+            .collect();
+        store.write("channels", CHANNEL_COLUMNS, rows).await
+    }
+
+    async fn fetch_videos(&self, store: &TableStore) -> Result<()> {
+        let items = self.video_items(true).await?;
+        let rows = items
+            .iter()
+            .map(|v| {
+                let tags: Vec<&str> = v["snippet"]["tags"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .collect();
+                vec![
+                    text(&v["id"]),
+                    text(&v["snippet"]["channelId"]),
+                    text(&v["snippet"]["title"]),
+                    text(&v["snippet"]["description"]),
+                    timestamp(&v["snippet"]["publishedAt"]),
+                    v["contentDetails"]["duration"]
+                        .as_str()
+                        .and_then(duration_seconds)
+                        .map_or(Value::Null, |s| Value::String(s.to_string())),
+                    if tags.is_empty() {
+                        Value::Null
+                    } else {
+                        Value::String(tags.join(","))
+                    },
+                    text(&v["snippet"]["categoryId"]),
+                ]
+            })
+            .collect();
+        store.write("videos", VIDEO_COLUMNS, rows).await
+    }
+
+    /// Today's statistics of every video, replacing those of today.
+    async fn fetch_video_stats(&self, store: &TableStore) -> Result<()> {
+        let items = self.video_items(false).await?;
+        let today = Value::String(self.today().format("%Y-%m-%d").to_string());
+        let rows = items
+            .iter()
+            .map(|v| {
+                vec![
+                    today.clone(),
+                    text(&v["id"]),
+                    text(&v["snippet"]["channelId"]),
+                    text(&v["statistics"]["viewCount"]),
+                    text(&v["statistics"]["likeCount"]),
+                    text(&v["statistics"]["commentCount"]),
+                ]
+            })
+            .collect();
+        store
+            .merge_by("video_stats", "collected_date", VIDEO_STATS_COLUMNS, rows)
+            .await
+    }
+
+    async fn fetch_channel_daily(&self, store: &TableStore) -> Result<()> {
+        let today = self.today();
+        let columns = analytics_columns(false);
+        let channels = self.channel_items(false).await?;
+        let created = channels
+            .iter()
+            .filter_map(published_day)
+            .min()
+            .unwrap_or(today);
+        let newest = store.max_date("channel_daily", "day").await?;
+        let start = self.analytics_start(newest, created).min(today);
+        let rows = self.daily_report(start, today, None).await?;
+        store.merge_by("channel_daily", "day", &columns, rows).await
+    }
+
+    /// Each video's days, from its publication or the window's start.
+    async fn fetch_video_daily(&self, store: &TableStore) -> Result<()> {
+        let today = self.today();
+        let columns = analytics_columns(true);
+        let videos = self.video_items(false).await?;
+        let newest = store.max_date("video_daily", "day").await?;
+        let floor = self.analytics_start(newest, NaiveDate::MIN);
+        let wanted: Vec<(String, NaiveDate)> = videos
+            .iter()
+            .filter_map(|v| {
+                let id = v["id"].as_str()?.to_string();
+                let start = published_day(v).unwrap_or(floor).max(floor);
+                (start <= today).then_some((id, start))
+            })
+            .collect();
+        let reports: Vec<Vec<Vec<Value>>> = futures::stream::iter(wanted)
+            .map(|(id, start)| async move { self.daily_report(start, today, Some(&id)).await })
+            .buffered(ANALYTICS_PARALLEL)
+            .try_collect()
+            .await?;
+        let rows: Vec<Vec<Value>> = reports.into_iter().flatten().collect();
+        store.merge_by("video_daily", "day", &columns, rows).await
+    }
+}
+
+#[async_trait]
+impl GoogleSource for YoutubeSource {
+    fn schema(&self) -> &'static str {
+        "youtube"
+    }
+
+    /// The public tables, and the Analytics ones with OAuth.
+    fn tables(&self) -> &'static [&'static str] {
+        if self.config.oauth.is_some() {
+            ALL_TABLES
+        } else {
+            PUBLIC_TABLES
+        }
+    }
+
+    fn columns(&self, table: &str) -> Vec<(&'static str, &'static str)> {
+        match table {
+            "channels" => CHANNEL_COLUMNS.to_vec(),
+            "videos" => VIDEO_COLUMNS.to_vec(),
+            "video_stats" => VIDEO_STATS_COLUMNS.to_vec(),
+            "channel_daily" => analytics_columns(false),
+            "video_daily" => analytics_columns(true),
+            _ => Vec::new(),
+        }
+    }
+
+    async fn fetch(&self, table: &str, store: &TableStore) -> Result<()> {
+        match table {
+            "channels" => self.fetch_channels(store).await,
+            "videos" => self.fetch_videos(store).await,
+            "video_stats" => self.fetch_video_stats(store).await,
+            "channel_daily" => self.fetch_channel_daily(store).await,
+            "video_daily" => self.fetch_video_daily(store).await,
+            other => Err(DriverError::Config(format!("YouTube has no table {other}"))),
+        }
+    }
+
+    /// The configured channels exist; with OAuth, a one-day Analytics
+    /// report answers.
+    async fn probe(&self) -> Result<()> {
+        let mut found = std::collections::HashSet::new();
+        for ids in self.config.channel_ids.chunks(BATCH) {
+            let ids = ids.join(",");
+            let answer = self
+                .data_api(
+                    "channels",
+                    &[("part", "id"), ("id", &ids), ("maxResults", "50")],
+                )
+                .await?;
+            for item in answer["items"].as_array().into_iter().flatten() {
+                if let Some(id) = item["id"].as_str() {
+                    found.insert(id.to_string());
+                }
+            }
+        }
+        let missing: Vec<&str> = self
+            .config
+            .channel_ids
+            .iter()
+            .filter(|id| !found.contains(*id))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            return Err(youtube_error(format!(
+                "YouTube has no channel {} (CUBEJS_DB_YOUTUBE_CHANNEL_IDS)",
+                missing.join(", ")
+            )));
+        }
+        if self.token.is_some() {
+            let today = self.today();
+            self.daily_report(today - chrono::Duration::days(1), today, None)
+                .await?;
+        }
+        Ok(())
+    }
+
+    fn driver_config(&self) -> &DriverConfig {
+        &self.config.driver
+    }
+
+    fn cache_dir(&self) -> &Path {
+        &self.config.cache_dir
+    }
+}

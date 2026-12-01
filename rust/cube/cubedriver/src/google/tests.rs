@@ -1,5 +1,7 @@
-//! The `ga4` connector against an in-process fake of Google's token
-//! endpoint and of the Analytics Data API. Nothing here calls Google.
+//! The Google connectors against in-process fakes of Google's token
+//! endpoint and APIs (the Analytics Data API for `ga4`, the YouTube Data
+//! and Analytics APIs for `youtube`). Nothing here calls Google.
+#![cfg_attr(not(feature = "ga4"), allow(dead_code, unused_imports))]
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -76,11 +78,13 @@ fn env_for(endpoint: &str, cache: &Path) -> HashMap<String, String> {
     .collect()
 }
 
+#[cfg(feature = "ga4")]
 fn config(env: &HashMap<String, String>) -> Result<Ga4Config> {
     let driver = DriverConfig::from_env_source(env, None, false)?;
     Ga4Config::from_env_source(driver, env)
 }
 
+#[cfg(feature = "ga4")]
 fn driver(endpoint: &str, cache: &Path) -> GoogleDriver<Ga4Source> {
     let env = env_for(endpoint, cache);
     // No refresh until the test asks: the tests count the requests.
@@ -217,6 +221,7 @@ fn report_requests(server: &MockServer) -> Vec<Value> {
         .collect()
 }
 
+#[cfg(feature = "ga4")]
 async fn scalar(driver: &GoogleDriver<Ga4Source>, sql: &str) -> Value {
     let result = driver
         .query(sql, &[], &QueryOptions::default())
@@ -242,6 +247,7 @@ fn schema_tables(structure: &DatabaseStructure, schema: &str) -> Vec<String> {
     tables
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_fetches_every_table() {
     let server = serve(Fake::new()).await;
@@ -291,6 +297,7 @@ async fn ga4_fetches_every_table() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_pages_through_rows() {
     let server = serve(Fake::new()).await;
@@ -328,6 +335,7 @@ async fn ga4_pages_through_rows() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_second_refresh_fetches_three_days_and_merges() {
     let fake = Fake::new();
@@ -382,6 +390,7 @@ async fn ga4_second_refresh_fetches_three_days_and_merges() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_403_reaches_test_connection() {
     let fake = Arc::new(Fake {
@@ -420,6 +429,7 @@ async fn ga4_403_reaches_test_connection() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_failed_refresh_keeps_previous() {
     let fake = Fake::new();
@@ -448,6 +458,7 @@ async fn ga4_failed_refresh_keeps_previous() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_table_not_fetched_is_empty_with_its_columns() {
     let fake = Arc::new(Fake {
@@ -504,6 +515,7 @@ async fn ga4_table_not_fetched_is_empty_with_its_columns() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_first_query_starts_a_background_refresh() {
     let server = serve(Fake::new()).await;
@@ -605,6 +617,7 @@ async fn table_store_merges_by_a_key_column() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(feature = "ga4")]
 #[test]
 fn ga4_config_rejects_missing_property_and_bad_json() {
     let cache = scratch_dir();
@@ -674,6 +687,7 @@ fn ga4_config_rejects_missing_property_and_bad_json() {
         .contains("CUBEJS_DB_GA4_DAYS"));
 }
 
+#[cfg(feature = "ga4")]
 #[test]
 fn ga4_config_reads_a_named_data_source_and_hashes_the_cache_dir() {
     let cache = scratch_dir();
@@ -709,6 +723,7 @@ fn ga4_config_reads_a_named_data_source_and_hashes_the_cache_dir() {
     assert!(name.chars().all(|c| c.is_ascii_hexdigit()));
 }
 
+#[cfg(feature = "ga4")]
 #[test]
 fn ga4_debug_hides_credentials() {
     let cache = scratch_dir();
@@ -733,6 +748,7 @@ fn ga4_debug_hides_credentials() {
     );
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn the_factory_builds_ga4() {
     let cache = scratch_dir();
@@ -745,6 +761,7 @@ async fn the_factory_builds_ga4() {
 }
 
 /// Waits until `driver`'s `daily` file exists and no refresh runs.
+#[cfg(feature = "ga4")]
 async fn wait_for_first_refresh(driver: &GoogleDriver<Ga4Source>) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !(driver.store().has("devices") && !lock(&REFRESHING).contains(driver.store().dir())) {
@@ -753,6 +770,7 @@ async fn wait_for_first_refresh(driver: &GoogleDriver<Ga4Source>) {
     }
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_new_driver_starts_the_first_refresh() {
     let server = serve(Fake::new()).await;
@@ -769,6 +787,7 @@ async fn ga4_new_driver_starts_the_first_refresh() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_test_connection_starts_the_first_refresh() {
     let server = serve(Fake::new()).await;
@@ -791,6 +810,7 @@ const TABLES_ALL: &[&str] = &[
     "devices",
 ];
 
+#[cfg(feature = "ga4")]
 #[tokio::test]
 async fn ga4_idle_connection_catches_up_from_its_newest_date() {
     let server = serve(Fake::new()).await;
@@ -843,6 +863,7 @@ async fn ga4_idle_connection_catches_up_from_its_newest_date() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+#[cfg(feature = "ga4")]
 #[test]
 fn ga4_refresh_window_is_capped() {
     use super::ga4::refresh_window;
@@ -862,6 +883,7 @@ fn ga4_refresh_window_is_capped() {
     );
 }
 
+#[cfg(feature = "ga4")]
 #[test]
 fn ga4_cache_dir_depends_on_the_credential() {
     let cache = scratch_dir();
@@ -891,4 +913,708 @@ fn ga4_cache_dir_depends_on_the_credential() {
     // The path holds no part of the key.
     let path = a.cache_dir.to_string_lossy().to_string();
     assert!(!path.contains("MII") && !path.contains("cube@p"), "{path}");
+}
+
+/// The `youtube` connector against a fake of the token endpoint, the
+/// YouTube Data API v3 and the YouTube Analytics API v2.
+#[cfg(feature = "youtube")]
+mod youtube {
+    use super::*;
+    use crate::google::youtube::{duration_seconds, YoutubeConfig, YoutubeSource};
+    use chrono::NaiveDate;
+
+    const API_KEY: &str = "AIza-test-api-key-0123456789";
+    const CLIENT_SECRET: &str = "GOCSPX-test-client-secret";
+    const REFRESH_TOKEN: &str = "1//test-refresh-token";
+    const YT_ACCESS_TOKEN: &str = "ya29.youtube-access-token";
+    const CHANNEL: &str = "UCchannel0000000000000001";
+    const METRICS: &str = "views,estimatedMinutesWatched,averageViewDuration,subscribersGained,subscribersLost,likes,comments,shares";
+
+    /// The day the tests collect on.
+    fn day0() -> NaiveDate {
+        NaiveDate::from_ymd_opt(2026, 6, 15).unwrap()
+    }
+
+    fn rfc3339(day: NaiveDate) -> String {
+        format!("{}T12:00:00Z", day.format("%Y-%m-%d"))
+    }
+
+    fn query_of(target: &str) -> HashMap<String, String> {
+        reqwest::Url::parse(&format!("http://x{target}"))
+            .unwrap()
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect()
+    }
+
+    fn path_of(target: &str) -> &str {
+        target.split('?').next().unwrap()
+    }
+
+    /// `videos` uploads; video `i` is published `i * 7 + 10` days before
+    /// `day0`. Statistics grow by 1000 views per `phase`.
+    struct YtFake {
+        videos: usize,
+        phase: AtomicUsize,
+    }
+
+    impl YtFake {
+        fn new(videos: usize) -> Arc<Self> {
+            Arc::new(Self {
+                videos,
+                phase: AtomicUsize::new(0),
+            })
+        }
+
+        fn video_id(i: usize) -> String {
+            format!("vid{i:04}")
+        }
+
+        fn published(i: usize) -> NaiveDate {
+            day0() - chrono::Duration::days(i as i64 * 7 + 10)
+        }
+
+        fn error(status: u16, message: &str) -> MockResponse {
+            MockResponse::json(
+                status,
+                "application/json",
+                json!({"error": {"code": status, "message": message}}),
+            )
+        }
+
+        fn ok(body: Value) -> MockResponse {
+            MockResponse::json(200, "application/json", body)
+        }
+
+        fn answer(&self, request: &MockRequest) -> MockResponse {
+            let path = path_of(&request.target);
+            let query = query_of(&request.target);
+            if path == "/token" {
+                let form: HashMap<String, String> = reqwest::Url::parse(&format!(
+                    "http://x/?{}",
+                    String::from_utf8_lossy(&request.body)
+                ))
+                .unwrap()
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect();
+                if form.get("grant_type").map(String::as_str) != Some("refresh_token")
+                    || form.get("refresh_token").map(String::as_str) != Some(REFRESH_TOKEN)
+                {
+                    return MockResponse::json(
+                        400,
+                        "application/json",
+                        json!({"error": "invalid_grant"}),
+                    );
+                }
+                return Self::ok(
+                    json!({"access_token": YT_ACCESS_TOKEN, "expires_in": 3600, "token_type": "Bearer"}),
+                );
+            }
+            if path == "/v2/reports" {
+                if request.header("authorization") != Some(&format!("Bearer {YT_ACCESS_TOKEN}")) {
+                    return Self::error(401, "no token");
+                }
+                let start = NaiveDate::parse_from_str(&query["startDate"], "%Y-%m-%d").unwrap();
+                let end = NaiveDate::parse_from_str(&query["endDate"], "%Y-%m-%d").unwrap();
+                let mut rows = Vec::new();
+                let mut day = start;
+                while day <= end {
+                    rows.push(json!([
+                        day.format("%Y-%m-%d").to_string(),
+                        10,
+                        20,
+                        30,
+                        1,
+                        0,
+                        2,
+                        3,
+                        4
+                    ]));
+                    day += chrono::Duration::days(1);
+                }
+                let mut headers = vec![json!({"name": "day", "columnType": "DIMENSION"})];
+                headers.extend(
+                    METRICS
+                        .split(',')
+                        .map(|m| json!({"name": m, "columnType": "METRIC"})),
+                );
+                return Self::ok(json!({
+                    "kind": "youtubeAnalytics#resultTable",
+                    "columnHeaders": headers,
+                    "rows": rows,
+                }));
+            }
+            if request.header("x-goog-api-key") != Some(API_KEY) {
+                return Self::error(400, "API key not valid. Please pass a valid API key.");
+            }
+            match path {
+                "/youtube/v3/channels" => {
+                    let items: Vec<Value> = query["id"]
+                        .split(',')
+                        .filter(|id| *id == CHANNEL)
+                        .map(|id| {
+                            json!({
+                                "id": id,
+                                "snippet": {
+                                    "title": "Test channel",
+                                    "customUrl": "@test",
+                                    "country": "BR",
+                                    "publishedAt": rfc3339(day0() - chrono::Duration::days(400)),
+                                },
+                                "contentDetails": {"relatedPlaylists": {"uploads": "UUchannel"}},
+                                "statistics": {"subscriberCount": "1500", "viewCount": "98765", "videoCount": self.videos.to_string()},
+                            })
+                        })
+                        .collect();
+                    Self::ok(json!({"items": items}))
+                }
+                "/youtube/v3/playlistItems" => {
+                    assert_eq!(query["playlistId"], "UUchannel");
+                    let page: usize = query
+                        .get("pageToken")
+                        .map_or(0, |t| t.trim_start_matches('p').parse().unwrap());
+                    let ids: Vec<Value> = (page * 50..((page + 1) * 50).min(self.videos))
+                        .map(|i| json!({"contentDetails": {"videoId": Self::video_id(i)}}))
+                        .collect();
+                    let mut body = json!({"items": ids});
+                    if (page + 1) * 50 < self.videos {
+                        body["nextPageToken"] = json!(format!("p{}", page + 1));
+                    }
+                    Self::ok(body)
+                }
+                "/youtube/v3/videos" => {
+                    let phase = self.phase.load(Ordering::SeqCst);
+                    let items: Vec<Value> = query["id"]
+                        .split(',')
+                        .map(|id| {
+                            let i: usize = id.trim_start_matches("vid").parse().unwrap();
+                            json!({
+                                "id": id,
+                                "snippet": {
+                                    "channelId": CHANNEL,
+                                    "title": format!("Video {i}"),
+                                    "description": "about",
+                                    "publishedAt": rfc3339(Self::published(i)),
+                                    "tags": ["a", "b"],
+                                    "categoryId": "22",
+                                },
+                                "contentDetails": {"duration": "PT1M5S"},
+                                "statistics": {
+                                    "viewCount": (100 * (i + 1) + 1000 * phase).to_string(),
+                                    "likeCount": "7",
+                                    "commentCount": "2",
+                                },
+                            })
+                        })
+                        .collect();
+                    Self::ok(json!({"items": items}))
+                }
+                _ => Self::error(404, "no"),
+            }
+        }
+    }
+
+    async fn serve(fake: Arc<YtFake>) -> MockServer {
+        MockServer::start(move |r| fake.answer(r)).await
+    }
+
+    fn yt_env(endpoint: &str, cache: &Path, oauth: bool) -> HashMap<String, String> {
+        let mut env: HashMap<String, String> = [
+            ("CUBEJS_DB_TYPE", "youtube".to_string()),
+            ("CUBEJS_DB_YOUTUBE_API_KEY", API_KEY.to_string()),
+            ("CUBEJS_DB_YOUTUBE_CHANNEL_IDS", CHANNEL.to_string()),
+            ("CUBEJS_DB_YOUTUBE_API_URL", endpoint.to_string()),
+            ("CUBEJS_DB_YOUTUBE_ANALYTICS_URL", endpoint.to_string()),
+            ("CUBEJS_DB_GOOGLE_TOKEN_URL", format!("{endpoint}/token")),
+            ("CUBEJS_GOOGLE_CACHE_DIR", cache.display().to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+        if oauth {
+            env.insert(
+                "CUBEJS_DB_YOUTUBE_CLIENT_ID".into(),
+                "client-1.apps.googleusercontent.com".into(),
+            );
+            env.insert(
+                "CUBEJS_DB_YOUTUBE_CLIENT_SECRET".into(),
+                CLIENT_SECRET.into(),
+            );
+            env.insert(
+                "CUBEJS_DB_YOUTUBE_REFRESH_TOKEN".into(),
+                REFRESH_TOKEN.into(),
+            );
+        }
+        env
+    }
+
+    fn yt_config(env: &HashMap<String, String>) -> Result<YoutubeConfig> {
+        let driver = DriverConfig::from_env_source(env, None, false)?;
+        YoutubeConfig::from_env_source(driver, env)
+    }
+
+    /// No refresh until the test asks; collecting on `day0()`.
+    fn yt_driver(env: &HashMap<String, String>) -> GoogleDriver<YoutubeSource> {
+        let driver = GoogleDriver::idle(YoutubeSource::new(yt_config(env).unwrap())).unwrap();
+        driver.source().set_today(Some(day0()));
+        driver
+    }
+
+    async fn yt_scalar(driver: &GoogleDriver<YoutubeSource>, sql: &str) -> Value {
+        let result = driver
+            .query(sql, &[], &QueryOptions::default())
+            .await
+            .unwrap();
+        result.rows[0][0].clone()
+    }
+
+    fn requests_to(server: &MockServer, path: &str) -> Vec<HashMap<String, String>> {
+        server
+            .requests()
+            .into_iter()
+            .filter(|r| path_of(&r.target) == path)
+            .map(|r| query_of(&r.target))
+            .collect()
+    }
+
+    fn assert_no_secret(text: &str) {
+        for secret in [API_KEY, CLIENT_SECRET, REFRESH_TOKEN, YT_ACCESS_TOKEN] {
+            assert!(!text.contains(secret), "a secret leaked: {text}");
+        }
+    }
+
+    #[tokio::test]
+    async fn youtube_public_tables() {
+        let server = serve(YtFake::new(3)).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, false));
+        assert_eq!(
+            driver.source().tables(),
+            &["channels", "videos", "video_stats"]
+        );
+        driver.refresh_now().await.unwrap();
+
+        let structure = driver.tables_schema().await.unwrap();
+        assert_eq!(
+            schema_tables(&structure, "youtube"),
+            vec!["channels", "video_stats", "videos"]
+        );
+        let row = driver
+            .query(
+                "SELECT channel_id, subscriber_count, view_count, video_count, \
+                 CAST(published_at AS VARCHAR) FROM youtube.channels",
+                &[],
+                &QueryOptions::default(),
+            )
+            .await
+            .unwrap()
+            .rows
+            .remove(0);
+        assert_eq!(row[0], json!(CHANNEL));
+        assert_eq!(as_i64(&row[1]), 1500);
+        assert_eq!(as_i64(&row[2]), 98765);
+        assert_eq!(as_i64(&row[3]), 3);
+        assert_eq!(
+            row[4],
+            json!(format!(
+                "{} 12:00:00",
+                (day0() - chrono::Duration::days(400)).format("%Y-%m-%d")
+            ))
+        );
+        let row = driver
+            .query(
+                "SELECT video_id, duration_seconds, tags, title FROM youtube.videos ORDER BY video_id",
+                &[],
+                &QueryOptions::default(),
+            )
+            .await
+            .unwrap()
+            .rows
+            .remove(0);
+        assert_eq!(row[0], json!("vid0000"));
+        assert_eq!(as_i64(&row[1]), 65);
+        assert_eq!(row[2], json!("a,b"));
+        assert_eq!(row[3], json!("Video 0"));
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT sum(view_count) FROM youtube.video_stats").await),
+            100 + 200 + 300
+        );
+        // No OAuth: the Analytics API is never asked.
+        assert!(requests_to(&server, "/v2/reports").is_empty());
+        assert!(requests_to(&server, "/token").is_empty());
+        // The key travels in a header, never in a URL.
+        assert!(server
+            .requests()
+            .iter()
+            .all(|r| !r.target.contains(API_KEY)));
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[tokio::test]
+    async fn youtube_pages_videos() {
+        let server = serve(YtFake::new(120)).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, false));
+        driver.refresh_now().await.unwrap();
+
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.videos").await),
+            120
+        );
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(DISTINCT video_id) FROM youtube.videos"
+                )
+                .await
+            ),
+            120
+        );
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_stats").await),
+            120
+        );
+        assert_eq!(requests_to(&server, "/youtube/v3/playlistItems").len(), 3);
+        // videos.list in batches of 50 at most; one pass serves both tables.
+        let batches: Vec<usize> = requests_to(&server, "/youtube/v3/videos")
+            .iter()
+            .map(|q| q["id"].split(',').count())
+            .collect();
+        assert_eq!(batches, vec![50, 50, 20]);
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[tokio::test]
+    async fn youtube_stats_one_row_per_day() {
+        let fake = YtFake::new(3);
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, false));
+        driver.refresh_now().await.unwrap();
+        fake.phase.store(1, Ordering::SeqCst);
+        driver.refresh_now().await.unwrap();
+
+        // The same day again: replaced, with the newer counts.
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_stats").await),
+            3
+        );
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT sum(view_count) FROM youtube.video_stats").await),
+            600 + 3000
+        );
+
+        // The next day: a row more per video, the first day's kept.
+        driver
+            .source()
+            .set_today(Some(day0() + chrono::Duration::days(1)));
+        fake.phase.store(2, Ordering::SeqCst);
+        driver.refresh_now().await.unwrap();
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_stats").await),
+            6
+        );
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(DISTINCT collected_date) FROM youtube.video_stats"
+                )
+                .await
+            ),
+            2
+        );
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    &format!(
+                        "SELECT sum(view_count) FROM youtube.video_stats WHERE collected_date = DATE '{}'",
+                        day0().format("%Y-%m-%d")
+                    )
+                )
+                .await
+            ),
+            3600
+        );
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(*) FROM (SELECT video_id, collected_date FROM youtube.video_stats \
+                     GROUP BY 1, 2 HAVING count(*) > 1)"
+                )
+                .await
+            ),
+            0
+        );
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[tokio::test]
+    async fn youtube_analytics_with_oauth() {
+        let server = serve(YtFake::new(2)).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        assert_eq!(driver.source().tables().len(), 5);
+        driver.refresh_now().await.unwrap();
+
+        let structure = driver.tables_schema().await.unwrap();
+        assert_eq!(
+            schema_tables(&structure, "youtube"),
+            vec![
+                "channel_daily",
+                "channels",
+                "video_daily",
+                "video_stats",
+                "videos"
+            ]
+        );
+        // The channel is 400 days old: the first fetch reads 365 days back.
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.channel_daily").await),
+            366
+        );
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT sum(views) FROM youtube.channel_daily").await),
+            3660
+        );
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT sum(shares) FROM youtube.channel_daily").await),
+            4 * 366
+        );
+        // Each video from its publication: 10 and 17 days ago, both days in.
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(*) FROM youtube.video_daily WHERE video_id = 'vid0000'"
+                )
+                .await
+            ),
+            11
+        );
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_daily").await),
+            11 + 18
+        );
+        let reports = requests_to(&server, "/v2/reports");
+        assert_eq!(reports.len(), 3);
+        for q in &reports {
+            assert_eq!(q["ids"], "channel==MINE");
+            assert_eq!(q["metrics"], METRICS);
+            assert_eq!(q["dimensions"], "day");
+            assert_eq!(q["endDate"], day0().format("%Y-%m-%d").to_string());
+        }
+        let mut filters: Vec<&str> = reports
+            .iter()
+            .filter_map(|q| q.get("filters").map(String::as_str))
+            .collect();
+        filters.sort();
+        assert_eq!(filters, vec!["video==vid0000", "video==vid0001"]);
+        // One refresh-token grant, reused.
+        assert_eq!(requests_to(&server, "/token").len(), 1);
+
+        // Twenty idle days later: from 7 days before the newest stored day,
+        // so no day is missing.
+        let later = day0() + chrono::Duration::days(20);
+        driver.source().set_today(Some(later));
+        driver.refresh_now().await.unwrap();
+        let reports = requests_to(&server, "/v2/reports");
+        let again = &reports[3..];
+        assert_eq!(again.len(), 3);
+        let from = (day0() - chrono::Duration::days(7))
+            .format("%Y-%m-%d")
+            .to_string();
+        assert!(again.iter().all(|q| q["startDate"] == from), "{again:?}");
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.channel_daily").await),
+            366 + 20
+        );
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(*) FROM (SELECT day FROM youtube.channel_daily GROUP BY day HAVING count(*) > 1)"
+                )
+                .await
+            ),
+            0
+        );
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_daily").await),
+            11 + 18 + 2 * 20
+        );
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[tokio::test]
+    async fn youtube_bad_key_reaches_test_connection() {
+        let server = serve(YtFake::new(3)).await;
+        let cache = scratch_dir();
+        let mut env = yt_env(&server.endpoint, &cache, false);
+        env.insert("CUBEJS_DB_YOUTUBE_API_KEY".into(), "AIza-wrong-key".into());
+        let driver = yt_driver(&env);
+        let err = driver.test_connection().await.unwrap_err().to_string();
+        assert!(err.contains("API key not valid"), "{err}");
+        assert!(err.contains("400"), "{err}");
+        assert!(!err.contains("AIza-wrong-key"), "{err}");
+        let err = driver.refresh_now().await.unwrap_err().to_string();
+        assert!(err.contains("API key not valid"), "{err}");
+        assert!(!err.contains("AIza-wrong-key"), "{err}");
+        // The tables are listed, empty.
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.videos").await),
+            0
+        );
+        driver.release().await.unwrap();
+
+        // The right key, a channel that does not exist: named.
+        let mut env = yt_env(&server.endpoint, &cache, false);
+        env.insert(
+            "CUBEJS_DB_YOUTUBE_CHANNEL_IDS".into(),
+            format!("{CHANNEL}, UCnope"),
+        );
+        let driver = yt_driver(&env);
+        let err = driver.test_connection().await.unwrap_err().to_string();
+        assert!(err.contains("UCnope") && !err.contains(CHANNEL), "{err}");
+        driver.release().await.unwrap();
+
+        // With OAuth, the probe also asks Analytics (token included).
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        driver.test_connection().await.unwrap();
+        assert!(!requests_to(&server, "/v2/reports").is_empty());
+        driver.release().await.unwrap();
+        let mut env = yt_env(&server.endpoint, &cache, true);
+        env.insert(
+            "CUBEJS_DB_YOUTUBE_REFRESH_TOKEN".into(),
+            "1//revoked".into(),
+        );
+        let driver = yt_driver(&env);
+        let err = driver.test_connection().await.unwrap_err().to_string();
+        assert!(err.contains("invalid_grant"), "{err}");
+        assert!(!err.contains("1//revoked"), "{err}");
+        assert_no_secret(&err);
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    #[test]
+    fn youtube_debug_hides_secrets() {
+        let cache = scratch_dir();
+        let config = yt_config(&yt_env("http://127.0.0.1:1", &cache, true)).unwrap();
+        let shown = format!("{config:?}");
+        assert!(shown.contains(CHANNEL), "{shown}");
+        assert_no_secret(&shown);
+        let source = YoutubeSource::new(config);
+        assert_no_secret(&format!("{source:?}"));
+        let driver = GoogleDriver::idle(source).unwrap();
+        assert_no_secret(&format!("{driver:?}"));
+        let path = driver.store().dir().to_string_lossy().to_string();
+        assert_no_secret(&path);
+    }
+
+    #[test]
+    fn youtube_config_checks_its_settings() {
+        let cache = scratch_dir();
+        let env = yt_env("http://127.0.0.1:1", &cache, false);
+        let base = yt_config(&env).unwrap();
+        assert!(base.oauth.is_none());
+        assert_eq!(base.channel_ids, vec![CHANNEL.to_string()]);
+
+        let mut no_key = env.clone();
+        no_key.remove("CUBEJS_DB_YOUTUBE_API_KEY");
+        let err = yt_config(&no_key).unwrap_err().to_string();
+        assert!(err.contains("CUBEJS_DB_YOUTUBE_API_KEY"), "{err}");
+
+        let mut no_channels = env.clone();
+        no_channels.insert("CUBEJS_DB_YOUTUBE_CHANNEL_IDS".into(), " , ".into());
+        let err = yt_config(&no_channels).unwrap_err().to_string();
+        assert!(err.contains("CUBEJS_DB_YOUTUBE_CHANNEL_IDS"), "{err}");
+
+        // Part of the OAuth settings: the missing ones are named, no value.
+        let mut partial = env.clone();
+        partial.insert(
+            "CUBEJS_DB_YOUTUBE_CLIENT_SECRET".into(),
+            CLIENT_SECRET.into(),
+        );
+        let err = yt_config(&partial).unwrap_err().to_string();
+        assert!(
+            err.contains("CUBEJS_DB_YOUTUBE_CLIENT_ID")
+                && err.contains("CUBEJS_DB_YOUTUBE_REFRESH_TOKEN")
+                && !err.contains("CUBEJS_DB_YOUTUBE_CLIENT_SECRET"),
+            "{err}"
+        );
+        assert_no_secret(&err);
+
+        // Several channels, a channel URL, duplicates.
+        let mut many = env.clone();
+        many.insert(
+            "CUBEJS_DB_YOUTUBE_CHANNEL_IDS".into(),
+            format!("{CHANNEL}, https://www.youtube.com/channel/UCother/videos,{CHANNEL}"),
+        );
+        assert_eq!(
+            yt_config(&many).unwrap().channel_ids,
+            vec![CHANNEL.to_string(), "UCother".to_string()]
+        );
+
+        // The cache belongs to the channels and the credentials.
+        assert_eq!(base.cache_dir, yt_config(&env).unwrap().cache_dir);
+        let mut other_key = env.clone();
+        other_key.insert("CUBEJS_DB_YOUTUBE_API_KEY".into(), "AIza-other".into());
+        assert_ne!(base.cache_dir, yt_config(&other_key).unwrap().cache_dir);
+        assert_ne!(base.cache_dir, yt_config(&many).unwrap().cache_dir);
+        let with_oauth = yt_config(&yt_env("http://127.0.0.1:1", &cache, true)).unwrap();
+        assert_ne!(base.cache_dir, with_oauth.cache_dir);
+        let mut other_token = yt_env("http://127.0.0.1:1", &cache, true);
+        other_token.insert("CUBEJS_DB_YOUTUBE_REFRESH_TOKEN".into(), "1//other".into());
+        assert_ne!(
+            with_oauth.cache_dir,
+            yt_config(&other_token).unwrap().cache_dir
+        );
+
+        // A named data source reads its own variables.
+        let mut named = env.clone();
+        named.insert("CUBEJS_DATASOURCES".into(), "default,yt".into());
+        named.insert("CUBEJS_DS_YT_DB_TYPE".into(), "youtube".into());
+        named.insert("CUBEJS_DS_YT_DB_YOUTUBE_API_KEY".into(), "AIza-yt".into());
+        named.insert(
+            "CUBEJS_DS_YT_DB_YOUTUBE_CHANNEL_IDS".into(),
+            "UCnamed".into(),
+        );
+        let driver = DriverConfig::from_env_source(&named, Some("yt"), false).unwrap();
+        let config = YoutubeConfig::from_env_source(driver, &named).unwrap();
+        assert_eq!(config.api_key, "AIza-yt");
+        assert_eq!(config.channel_ids, vec!["UCnamed".to_string()]);
+    }
+
+    #[test]
+    fn youtube_durations_in_seconds() {
+        assert_eq!(duration_seconds("PT1M5S"), Some(65));
+        assert_eq!(duration_seconds("PT1H2M3S"), Some(3723));
+        assert_eq!(duration_seconds("PT45S"), Some(45));
+        assert_eq!(duration_seconds("P1DT2H"), Some(93_600));
+        assert_eq!(duration_seconds("P1W"), Some(604_800));
+        assert_eq!(duration_seconds("P0D"), Some(0));
+        assert_eq!(duration_seconds("PT"), None);
+        assert_eq!(duration_seconds("1M"), None);
+        assert_eq!(duration_seconds("PT5"), None);
+    }
+
+    #[tokio::test]
+    async fn the_factory_builds_youtube() {
+        let cache = scratch_dir();
+        let env = yt_env("http://127.0.0.1:1", &cache, false);
+        let driver_config = DriverConfig::from_env_source(&env, None, false).unwrap();
+        let driver =
+            crate::factory::DriverFactory::create_with_env("youtube", driver_config, &env).unwrap();
+        assert!(driver.read_only());
+        driver.release().await.unwrap();
+    }
 }

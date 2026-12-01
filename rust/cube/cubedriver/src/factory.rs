@@ -43,6 +43,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "minio",
     // Google Analytics 4 reports as tables (`google::ga4`).
     "ga4",
+    // YouTube channels, videos and Analytics as tables (`google::youtube`).
+    "youtube",
     "cubestore",
     "ksql",
     "questdb",
@@ -105,6 +107,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "minio",
     #[cfg(feature = "ga4")]
     "ga4",
+    #[cfg(feature = "youtube")]
+    "youtube",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -315,6 +319,12 @@ impl DriverFactory {
                     config, env,
                 )?),
             )?)),
+            #[cfg(feature = "youtube")]
+            "youtube" => Ok(Arc::new(crate::google::GoogleDriver::new(
+                crate::google::YoutubeSource::new(crate::google::YoutubeConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -419,6 +429,7 @@ mod tests {
         ("databricks-jdbc", "CUBEJS_DB_DATABRICKS_URL"),
         ("mysqlauroraserverless", "secretArn"),
         ("ga4", "CUBEJS_DB_GA4_PROPERTY_ID"),
+        ("youtube", "CUBEJS_DB_YOUTUBE_API_KEY"),
     ];
 
     #[test]

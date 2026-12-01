@@ -41,6 +41,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "sqlite",
     "trino",
     "vertica",
+    "youtube",
 ];
 
 /// One entry of the `data_sources` mapping in `cube.yml`.

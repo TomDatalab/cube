@@ -76,6 +76,8 @@ pub use minio::{MinioConfig, MinioDriver};
 pub mod google;
 #[cfg(feature = "ga4")]
 pub use google::{Ga4Config, Ga4Source};
+#[cfg(feature = "youtube")]
+pub use google::{YoutubeConfig, YoutubeSource};
 #[cfg(feature = "google")]
 pub use google::{GoogleDriver, GoogleSource, TableStore};
 

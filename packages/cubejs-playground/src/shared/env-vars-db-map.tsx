@@ -17,6 +17,7 @@ import logoQuestdb from '../img/db/questdb.svg';
 import logoMaterialize from '../img/db/materialize.svg';
 import logoMinio from '../img/db/minio.svg';
 import logoGa4 from '../img/db/ga4.svg';
+import logoYoutube from '../img/db/youtube.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -198,6 +199,29 @@ Add the service account's e-mail as Viewer in the GA4 property (Admin → Proper
       { env: 'CUBEJS_DB_GA4_PROPERTY_ID', title: 'Property ID' },
       { env: 'CUBEJS_DB_GA4_CREDENTIALS', title: 'Service account JSON' },
       { env: 'CUBEJS_DB_GA4_DAYS', title: 'Days of history (90)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'YouTube',
+        driver: 'youtube',
+        logo: logoYoutube,
+        instructions: `
+The API key (Google Cloud, with the YouTube Data API v3 enabled) reads the public data of the channels: channels, videos and a
+daily snapshot of each video's views, likes and comments. Channel IDs start with <code>UC</code>, comma-separated.
+For the daily Analytics tables (<code>channel_daily</code>, <code>video_daily</code>), also fill in the OAuth client ID, client
+secret and a refresh token of the channel owner, granted for <code>https://www.googleapis.com/auth/yt-analytics.readonly</code>
+(for example in the OAuth 2.0 Playground with your own client). Data refreshes every hour.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_YOUTUBE_API_KEY', title: 'API key' },
+      { env: 'CUBEJS_DB_YOUTUBE_CHANNEL_IDS', title: 'Channel IDs (UC…, comma-separated)' },
+      { env: 'CUBEJS_DB_YOUTUBE_CLIENT_ID', title: 'OAuth client ID (Analytics, optional)' },
+      { env: 'CUBEJS_DB_YOUTUBE_CLIENT_SECRET', title: 'OAuth client secret (Analytics, optional)' },
+      { env: 'CUBEJS_DB_YOUTUBE_REFRESH_TOKEN', title: 'Refresh token (Analytics, optional)' },
     ],
   },
   {

@@ -102,7 +102,7 @@ datafusion = { version = "54", default-features = false, features = [
 default = [
     "athena", "cratedb", "databricks", "dremio", "duckdb", "hive", "ksql",
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
-    "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4",
+    "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -124,6 +124,7 @@ minio = ["duckdb", "dep:aws-sdk-s3", "dep:hdf5-reader"]
 # reqwest and jsonwebtoken are always built (BigQuery).
 google = ["duckdb"]
 ga4 = ["google"]
+youtube = ["google"]
 databricks = []
 hive = ["dep:thrift"]
 federation = ["dep:datafusion"]

@@ -1,4 +1,4 @@
-//! Google APIs as tables: what the Google connectors (`ga4`) share.
+//! Google APIs as tables: what the Google connectors (`ga4`, `youtube`) share.
 //!
 //! Google's reporting APIs are not SQL databases, so a connector fetches
 //! fixed reports into local Parquet files, one per table, and answers SQL
@@ -22,6 +22,8 @@
 pub mod auth;
 #[cfg(feature = "ga4")]
 pub mod ga4;
+#[cfg(feature = "youtube")]
+pub mod youtube;
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
@@ -42,6 +44,8 @@ use crate::types::{
 
 #[cfg(feature = "ga4")]
 pub use ga4::{Ga4Config, Ga4Source};
+#[cfg(feature = "youtube")]
+pub use youtube::{YoutubeConfig, YoutubeSource};
 
 /// The least time between two refreshes of a connection's tables.
 pub const GOOGLE_REFRESH_TTL: Duration = Duration::from_secs(3600);
@@ -610,5 +614,5 @@ impl<S: GoogleSource> Driver for GoogleDriver<S> {
     }
 }
 
-#[cfg(all(test, feature = "ga4"))]
+#[cfg(all(test, any(feature = "ga4", feature = "youtube")))]
 mod tests;
