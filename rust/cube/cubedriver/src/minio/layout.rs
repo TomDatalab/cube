@@ -88,6 +88,7 @@ fn format_of(key: &str) -> Option<Format> {
 
 /// How a folder reads, from its keys relative to it; `None` without data.
 /// The format most files have wins; partition folders make it Hive's.
+/// More non-tabular files than tabular ones means no table (`None`).
 pub fn classify(keys: &[String]) -> Option<(Format, bool)> {
     if keys.iter().any(|k| k.starts_with("_delta_log/")) {
         return Some((Format::Delta, false));
@@ -100,8 +101,10 @@ pub fn classify(keys: &[String]) -> Option<(Format, bool)> {
     }
     let mut counts: Vec<(Format, usize)> = Vec::new();
     let mut hive = false;
+    let mut other = 0usize;
     for key in keys.iter().filter(|k| !k.ends_with('/') && !hidden(k)) {
         let Some(format) = format_of(key) else {
+            other += 1;
             continue;
         };
         if let Some((dirs, _)) = key.rsplit_once('/') {
@@ -111,6 +114,9 @@ pub fn classify(keys: &[String]) -> Option<(Format, bool)> {
             Some((_, n)) => *n += 1,
             None => counts.push((format, 1)),
         }
+    }
+    if other > counts.iter().map(|(_, n)| n).sum::<usize>() {
+        return None;
     }
     // The first seen wins a tie: the order of the listing is stable.
     let mut best: Option<(Format, usize)> = None;

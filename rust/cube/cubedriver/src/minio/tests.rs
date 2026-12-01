@@ -46,6 +46,27 @@ fn a_folder_reads_as_the_format_most_of_its_files_have() {
 }
 
 #[test]
+fn raw_folder_with_a_stray_json_is_a_catalog() {
+    let list = keys(&[
+        "v1/2024_07_17/D0001.dat",
+        "v1/2024_07_17/D0002.dat",
+        "v1/2024_07_17/D0003.dat",
+        "v1/2024_07_17/D0004.dat",
+        "v1/2024_07_17/D0005.dat",
+        "v1/meta.json",
+    ]);
+    assert_eq!(classify(&list), None);
+}
+
+#[test]
+fn tabular_majority_stays_a_table() {
+    assert_eq!(
+        classify(&keys(&["a.csv", "b.csv", "c.csv", "notes.pdf"])),
+        Some((Format::Csv { ext: "csv" }, false))
+    );
+}
+
+#[test]
 fn hadoop_markers_and_hidden_files_are_not_data() {
     let spark = keys(&[
         "_SUCCESS",
