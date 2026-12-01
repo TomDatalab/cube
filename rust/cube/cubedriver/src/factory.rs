@@ -41,6 +41,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "druid",
     "duckdb",
     "minio",
+    // Google Analytics 4 reports as tables (`google::ga4`).
+    "ga4",
     "cubestore",
     "ksql",
     "questdb",
@@ -101,6 +103,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "duckdb",
     #[cfg(feature = "minio")]
     "minio",
+    #[cfg(feature = "ga4")]
+    "ga4",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -305,6 +309,12 @@ impl DriverFactory {
             "minio" => Ok(Arc::new(crate::minio::MinioDriver::new(
                 crate::minio::MinioConfig::from_env_source(config, env)?,
             )?)),
+            #[cfg(feature = "ga4")]
+            "ga4" => Ok(Arc::new(crate::google::GoogleDriver::new(
+                crate::google::Ga4Source::new(crate::google::Ga4Config::from_env_source(
+                    config, env,
+                )?),
+            )?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -408,6 +418,7 @@ mod tests {
     const NEEDS_ENV: &[(&str, &str)] = &[
         ("databricks-jdbc", "CUBEJS_DB_DATABRICKS_URL"),
         ("mysqlauroraserverless", "secretArn"),
+        ("ga4", "CUBEJS_DB_GA4_PROPERTY_ID"),
     ];
 
     #[test]

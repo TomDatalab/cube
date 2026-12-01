@@ -1,0 +1,541 @@
+//! Google APIs as tables: what the Google connectors (`ga4`) share.
+//!
+//! Google's reporting APIs are not SQL databases, so a connector fetches
+//! fixed reports into local Parquet files, one per table, and answers SQL
+//! with an embedded DuckDB whose views read those files, as the MinIO
+//! catalogs do:
+//!
+//! * a [`GoogleSource`] names its schema and tables and fetches a table
+//!   into a [`TableStore`] (a directory of `<table>.parquet`);
+//! * [`GoogleDriver`] is the [`Driver`]: before each query it makes a view
+//!   `<schema>.<table>` for every file there is, and when the newest file is
+//!   older than [`GOOGLE_REFRESH_TTL`] it refreshes every table in the
+//!   background, one refresh at a time per cache directory in the process;
+//! * a file is replaced only once its new version is written (temp file and
+//!   rename), so a refresh that fails keeps the previous data answering, and
+//!   a table not fetched yet has no view and no error.
+//!
+//! The cache is `CUBEJS_GOOGLE_CACHE_DIR` (default `google-cache` in the
+//! server's directory), one subdirectory per connection, named by a hash of
+//! the connection's non-secret settings.
+
+pub mod auth;
+#[cfg(feature = "ga4")]
+pub mod ga4;
+
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime};
+
+use async_trait::async_trait;
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+
+use crate::config::{DriverConfig, EnvSource};
+use crate::driver::{information_columns_to_structure, Driver};
+use crate::duckdb::{DuckDbConfig, DuckDbDriver};
+use crate::error::{DriverError, Result};
+use crate::types::{
+    DatabaseStructure, GenericType, QueryOptions, QueryResult, StreamOptions, StreamTableData,
+};
+
+#[cfg(feature = "ga4")]
+pub use ga4::{Ga4Config, Ga4Source};
+
+/// The least time between two refreshes of a connection's tables.
+pub const GOOGLE_REFRESH_TTL: Duration = Duration::from_secs(3600);
+
+/// After a refresh that failed, the least time before the next one starts
+/// on its own: a refused property is not asked again on every query.
+pub const GOOGLE_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+
+/// The cache root: `CUBEJS_GOOGLE_CACHE_DIR` from `env`, else from the
+/// process, else `google-cache` in the working directory.
+pub fn cache_root(env: &dyn EnvSource) -> PathBuf {
+    env.get("CUBEJS_GOOGLE_CACHE_DIR")
+        .or_else(|| std::env::var("CUBEJS_GOOGLE_CACHE_DIR").ok())
+        .map(|v| v.trim().to_string())
+        .filter(|v| !v.is_empty())
+        .map_or_else(|| PathBuf::from("google-cache"), PathBuf::from)
+}
+
+/// `root/<hex SHA-256 of identity>`; `identity` is the connection's
+/// non-secret settings (type and account ids).
+pub fn connection_cache_dir(root: &Path, identity: &str) -> PathBuf {
+    let hex: String = Sha256::digest(identity.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    root.join(hex)
+}
+
+/// A Google API read as tables.
+#[async_trait]
+pub trait GoogleSource: Send + Sync + 'static {
+    /// The schema of the views (`ga4`).
+    fn schema(&self) -> &'static str;
+    /// Every table, in the order they are fetched.
+    fn tables(&self) -> &'static [&'static str];
+    /// Fetches `table` into `store` (writing or merging its file).
+    async fn fetch(&self, table: &str, store: &TableStore) -> Result<()>;
+    /// One small request that says whether the settings work.
+    async fn probe(&self) -> Result<()>;
+    /// The data source's generic settings.
+    fn driver_config(&self) -> &DriverConfig;
+    /// This connection's cache directory.
+    fn cache_dir(&self) -> &Path;
+}
+
+fn store_error(e: impl std::fmt::Display) -> DriverError {
+    DriverError::Query(format!("Google cache: {e}"))
+}
+
+/// Text in single quotes for DuckDB.
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// `*.tmp` next to `path`, so the rename stays on one file system.
+fn tmp_of(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(suffix);
+    path.with_file_name(name)
+}
+
+/// A directory of `<table>.parquet` files.
+#[derive(Debug, Clone)]
+pub struct TableStore {
+    dir: PathBuf,
+}
+
+impl TableStore {
+    pub fn new(dir: impl Into<PathBuf>) -> Self {
+        Self { dir: dir.into() }
+    }
+
+    pub fn dir(&self) -> &Path {
+        &self.dir
+    }
+
+    /// Where `table`'s file is.
+    pub fn parquet(&self, table: &str) -> PathBuf {
+        self.dir.join(format!("{table}.parquet"))
+    }
+
+    /// Whether `table` has a file.
+    pub fn has(&self, table: &str) -> bool {
+        self.parquet(table).is_file()
+    }
+
+    /// Replaces `table`'s file with `rows`. `columns` are each column's name
+    /// and DuckDB type; a row has one value per column, in that order.
+    pub async fn write(
+        &self,
+        table: &str,
+        columns: &[(&str, &str)],
+        rows: Vec<Vec<Value>>,
+    ) -> Result<()> {
+        self.publish(table, columns, rows, None).await
+    }
+
+    /// Replaces in `table`'s file the rows whose `key_column` value is among
+    /// those of `rows` with `rows`, and keeps every other row. With no file
+    /// yet it is [`Self::write`].
+    pub async fn merge_by(
+        &self,
+        table: &str,
+        key_column: &str,
+        columns: &[(&str, &str)],
+        rows: Vec<Vec<Value>>,
+    ) -> Result<()> {
+        if !columns.iter().any(|(name, _)| *name == key_column) {
+            return Err(store_error(format!(
+                "{table}: the merge key {key_column} is not a column"
+            )));
+        }
+        let key = self.has(table).then_some(key_column);
+        self.publish(table, columns, rows, key).await
+    }
+
+    /// Writes the new file next to the old one and renames it into place.
+    async fn publish(
+        &self,
+        table: &str,
+        columns: &[(&str, &str)],
+        rows: Vec<Vec<Value>>,
+        merge_key: Option<&str>,
+    ) -> Result<()> {
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| store_error(format!("{}: {e}", self.dir.display())))?;
+        let parquet = self.parquet(table);
+        let ndjson = tmp_of(&parquet, ".ndjson.tmp");
+        let parquet_tmp = tmp_of(&parquet, ".tmp");
+        let result = async {
+            let names: Vec<String> = columns.iter().map(|(n, _)| n.to_string()).collect();
+            let path = ndjson.clone();
+            tokio::task::spawn_blocking(move || write_ndjson(&path, &names, &rows))
+                .await
+                .map_err(store_error)??;
+            let new_rows = select_new(columns, &ndjson);
+            let select = match merge_key {
+                None => new_rows,
+                Some(key) => {
+                    let kept: Vec<String> = columns
+                        .iter()
+                        .map(|(name, ty)| format!("TRY_CAST(o.{0} AS {ty}) AS {0}", ident(name)))
+                        .collect();
+                    format!(
+                        "WITH n AS ({new_rows}) \
+                         SELECT {} FROM read_parquet({}) o \
+                         WHERE NOT EXISTS (SELECT 1 FROM n WHERE n.{k} IS NOT DISTINCT FROM o.{k}) \
+                         UNION ALL SELECT * FROM n",
+                        kept.join(", "),
+                        literal(&parquet.to_string_lossy()),
+                        k = ident(key),
+                    )
+                }
+            };
+            let sql = format!(
+                "COPY ({select}) TO {} (FORMAT parquet)",
+                literal(&parquet_tmp.to_string_lossy())
+            );
+            let duck = DuckDbDriver::new(DuckDbConfig::default())?;
+            let copied = duck.query(&sql, &[], &QueryOptions::default()).await;
+            let _ = duck.release().await;
+            copied.map_err(store_error)?;
+            std::fs::rename(&parquet_tmp, &parquet).map_err(store_error)
+        }
+        .await;
+        let _ = std::fs::remove_file(&ndjson);
+        if result.is_err() {
+            let _ = std::fs::remove_file(&parquet_tmp);
+        }
+        result
+    }
+}
+
+/// One JSON object per row, every value as text (or null): DuckDB reads
+/// them as `VARCHAR` and casts them to the column's type.
+fn write_ndjson(path: &Path, names: &[String], rows: &[Vec<Value>]) -> Result<()> {
+    use std::io::Write;
+    let written = (|| {
+        let mut out = std::io::BufWriter::new(std::fs::File::create(path)?);
+        for row in rows {
+            let mut object = serde_json::Map::with_capacity(names.len());
+            for (i, name) in names.iter().enumerate() {
+                let text = match row.get(i) {
+                    None | Some(Value::Null) => Value::Null,
+                    Some(Value::String(s)) => Value::String(s.clone()),
+                    Some(other) => Value::String(other.to_string()),
+                };
+                object.insert(name.clone(), text);
+            }
+            serde_json::to_writer(&mut out, &Value::Object(object))?;
+            out.write_all(b"\n")?;
+        }
+        out.flush()
+    })();
+    written.map_err(|e: std::io::Error| store_error(format!("{}: {e}", path.display())))
+}
+
+/// `SELECT` of the rows in `ndjson`, each column cast to its type (a value
+/// the cast refuses is a null). An integer column also takes `12.0`.
+fn select_new(columns: &[(&str, &str)], ndjson: &Path) -> String {
+    let casts: Vec<String> = columns
+        .iter()
+        .map(|(name, ty)| {
+            let col = ident(name);
+            let upper = ty.to_ascii_uppercase();
+            let cast = if ["BIGINT", "INTEGER", "INT", "SMALLINT", "HUGEINT"].contains(&upper.as_str()) {
+                format!("COALESCE(TRY_CAST({col} AS {ty}), TRY_CAST(TRY_CAST({col} AS DOUBLE) AS {ty}))")
+            } else {
+                format!("TRY_CAST({col} AS {ty})")
+            };
+            format!("{cast} AS {col}")
+        })
+        .collect();
+    let types: Vec<String> = columns
+        .iter()
+        .map(|(name, _)| format!("{}: 'VARCHAR'", literal(name)))
+        .collect();
+    format!(
+        "SELECT {} FROM read_json({}, format = 'newline_delimited', columns = {{{}}})",
+        casts.join(", "),
+        literal(&ndjson.to_string_lossy()),
+        types.join(", "),
+    )
+}
+
+fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// The cache directories being refreshed in this process.
+static REFRESHING: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// When each cache directory's last refresh that failed began.
+static FAILED_AT: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<PathBuf, Instant>>,
+> = std::sync::LazyLock::new(Default::default);
+
+/// A directory's place in [`REFRESHING`], given back when dropped, so a
+/// refresh that panics does not block the next ones.
+struct RefreshClaim(PathBuf);
+
+impl Drop for RefreshClaim {
+    fn drop(&mut self) {
+        lock(&REFRESHING).remove(&self.0);
+    }
+}
+
+fn claim_refresh(dir: &Path) -> Option<RefreshClaim> {
+    lock(&REFRESHING)
+        .insert(dir.to_path_buf())
+        .then(|| RefreshClaim(dir.to_path_buf()))
+}
+
+/// Fetches every table of `source`. A table that fails keeps its previous
+/// file and is logged; the others go on. The error is the first failure.
+async fn refresh_tables<S: GoogleSource>(source: &S, store: &TableStore) -> Result<()> {
+    let mut first: Option<DriverError> = None;
+    for table in source.tables() {
+        if let Err(e) = source.fetch(table, store).await {
+            log::warn!(
+                "Google {}: {}.{table} not refreshed, the previous data stays: {e}",
+                source.schema(),
+                source.schema()
+            );
+            first.get_or_insert(e);
+        }
+    }
+    match first {
+        None => {
+            lock(&FAILED_AT).remove(store.dir());
+            Ok(())
+        }
+        Some(e) => {
+            lock(&FAILED_AT).insert(store.dir().to_path_buf(), Instant::now());
+            Err(e)
+        }
+    }
+}
+
+/// A [`GoogleSource`] served by DuckDB views over its Parquet files.
+pub struct GoogleDriver<S: GoogleSource> {
+    source: Arc<S>,
+    store: TableStore,
+    duck: DuckDbDriver,
+    /// The tables that have a view.
+    views: tokio::sync::Mutex<HashSet<String>>,
+}
+
+impl<S: GoogleSource> std::fmt::Debug for GoogleDriver<S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("GoogleDriver")
+            .field("schema", &self.source.schema())
+            .field("cache_dir", &self.store.dir())
+            .finish_non_exhaustive()
+    }
+}
+
+impl<S: GoogleSource> GoogleDriver<S> {
+    pub fn new(source: S) -> Result<Self> {
+        let duck = DuckDbDriver::new(DuckDbConfig::from_driver_config(
+            source.driver_config().clone(),
+        ))?;
+        let dir = source.cache_dir();
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        Ok(Self {
+            store: TableStore::new(dir),
+            source: Arc::new(source),
+            duck,
+            views: tokio::sync::Mutex::new(HashSet::new()),
+        })
+    }
+
+    pub fn source(&self) -> &S {
+        &self.source
+    }
+
+    pub fn store(&self) -> &TableStore {
+        &self.store
+    }
+
+    /// The modification time of the newest table file.
+    fn newest_file(&self) -> Option<SystemTime> {
+        self.source
+            .tables()
+            .iter()
+            .filter_map(|t| std::fs::metadata(self.store.parquet(t)).ok())
+            .filter_map(|m| m.modified().ok())
+            .max()
+    }
+
+    /// Whether the tables are due a refresh: the newest file is older than
+    /// [`GOOGLE_REFRESH_TTL`] (or there is none), and no refresh failed in
+    /// the last [`GOOGLE_RETRY_AFTER`].
+    fn refresh_due(&self) -> bool {
+        let stale = self
+            .newest_file()
+            .is_none_or(|t| t.elapsed().map_or(true, |age| age >= GOOGLE_REFRESH_TTL));
+        let failed_recently = lock(&FAILED_AT)
+            .get(self.store.dir())
+            .is_some_and(|at| at.elapsed() < GOOGLE_RETRY_AFTER);
+        stale && !failed_recently
+    }
+
+    /// Starts a background refresh when one is due and none is running.
+    fn maybe_refresh(&self) {
+        if !self.refresh_due() {
+            return;
+        }
+        let Some(claim) = claim_refresh(self.store.dir()) else {
+            return;
+        };
+        let source = self.source.clone();
+        let store = self.store.clone();
+        tokio::spawn(async move {
+            let _claim = claim;
+            // A task of its own, so a panic is logged like a failure.
+            let run = tokio::spawn(async move { refresh_tables(&*source, &store).await });
+            if let Err(e) = run.await {
+                log::warn!("Google refresh failed: {e}");
+            }
+        });
+    }
+
+    /// Refreshes every table now, waiting for a refresh already running to
+    /// end first. The error is the first table's that failed; the tables
+    /// that did not fail are refreshed all the same.
+    pub async fn refresh_now(&self) -> Result<()> {
+        let claim = loop {
+            if let Some(claim) = claim_refresh(self.store.dir()) {
+                break claim;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let result = refresh_tables(&*self.source, &self.store).await;
+        drop(claim);
+        result
+    }
+
+    async fn run(&self, sql: &str) -> Result<QueryResult> {
+        self.duck.query(sql, &[], &QueryOptions::default()).await
+    }
+
+    /// Starts a refresh when due, then makes the views of the tables whose
+    /// file has appeared. A view reads its file at each query, so a file
+    /// replaced by a refresh needs no new view.
+    async fn ensure_views(&self) -> Result<()> {
+        self.maybe_refresh();
+        let mut made = self.views.lock().await;
+        let schema = self.source.schema();
+        for table in self.source.tables() {
+            if made.contains(*table) {
+                continue;
+            }
+            let parquet = self.store.parquet(table);
+            if !parquet.is_file() {
+                continue;
+            }
+            if made.is_empty() {
+                self.run(&format!("CREATE SCHEMA IF NOT EXISTS {}", ident(schema)))
+                    .await?;
+            }
+            let view = format!(
+                "CREATE OR REPLACE VIEW {}.{} AS SELECT * FROM read_parquet({})",
+                ident(schema),
+                ident(table),
+                literal(&parquet.to_string_lossy())
+            );
+            match self.run(&view).await {
+                Ok(_) => {
+                    made.insert(table.to_string());
+                }
+                Err(e) => log::warn!("Google {schema}: {schema}.{table} cannot be read: {e}"),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl<S: GoogleSource> Driver for GoogleDriver<S> {
+    fn config(&self) -> &DriverConfig {
+        self.source.driver_config()
+    }
+
+    async fn test_connection(&self) -> Result<()> {
+        self.source.probe().await
+    }
+
+    fn test_connection_timeout(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
+    async fn query(
+        &self,
+        sql: &str,
+        params: &[Value],
+        options: &QueryOptions,
+    ) -> Result<QueryResult> {
+        self.ensure_views().await?;
+        self.duck.query(sql, params, options).await
+    }
+
+    async fn stream(
+        &self,
+        sql: &str,
+        params: &[Value],
+        options: &StreamOptions,
+    ) -> Result<StreamTableData> {
+        self.ensure_views().await?;
+        self.duck.stream(sql, params, options).await
+    }
+
+    fn to_generic_type(
+        &self,
+        db_type: &str,
+        precision: Option<i64>,
+        scale: Option<i64>,
+    ) -> GenericType {
+        self.duck.to_generic_type(db_type, precision, scale)
+    }
+
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    fn information_schema_query(&self) -> String {
+        format!(
+            "{} AND columns.table_schema NOT IN ('main', 'pg_catalog')",
+            crate::sql::information_schema_query(&|i| self.quote_identifier(i))
+        )
+    }
+
+    async fn tables_schema(&self) -> Result<DatabaseStructure> {
+        self.ensure_views().await?;
+        let data = self
+            .duck
+            .query(
+                &self.information_schema_query(),
+                &[],
+                &QueryOptions::default(),
+            )
+            .await?;
+        Ok(information_columns_to_structure(&data))
+    }
+
+    async fn release(&self) -> Result<()> {
+        self.duck.release().await
+    }
+}
+
+#[cfg(all(test, feature = "ga4"))]
+mod tests;

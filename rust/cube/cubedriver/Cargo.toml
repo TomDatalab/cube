@@ -102,7 +102,7 @@ datafusion = { version = "54", default-features = false, features = [
 default = [
     "athena", "cratedb", "databricks", "dremio", "duckdb", "hive", "ksql",
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
-    "federation", "prestodb", "questdb", "sqlite", "trino", "vertica",
+    "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -120,6 +120,10 @@ ksql = ["dep:rskafka", "dep:regex"]
 sqlite = ["dep:rusqlite"]
 duckdb = ["dep:duckdb"]
 minio = ["duckdb", "dep:aws-sdk-s3", "dep:hdf5-reader"]
+# Google APIs materialized to local Parquet read by DuckDB (`src/google`);
+# reqwest and jsonwebtoken are always built (BigQuery).
+google = ["duckdb"]
+ga4 = ["google"]
 databricks = []
 hive = ["dep:thrift"]
 federation = ["dep:datafusion"]

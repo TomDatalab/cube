@@ -21,6 +21,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "duckdb",
     "federated",
     "firebolt",
+    "ga4",
     "hive",
     "jdbc",
     "ksql",

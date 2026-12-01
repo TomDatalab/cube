@@ -16,6 +16,7 @@ import logoDruid from '../img/db/druid.svg';
 import logoQuestdb from '../img/db/questdb.svg';
 import logoMaterialize from '../img/db/materialize.svg';
 import logoMinio from '../img/db/minio.svg';
+import logoGa4 from '../img/db/ga4.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -180,6 +181,23 @@ partition folders (<code>ano=2026/</code>) included. Leave the bucket empty to l
       { env: 'CUBEJS_DB_PASS', title: 'Secret Key' },
       { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
       { env: 'CUBEJS_DB_MINIO_REGION', title: 'Region (us-east-1)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Analytics 4',
+        driver: 'ga4',
+        logo: logoGa4,
+        instructions: `
+Add the service account's e-mail as Viewer in the GA4 property (Admin → Property access management). Data refreshes every hour.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GA4_PROPERTY_ID', title: 'Property ID' },
+      { env: 'CUBEJS_DB_GA4_CREDENTIALS', title: 'Service account JSON' },
+      { env: 'CUBEJS_DB_GA4_DAYS', title: 'Days of history (90)' },
     ],
   },
   {
