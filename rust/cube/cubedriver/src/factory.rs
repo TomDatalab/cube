@@ -41,9 +41,9 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "druid",
     "duckdb",
     "minio",
-    // Google Analytics 4 reports as tables (`google::ga4`).
+    // Google Analytics 4 reports as tables (`api::ga4`).
     "ga4",
-    // YouTube channels, videos and Analytics as tables (`google::youtube`).
+    // YouTube channels, videos and Analytics as tables (`api::youtube`).
     "youtube",
     "cubestore",
     "ksql",
@@ -314,14 +314,14 @@ impl DriverFactory {
                 crate::minio::MinioConfig::from_env_source(config, env)?,
             )?)),
             #[cfg(feature = "ga4")]
-            "ga4" => Ok(Arc::new(crate::google::GoogleDriver::new(
-                crate::google::Ga4Source::new(crate::google::Ga4Config::from_env_source(
+            "ga4" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::Ga4Source::new(crate::api::Ga4Config::from_env_source(
                     config, env,
                 )?),
             )?)),
             #[cfg(feature = "youtube")]
-            "youtube" => Ok(Arc::new(crate::google::GoogleDriver::new(
-                crate::google::YoutubeSource::new(crate::google::YoutubeConfig::from_env_source(
+            "youtube" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::YoutubeSource::new(crate::api::YoutubeConfig::from_env_source(
                     config, env,
                 )?),
             )?)),

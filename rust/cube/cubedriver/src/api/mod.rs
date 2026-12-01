@@ -1,25 +1,32 @@
-//! Google APIs as tables: what the Google connectors (`ga4`, `youtube`) share.
+//! Platform APIs as tables: the engine every API connector (`ga4`,
+//! `youtube`, `searchconsole`, ...) shares.
 //!
-//! Google's reporting APIs are not SQL databases, so a connector fetches
-//! fixed reports into local Parquet files, one per table, and answers SQL
-//! with an embedded DuckDB whose views read those files, as the MinIO
-//! catalogs do:
+//! A platform's reporting API is not an SQL database, so a connector
+//! fetches fixed reports into local Parquet files, one per table, and
+//! answers SQL with an embedded DuckDB whose views read those files, as the
+//! MinIO catalogs do:
 //!
-//! * a [`GoogleSource`] names its schema and tables and fetches a table
-//!   into a [`TableStore`] (a directory of `<table>.parquet`);
-//! * [`GoogleDriver`] is the [`Driver`]: before each query it makes a view
-//!   `<schema>.<table>` for every file there is, and when the newest file is
-//!   older than [`GOOGLE_REFRESH_TTL`] it refreshes every table in the
-//!   background, one refresh at a time per cache directory in the process;
+//! * an [`ApiSource`] names its schema and tables and fetches a table into
+//!   a [`TableStore`] (a directory of `<table>.parquet`);
+//! * [`ApiDriver`] is the [`Driver`]: before each query it makes a view
+//!   `<schema>.<table>` for every table, and when the newest file is older
+//!   than the source's [`ApiSource::refresh_ttl`] it refreshes every table
+//!   in the background, one refresh at a time per cache directory in the
+//!   process;
 //! * a file is replaced only once its new version is written (temp file and
 //!   rename), so a refresh that fails keeps the previous data answering, and
-//!   a table not fetched yet has no view and no error.
+//!   a table not fetched yet has an empty view with its columns;
+//! * [`http::ApiHttp`] makes the calls: at most [`http::MAX_CONCURRENT`] at
+//!   once per connection, and an answer that asks to slow down is retried
+//!   with a growing wait.
 //!
-//! The cache is `CUBEJS_GOOGLE_CACHE_DIR` (default `google-cache` in the
-//! server's directory), one subdirectory per connection, named by a hash of
-//! the connection's non-secret settings.
+//! The cache is `CUBEJS_API_CACHE_DIR` (or the older
+//! `CUBEJS_GOOGLE_CACHE_DIR`; default `api-cache` in the server's
+//! directory), one subdirectory per connection, named by a hash of the
+//! connection's settings and credential.
 
 pub mod auth;
+pub mod http;
 #[cfg(feature = "ga4")]
 pub mod ga4;
 #[cfg(feature = "youtube")]
@@ -47,24 +54,36 @@ pub use ga4::{Ga4Config, Ga4Source};
 #[cfg(feature = "youtube")]
 pub use youtube::{YoutubeConfig, YoutubeSource};
 
-/// The least time between two refreshes of a connection's tables.
-pub const GOOGLE_REFRESH_TTL: Duration = Duration::from_secs(3600);
-
 /// After a refresh that failed, the least time before the next one starts
-/// on its own: a refused property is not asked again on every query.
-pub const GOOGLE_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
+/// on its own: a refused account is not asked again on every query.
+pub const API_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
-/// How long a connection test (the form's **Test**) waits for Google.
-pub const GOOGLE_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long a connection test (the form's **Test**) waits for the platform.
+pub const API_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// The cache root: `CUBEJS_GOOGLE_CACHE_DIR` from `env`, else from the
-/// process, else `google-cache` in the working directory.
+/// The cache root: `CUBEJS_API_CACHE_DIR`, else the older
+/// `CUBEJS_GOOGLE_CACHE_DIR` (each from `env`, else from the process); else
+/// `api-cache` in the working directory, or `google-cache` there when only
+/// that one exists (a server whose cache predates the rename keeps it).
 pub fn cache_root(env: &dyn EnvSource) -> PathBuf {
-    env.get("CUBEJS_GOOGLE_CACHE_DIR")
-        .or_else(|| std::env::var("CUBEJS_GOOGLE_CACHE_DIR").ok())
-        .map(|v| v.trim().to_string())
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| PathBuf::from("google-cache"), PathBuf::from)
+    const VARS: [&str; 2] = ["CUBEJS_API_CACHE_DIR", "CUBEJS_GOOGLE_CACHE_DIR"];
+    let set = |v: Option<String>| {
+        v.map(|v| v.trim().to_string())
+            .filter(|v| !v.is_empty())
+    };
+    if let Some(dir) = VARS
+        .iter()
+        .find_map(|var| set(env.get(var)))
+        .or_else(|| VARS.iter().find_map(|var| set(std::env::var(var).ok())))
+    {
+        return PathBuf::from(dir);
+    }
+    let (new, old) = (Path::new("api-cache"), Path::new("google-cache"));
+    if !new.exists() && old.is_dir() {
+        old.to_path_buf()
+    } else {
+        new.to_path_buf()
+    }
 }
 
 /// `root/<hex SHA-256 of identity>`; `identity` is the connection's
@@ -77,11 +96,19 @@ pub fn connection_cache_dir(root: &Path, identity: &str) -> PathBuf {
     root.join(hex)
 }
 
-/// A Google API read as tables.
+/// A platform's API read as tables.
 #[async_trait]
-pub trait GoogleSource: Send + Sync + 'static {
+pub trait ApiSource: Send + Sync + 'static {
     /// The schema of the views (`ga4`).
     fn schema(&self) -> &'static str;
+    /// The platform's name in messages (`Google Analytics`); the schema by
+    /// default.
+    fn service_name(&self) -> &'static str {
+        self.schema()
+    }
+    /// The least time between two refreshes of the connection's tables
+    /// (the age of the newest file that starts the next one).
+    fn refresh_ttl(&self) -> Duration;
     /// Every table, in the order they are fetched.
     fn tables(&self) -> &'static [&'static str];
     /// `table`'s columns, (name, DuckDB type), as its file has them: the
@@ -98,7 +125,7 @@ pub trait GoogleSource: Send + Sync + 'static {
 }
 
 fn store_error(e: impl std::fmt::Display) -> DriverError {
-    DriverError::Query(format!("Google cache: {e}"))
+    DriverError::Query(format!("API cache: {e}"))
 }
 
 /// Text in single quotes for DuckDB.
@@ -390,13 +417,13 @@ fn claim_refresh(dir: &Path) -> Option<RefreshClaim> {
 
 /// Fetches every table of `source`. A table that fails keeps its previous
 /// file and is logged; the others go on. The error is the first failure.
-async fn refresh_tables<S: GoogleSource>(source: &S, store: &TableStore) -> Result<()> {
+async fn refresh_tables<S: ApiSource>(source: &S, store: &TableStore) -> Result<()> {
     let mut first: Option<DriverError> = None;
     for table in source.tables() {
         if let Err(e) = source.fetch(table, store).await {
             log::warn!(
-                "Google {}: {}.{table} not refreshed, the previous data stays: {e}",
-                source.schema(),
+                "{}: {}.{table} not refreshed, the previous data stays: {e}",
+                source.service_name(),
                 source.schema()
             );
             first.get_or_insert(e);
@@ -414,8 +441,8 @@ async fn refresh_tables<S: GoogleSource>(source: &S, store: &TableStore) -> Resu
     }
 }
 
-/// A [`GoogleSource`] served by DuckDB views over its Parquet files.
-pub struct GoogleDriver<S: GoogleSource> {
+/// An [`ApiSource`] served by DuckDB views over its Parquet files.
+pub struct ApiDriver<S: ApiSource> {
     source: Arc<S>,
     store: TableStore,
     duck: DuckDbDriver,
@@ -426,20 +453,20 @@ pub struct GoogleDriver<S: GoogleSource> {
     /// Whether the DuckDB reads only this connection's cache directory
     /// ([`Self::confine`]).
     confined: std::sync::atomic::AtomicBool,
-    /// How long [`Driver::test_connection`] waits for Google.
+    /// How long [`Driver::test_connection`] waits for the platform.
     probe_timeout: Duration,
 }
 
-impl<S: GoogleSource> std::fmt::Debug for GoogleDriver<S> {
+impl<S: ApiSource> std::fmt::Debug for ApiDriver<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("GoogleDriver")
+        f.debug_struct("ApiDriver")
             .field("schema", &self.source.schema())
             .field("cache_dir", &self.store.dir())
             .finish_non_exhaustive()
     }
 }
 
-impl<S: GoogleSource> GoogleDriver<S> {
+impl<S: ApiSource> ApiDriver<S> {
     /// The driver; the first refresh starts at once when one is due (no
     /// files yet, or old ones), in the background.
     pub fn new(source: S) -> Result<Self> {
@@ -464,7 +491,7 @@ impl<S: GoogleSource> GoogleDriver<S> {
             views: tokio::sync::Mutex::new(HashSet::new()),
             empty_views: std::sync::atomic::AtomicBool::new(false),
             confined: std::sync::atomic::AtomicBool::new(false),
-            probe_timeout: GOOGLE_PROBE_TIMEOUT,
+            probe_timeout: API_PROBE_TIMEOUT,
         })
     }
 
@@ -501,15 +528,16 @@ impl<S: GoogleSource> GoogleDriver<S> {
     }
 
     /// Whether the tables are due a refresh: the newest file is older than
-    /// [`GOOGLE_REFRESH_TTL`] (or there is none), and no refresh failed in
-    /// the last [`GOOGLE_RETRY_AFTER`].
+    /// the source's [`ApiSource::refresh_ttl`] (or there is none), and no refresh failed in
+    /// the last [`API_RETRY_AFTER`].
     fn refresh_due(&self) -> bool {
+        let ttl = self.source.refresh_ttl();
         let stale = self
             .newest_file()
-            .is_none_or(|t| t.elapsed().map_or(true, |age| age >= GOOGLE_REFRESH_TTL));
+            .is_none_or(|t| t.elapsed().map_or(true, |age| age >= ttl));
         let failed_recently = lock(&FAILED_AT)
             .get(self.store.dir())
-            .is_some_and(|(at, _)| at.elapsed() < GOOGLE_RETRY_AFTER);
+            .is_some_and(|(at, _)| at.elapsed() < API_RETRY_AFTER);
         stale && !failed_recently
     }
 
@@ -528,7 +556,7 @@ impl<S: GoogleSource> GoogleDriver<S> {
             // A task of its own, so a panic is logged like a failure.
             let run = tokio::spawn(async move { refresh_tables(&*source, &store).await });
             if let Err(e) = run.await {
-                log::warn!("Google refresh failed: {e}");
+                log::warn!("API refresh failed: {e}");
             }
         });
     }
@@ -573,7 +601,7 @@ impl<S: GoogleSource> GoogleDriver<S> {
                 .map_err(|e| store_error(format!("cannot load DuckDB's parquet extension: {e}")))?;
         }
         if let Err(e) = self.run("LOAD json").await {
-            log::debug!("Google {}: DuckDB's json extension not loaded: {e}", self.source.schema());
+            log::debug!("{}: DuckDB's json extension not loaded: {e}", self.source.service_name());
         }
         for sql in [
             format!("SET allowed_directories = [{}]", literal(&dir)),
@@ -642,7 +670,10 @@ impl<S: GoogleSource> GoogleDriver<S> {
                 Ok(_) => {
                     made.insert(table.to_string());
                 }
-                Err(e) => log::warn!("Google {schema}: {schema}.{table} cannot be read: {e}")
+                Err(e) => log::warn!(
+                    "{}: {schema}.{table} cannot be read: {e}",
+                    self.source.service_name()
+                ),
             }
         }
         self.empty_views.store(true, Ordering::SeqCst);
@@ -651,13 +682,13 @@ impl<S: GoogleSource> GoogleDriver<S> {
 }
 
 #[async_trait]
-impl<S: GoogleSource> Driver for GoogleDriver<S> {
+impl<S: ApiSource> Driver for ApiDriver<S> {
     fn config(&self) -> &DriverConfig {
         self.source.driver_config()
     }
 
-    /// One live request to Google (the form's **Test**), waiting at most
-    /// [`GOOGLE_PROBE_TIMEOUT`]; then starts the first refresh when one is
+    /// One live request to the platform (the form's **Test**), waiting at most
+    /// [`API_PROBE_TIMEOUT`]; then starts the first refresh when one is
     /// due. A failed refresh's backoff is left as it is.
     async fn test_connection(&self) -> Result<()> {
         match tokio::time::timeout(self.probe_timeout, self.source.probe()).await {
@@ -666,7 +697,8 @@ impl<S: GoogleSource> Driver for GoogleDriver<S> {
                 return Err(DriverError::Connection {
                     pool_name: self.source.schema().to_string(),
                     message: format!(
-                        "Google did not answer in {} s",
+                        "{} did not answer in {} s",
+                        self.source.service_name(),
                         self.probe_timeout.as_secs_f64()
                     ),
                 })
@@ -676,7 +708,7 @@ impl<S: GoogleSource> Driver for GoogleDriver<S> {
         Ok(())
     }
 
-    /// Never asks Google (probes are frequent and anyone may call them, and
+    /// Never asks the platform (probes are frequent and anyone may call them, and
     /// each request spends the API's quota): the local DuckDB answers. A
     /// failed last refresh is a note, not a failure: the previous data
     /// still answers queries.

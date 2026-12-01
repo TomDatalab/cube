@@ -58,7 +58,7 @@ pub use pinot::{PinotConfig, PinotDriver};
 pub mod athena;
 #[cfg(feature = "mysqlauroraserverless")]
 pub mod mysql_aurora_serverless;
-#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless", feature = "minio", feature = "google")))]
+#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless", feature = "minio", feature = "api")))]
 mod aws_test_server;
 #[cfg(feature = "dremio")]
 pub mod dremio;
@@ -72,14 +72,14 @@ pub mod duckdb;
 pub mod minio;
 #[cfg(feature = "minio")]
 pub use minio::{MinioConfig, MinioDriver};
-#[cfg(feature = "google")]
-pub mod google;
+#[cfg(feature = "api")]
+pub mod api;
 #[cfg(feature = "ga4")]
-pub use google::{Ga4Config, Ga4Source};
+pub use api::{Ga4Config, Ga4Source};
 #[cfg(feature = "youtube")]
-pub use google::{YoutubeConfig, YoutubeSource};
-#[cfg(feature = "google")]
-pub use google::{GoogleDriver, GoogleSource, TableStore};
+pub use api::{YoutubeConfig, YoutubeSource};
+#[cfg(feature = "api")]
+pub use api::{ApiDriver, ApiSource, TableStore};
 
 #[cfg(feature = "cratedb")]
 pub mod crate_db;

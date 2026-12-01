@@ -25,7 +25,7 @@
 //! | `CUBEJS_DB_GA4_DAYS` | `90` | days of history read the first time |
 //! | `CUBEJS_DB_GA4_API_URL` | `https://analyticsdata.googleapis.com` | |
 //! | `CUBEJS_DB_GOOGLE_TOKEN_URL` | the key's `token_uri` | |
-//! | `CUBEJS_GOOGLE_CACHE_DIR` | `google-cache` | |
+//! | `CUBEJS_API_CACHE_DIR` | `api-cache` | (`CUBEJS_GOOGLE_CACHE_DIR` also read) |
 //!
 //! The service account's e-mail must be a Viewer of the property.
 
@@ -36,7 +36,7 @@ use async_trait::async_trait;
 use serde_json::{json, Value};
 
 use super::auth::{parse_service_account, ServiceAccount, TokenProvider};
-use super::{cache_root, connection_cache_dir, GoogleSource, TableStore};
+use super::{cache_root, connection_cache_dir, ApiSource, TableStore};
 use crate::config::{data_sources, env_key, DriverConfig, EnvSource};
 use crate::error::{DriverError, Result};
 
@@ -263,7 +263,7 @@ pub fn refresh_window(
     }
 }
 
-/// The GA4 Data API as a [`GoogleSource`].
+/// The GA4 Data API as an [`ApiSource`].
 pub struct Ga4Source {
     config: Ga4Config,
     client: reqwest::Client,
@@ -403,9 +403,18 @@ impl Ga4Source {
 }
 
 #[async_trait]
-impl GoogleSource for Ga4Source {
+impl ApiSource for Ga4Source {
     fn schema(&self) -> &'static str {
         "ga4"
+    }
+
+    fn service_name(&self) -> &'static str {
+        "Google Analytics"
+    }
+
+    /// An hour.
+    fn refresh_ttl(&self) -> Duration {
+        Duration::from_secs(3600)
     }
 
     fn tables(&self) -> &'static [&'static str] {

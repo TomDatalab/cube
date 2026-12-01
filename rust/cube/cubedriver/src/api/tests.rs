@@ -85,10 +85,10 @@ fn config(env: &HashMap<String, String>) -> Result<Ga4Config> {
 }
 
 #[cfg(feature = "ga4")]
-fn driver(endpoint: &str, cache: &Path) -> GoogleDriver<Ga4Source> {
+fn driver(endpoint: &str, cache: &Path) -> ApiDriver<Ga4Source> {
     let env = env_for(endpoint, cache);
     // No refresh until the test asks: the tests count the requests.
-    GoogleDriver::idle(Ga4Source::new(config(&env).unwrap())).unwrap()
+    ApiDriver::idle(Ga4Source::new(config(&env).unwrap())).unwrap()
 }
 
 /// What the fake answers: `phase` 0 the first data, 1 changed values,
@@ -222,7 +222,7 @@ fn report_requests(server: &MockServer) -> Vec<Value> {
 }
 
 #[cfg(feature = "ga4")]
-async fn scalar(driver: &GoogleDriver<Ga4Source>, sql: &str) -> Value {
+async fn scalar(driver: &ApiDriver<Ga4Source>, sql: &str) -> Value {
     let result = driver
         .query(sql, &[], &QueryOptions::default())
         .await
@@ -778,7 +778,7 @@ async fn the_factory_builds_ga4() {
 
 /// Waits until `driver`'s `daily` file exists and no refresh runs.
 #[cfg(feature = "ga4")]
-async fn wait_for_first_refresh(driver: &GoogleDriver<Ga4Source>) {
+async fn wait_for_first_refresh(driver: &ApiDriver<Ga4Source>) {
     let deadline = Instant::now() + Duration::from_secs(30);
     while !(driver.store().has("devices") && !lock(&REFRESHING).contains(driver.store().dir())) {
         assert!(Instant::now() < deadline, "the first refresh never ended");
@@ -792,7 +792,7 @@ async fn ga4_new_driver_starts_the_first_refresh() {
     let server = serve(Fake::new()).await;
     let cache = scratch_dir();
     let env = env_for(&server.endpoint, &cache);
-    let driver = GoogleDriver::new(Ga4Source::new(config(&env).unwrap())).unwrap();
+    let driver = ApiDriver::new(Ga4Source::new(config(&env).unwrap())).unwrap();
     // No query: creating it was enough.
     wait_for_first_refresh(&driver).await;
     assert_eq!(
@@ -991,8 +991,8 @@ async fn ga4_test_connection_times_out_against_a_hanging_google() {
     assert!(!err.contains("PRIVATE KEY"), "{err}");
     // The default is 30 s.
     let other = self::driver(&endpoint, &cache);
-    assert_eq!(other.test_connection_timeout(), GOOGLE_PROBE_TIMEOUT);
-    assert_eq!(GOOGLE_PROBE_TIMEOUT, Duration::from_secs(30));
+    assert_eq!(other.test_connection_timeout(), API_PROBE_TIMEOUT);
+    assert_eq!(API_PROBE_TIMEOUT, Duration::from_secs(30));
     hanging.abort();
     driver.release().await.unwrap();
     other.release().await.unwrap();
@@ -1103,7 +1103,7 @@ async fn ga4_duckdb_reads_only_its_own_cache_dir() {
 #[cfg(feature = "youtube")]
 mod youtube {
     use super::*;
-    use crate::google::youtube::{duration_seconds, YoutubeConfig, YoutubeSource};
+    use crate::api::youtube::{duration_seconds, YoutubeConfig, YoutubeSource};
     use chrono::NaiveDate;
 
     const API_KEY: &str = "AIza-test-api-key-0123456789";
@@ -1372,14 +1372,14 @@ mod youtube {
     }
 
     /// No refresh until the test asks; collecting on `day0()`, at noon.
-    fn yt_driver(env: &HashMap<String, String>) -> GoogleDriver<YoutubeSource> {
-        let driver = GoogleDriver::idle(YoutubeSource::new(yt_config(env).unwrap())).unwrap();
+    fn yt_driver(env: &HashMap<String, String>) -> ApiDriver<YoutubeSource> {
+        let driver = ApiDriver::idle(YoutubeSource::new(yt_config(env).unwrap())).unwrap();
         driver.source().set_today(Some(day0()));
         driver.source().set_now(Some(at(day0(), 12)));
         driver
     }
 
-    async fn yt_scalar(driver: &GoogleDriver<YoutubeSource>, sql: &str) -> Value {
+    async fn yt_scalar(driver: &ApiDriver<YoutubeSource>, sql: &str) -> Value {
         let result = driver
             .query(sql, &[], &QueryOptions::default())
             .await
@@ -1690,7 +1690,7 @@ mod youtube {
     }
 
     /// `video_daily`'s rows of `video` and their sum of views.
-    async fn video_rows(driver: &GoogleDriver<YoutubeSource>, video: &str) -> (i64, i64) {
+    async fn video_rows(driver: &ApiDriver<YoutubeSource>, video: &str) -> (i64, i64) {
         let result = driver
             .query(
                 &format!(
@@ -2027,7 +2027,7 @@ mod youtube {
         assert_no_secret(&shown);
         let source = YoutubeSource::new(config);
         assert_no_secret(&format!("{source:?}"));
-        let driver = GoogleDriver::idle(source).unwrap();
+        let driver = ApiDriver::idle(source).unwrap();
         assert_no_secret(&format!("{driver:?}"));
         let path = driver.store().dir().to_string_lossy().to_string();
         assert_no_secret(&path);

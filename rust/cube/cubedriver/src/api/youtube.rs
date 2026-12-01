@@ -42,7 +42,7 @@
 //! | `CUBEJS_DB_YOUTUBE_API_URL` | `https://www.googleapis.com` | |
 //! | `CUBEJS_DB_YOUTUBE_ANALYTICS_URL` | `https://youtubeanalytics.googleapis.com` | |
 //! | `CUBEJS_DB_GOOGLE_TOKEN_URL` | `https://oauth2.googleapis.com/token` | |
-//! | `CUBEJS_GOOGLE_CACHE_DIR` | `google-cache` | |
+//! | `CUBEJS_API_CACHE_DIR` | `api-cache` | (`CUBEJS_GOOGLE_CACHE_DIR` also read) |
 //!
 //! The API key goes in the `X-Goog-Api-Key` header, never in a URL.
 
@@ -56,7 +56,7 @@ use futures::StreamExt;
 use serde_json::Value;
 
 use super::auth::{RefreshTokenProvider, DEFAULT_TOKEN_URI};
-use super::{cache_root, connection_cache_dir, GoogleSource, TableStore};
+use super::{cache_root, connection_cache_dir, ApiSource, TableStore};
 use crate::config::{data_sources, env_key, DriverConfig, EnvSource};
 use crate::error::{DriverError, Result};
 
@@ -415,7 +415,7 @@ type VideoAnswer = std::result::Result<Vec<Vec<Value>>, ApiError>;
 /// A list fetched for one table and reused by the next ones for a while.
 type Memo = tokio::sync::Mutex<Option<(Instant, Arc<Vec<Value>>)>>;
 
-/// The YouTube APIs as a [`GoogleSource`].
+/// The YouTube APIs as an [`ApiSource`].
 pub struct YoutubeSource {
     config: YoutubeConfig,
     client: reqwest::Client,
@@ -1070,9 +1070,19 @@ impl YoutubeSource {
 }
 
 #[async_trait]
-impl GoogleSource for YoutubeSource {
+impl ApiSource for YoutubeSource {
     fn schema(&self) -> &'static str {
         "youtube"
+    }
+
+    fn service_name(&self) -> &'static str {
+        "YouTube"
+    }
+
+    /// An hour: the Data API tables have their own 6-hour gate and the
+    /// Analytics ones a daily one ([`PUBLIC_REFRESH`]).
+    fn refresh_ttl(&self) -> Duration {
+        Duration::from_secs(3600)
     }
 
     /// The public tables, and the Analytics ones with OAuth.
