@@ -342,6 +342,27 @@ impl Driver for FederatedDriver {
         Ok(())
     }
 
+    /// Every source's health check; the notes of the degraded ones, joined.
+    async fn health_check(&self) -> Result<Option<String>> {
+        let mut notes = Vec::new();
+        for connection in &self.sources {
+            let result = match self.child(connection).await {
+                Ok(driver) => driver.health_check().await,
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(None) => {}
+                Ok(Some(note)) => notes.push(format!("{connection}: {note}")),
+                Err(e) => {
+                    return Err(own_message(e).unwrap_or_else(|e| {
+                        DriverError::Query(format!("Federação: a conexão {connection} falhou: {e}"))
+                    }))
+                }
+            }
+        }
+        Ok((!notes.is_empty()).then(|| notes.join("; ")))
+    }
+
     async fn query(
         &self,
         sql: &str,

@@ -36,6 +36,15 @@ pub trait Driver: Send + Sync {
     /// Checks that the database is reachable with the configured credentials.
     async fn test_connection(&self) -> Result<()>;
 
+    /// The check of the health probes (`/readyz`, `/livez`), which anyone
+    /// may call often: `Ok(None)` healthy, `Ok(Some(note))` up but degraded
+    /// (the note says why), `Err` down. By default
+    /// [`Self::test_connection`]; a driver whose test spends a remote API's
+    /// quota answers from local state instead.
+    async fn health_check(&self) -> Result<Option<String>> {
+        self.test_connection().await.map(|()| None)
+    }
+
     /// Executes `sql` with positional `params` and returns all rows.
     async fn query(
         &self,

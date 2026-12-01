@@ -18,12 +18,17 @@
 //! day stored, replacing those days (so days with no refresh leave no gap).
 //! Analytics reports are of the channel that owns the refresh token
 //! (`ids=channel==MINE`). Analytics data changes once a day, so the two
-//! Analytics tables are fetched at most once a day (the public ones every
-//! refresh). `video_daily` asks only for the videos with views in the
-//! window (one "top videos" report, at most [`TOP_VIDEOS`]), one request
-//! each, and merges by (video_id, day): a video refused with 403 (not the
-//! token owner's) is skipped, and one that fails otherwise keeps its
-//! previous rows while the others are stored.
+//! Analytics tables are fetched at most once a day. The public tables are
+//! fetched at most every [`PUBLIC_REFRESH`] (the Data API's daily quota of
+//! 10 000 units is the project's, shared with every other use), and
+//! `video_stats` also on the first refresh of a new day, so it keeps one row
+//! per video and day. `video_daily` asks only for the videos with views in
+//! the window (one "top videos" report, at most [`TOP_VIDEOS`]), plus those
+//! that failed last time, one request each, and merges by (video_id, day):
+//! a video with no row stored yet is asked from its publication (as on the
+//! first fetch); a video refused with 403 (not the token owner's) is
+//! skipped, and one that fails otherwise keeps its previous rows while the
+//! others are stored, and is asked again on the next day's fetch.
 //!
 //! # Configuration
 //!
@@ -73,6 +78,9 @@ const REUSE_FOR: Duration = Duration::from_secs(10 * 60);
 /// Videos of the "top videos" report, the most it gives: the videos whose
 /// `video_daily` rows are asked for.
 pub const TOP_VIDEOS: usize = 200;
+/// The least time between two fetches of a public table (`channels`,
+/// `videos`, `video_stats`): each costs Data API quota.
+pub const PUBLIC_REFRESH: Duration = Duration::from_secs(6 * 3600);
 /// Analytics requests in flight at once for `video_daily`.
 const ANALYTICS_PARALLEL: usize = 4;
 const POOL_NAME: &str = "youtube";
@@ -416,8 +424,10 @@ pub struct YoutubeSource {
     channels: Memo,
     /// `videos.list` items of their uploads.
     videos: Memo,
-    /// The day of collection, when set (tests); else today in UTC.
+    /// The day of collection, when set (tests); else [`Self::now`]'s day.
     today: std::sync::Mutex<Option<NaiveDate>>,
+    /// The time, when set (tests); else the clock's.
+    now: std::sync::Mutex<Option<chrono::DateTime<chrono::Utc>>>,
 }
 
 impl std::fmt::Debug for YoutubeSource {
@@ -450,6 +460,7 @@ impl YoutubeSource {
             channels: Memo::default(),
             videos: Memo::default(),
             today: std::sync::Mutex::new(None),
+            now: std::sync::Mutex::new(None),
         }
     }
 
@@ -462,8 +473,17 @@ impl YoutubeSource {
         *super::lock(&self.today) = day;
     }
 
+    /// Sets the time (`None`: the clock's), for tests.
+    pub fn set_now(&self, now: Option<chrono::DateTime<chrono::Utc>>) {
+        *super::lock(&self.now) = now;
+    }
+
+    fn now(&self) -> chrono::DateTime<chrono::Utc> {
+        super::lock(&self.now).unwrap_or_else(chrono::Utc::now)
+    }
+
     fn today(&self) -> NaiveDate {
-        super::lock(&self.today).unwrap_or_else(|| chrono::Utc::now().date_naive())
+        super::lock(&self.today).unwrap_or_else(|| self.now().date_naive())
     }
 
     /// One Data API GET of `{api}/youtube/v3/{resource}`.
@@ -733,9 +753,64 @@ impl YoutubeSource {
             .max(floor)
     }
 
+    /// Where a public `table` notes when it was last fetched: the time
+    /// (RFC 3339) and the day of collection, one per line.
+    fn public_marker(store: &TableStore, table: &str) -> PathBuf {
+        store.dir().join(format!("{table}.fetched_at"))
+    }
+
+    /// Whether the public `table` is due: never fetched, or last fetched
+    /// [`PUBLIC_REFRESH`] ago or more (or that far in the future: a clock
+    /// set back); `video_stats` also when the day of collection changed.
+    fn public_due(&self, store: &TableStore, table: &str) -> bool {
+        if !store.has(table) {
+            return true;
+        }
+        let Ok(marker) = std::fs::read_to_string(Self::public_marker(store, table)) else {
+            return true;
+        };
+        let mut lines = marker.lines();
+        let at = lines
+            .next()
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t.trim()).ok());
+        let day = lines.next().map(str::trim).unwrap_or("");
+        let Some(at) = at else {
+            return true;
+        };
+        let since = (self.now() - at.with_timezone(&chrono::Utc)).abs();
+        let limit = chrono::Duration::seconds(PUBLIC_REFRESH.as_secs() as i64);
+        since >= limit
+            || (table == "video_stats" && day != self.today().format("%Y-%m-%d").to_string())
+    }
+
+    fn mark_public(&self, store: &TableStore, table: &str) {
+        let marker = format!(
+            "{}\n{}\n",
+            self.now().to_rfc3339(),
+            self.today().format("%Y-%m-%d")
+        );
+        if let Err(e) = std::fs::write(Self::public_marker(store, table), marker) {
+            log::warn!("YouTube: youtube.{table}: the time of the fetch is not noted: {e}");
+        }
+    }
+
+    /// A public table, when due ([`Self::public_due`]).
+    async fn fetch_public(&self, table: &str, store: &TableStore) -> Result<()> {
+        if !self.public_due(store, table) {
+            return Ok(());
+        }
+        match table {
+            "channels" => self.fetch_channels(store).await?,
+            "videos" => self.fetch_videos(store).await?,
+            _ => self.fetch_video_stats(store).await?,
+        }
+        self.mark_public(store, table);
+        Ok(())
+    }
+
     async fn fetch_channels(&self, store: &TableStore) -> Result<()> {
         let items = self.channel_items(true).await?;
-        let now = Value::String(chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string());
+        let now = Value::String(self.now().format("%Y-%m-%d %H:%M:%S").to_string());
         let rows = items
             .iter()
             .map(|c| {
@@ -861,11 +936,47 @@ impl YoutubeSource {
         Ok(())
     }
 
+    /// Where `video_daily` notes the videos whose last fetch failed (not
+    /// with 403), one id per line: they are asked again next time.
+    fn retry_marker(store: &TableStore) -> PathBuf {
+        store.dir().join("video_daily.retry")
+    }
+
+    fn videos_to_retry(store: &TableStore) -> Vec<String> {
+        std::fs::read_to_string(Self::retry_marker(store))
+            .map(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn note_retry(store: &TableStore, ids: &[String]) {
+        let marker = Self::retry_marker(store);
+        let written = if ids.is_empty() {
+            match std::fs::remove_file(&marker) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+                _ => Ok(()),
+            }
+        } else {
+            std::fs::write(&marker, ids.join("\n") + "\n")
+        };
+        if let Err(e) = written {
+            log::warn!("YouTube: youtube.video_daily: the videos to ask again are not noted: {e}");
+        }
+    }
+
     /// The days of each video with views in the window (one "top videos"
-    /// report), from its publication or the window's start, merged by
-    /// (video_id, day). A video refused with 403 is not the token owner's
-    /// and is skipped; one that fails otherwise keeps its previous rows,
-    /// and the others are stored all the same.
+    /// report) and of those that failed last time, merged by (video_id,
+    /// day): from the window's start for a video with rows stored, else
+    /// from its publication (at most [`ANALYTICS_FIRST_DAYS`] ago), as the
+    /// first fetch asks, so a video whose first fetch failed is backfilled.
+    /// A video refused with 403 is not the token owner's and is skipped;
+    /// one that fails otherwise keeps its previous rows, is noted to be
+    /// asked again, and the others are stored all the same.
     async fn fetch_video_daily(&self, store: &TableStore) -> Result<()> {
         if self.fetched_today(store, "video_daily") {
             return Ok(());
@@ -873,10 +984,16 @@ impl YoutubeSource {
         let today = self.today();
         let columns = analytics_columns(true);
         let newest = store.max_date("video_daily", "day").await?;
-        let start = self
-            .analytics_start(newest, self.oldest_channel().await?)
-            .min(today);
-        let active = self.active_videos(start, today).await?;
+        let oldest = self.oldest_channel().await?;
+        let start = self.analytics_start(newest, oldest).min(today);
+        let first_start = self.analytics_start(None, oldest).min(today);
+        let stored = store.distinct("video_daily", "video_id").await?;
+        let mut active = self.active_videos(start, today).await?;
+        for id in Self::videos_to_retry(store) {
+            if !active.contains(&id) {
+                active.push(id);
+            }
+        }
         // Publication days, to ask no days before a video existed.
         let published: std::collections::HashMap<String, NaiveDate> = self
             .video_items(false)
@@ -891,9 +1008,14 @@ impl YoutubeSource {
         let wanted: Vec<(String, NaiveDate)> = active
             .into_iter()
             .map(|id| {
+                let base = if stored.contains(&id) {
+                    start
+                } else {
+                    first_start
+                };
                 let from = published
                     .get(&id)
-                    .map_or(start, |p| (*p).max(start))
+                    .map_or(base, |p| (*p).max(base))
                     .min(today);
                 (id, from)
             })
@@ -910,13 +1032,17 @@ impl YoutubeSource {
         let mut rows = Vec::new();
         let mut not_owned = 0usize;
         let mut failed: Vec<DriverError> = Vec::new();
-        for (_, answer) in answers {
+        let mut failed_ids: Vec<String> = Vec::new();
+        for (id, answer) in answers {
             match answer {
                 Ok(video_rows) => rows.extend(video_rows),
                 Err(ApiError {
                     status: Some(403), ..
                 }) => not_owned += 1,
-                Err(e) => failed.push(e.error),
+                Err(e) => {
+                    failed.push(e.error);
+                    failed_ids.push(id);
+                }
             }
         }
         if not_owned > 0 {
@@ -931,6 +1057,7 @@ impl YoutubeSource {
         store
             .merge_by_keys("video_daily", &["video_id", "day"], &columns, rows)
             .await?;
+        Self::note_retry(store, &failed_ids);
         if let Some(first) = failed.first() {
             log::warn!(
                 "YouTube: youtube.video_daily: {} of {asked} videos not refreshed, their previous rows stay: {first}",
@@ -970,9 +1097,7 @@ impl GoogleSource for YoutubeSource {
 
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()> {
         match table {
-            "channels" => self.fetch_channels(store).await,
-            "videos" => self.fetch_videos(store).await,
-            "video_stats" => self.fetch_video_stats(store).await,
+            "channels" | "videos" | "video_stats" => self.fetch_public(table, store).await,
             "channel_daily" => self.fetch_channel_daily(store).await,
             "video_daily" => self.fetch_video_daily(store).await,
             other => Err(DriverError::Config(format!("YouTube has no table {other}"))),

@@ -331,6 +331,22 @@ async fn ga4_pages_through_rows() {
         .map(|b| b["offset"].as_u64().unwrap())
         .collect();
     assert_eq!(offsets, vec![0, 10, 20]);
+    // Offset paging in a stated order: every dimension, in every request.
+    for body in report_requests(&server) {
+        let dims: Vec<Value> = body["dimensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].clone())
+            .collect();
+        let order: Vec<Value> = body["orderBys"]
+            .as_array()
+            .unwrap_or_else(|| panic!("no orderBys: {body}"))
+            .iter()
+            .map(|o| o["dimension"]["dimensionName"].clone())
+            .collect();
+        assert_eq!(order, dims, "{body}");
+    }
     driver.release().await.unwrap();
     let _ = std::fs::remove_dir_all(&cache);
 }
@@ -915,6 +931,173 @@ fn ga4_cache_dir_depends_on_the_credential() {
     assert!(!path.contains("MII") && !path.contains("cube@p"), "{path}");
 }
 
+/// A server that accepts connections and never answers.
+async fn hanging_endpoint() -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        let mut held = Vec::new();
+        loop {
+            if let Ok((socket, _)) = listener.accept().await {
+                held.push(socket);
+            }
+        }
+    });
+    (format!("http://{addr}"), task)
+}
+
+/// The health probes never ask Google: no request reaches the fake, and a
+/// failed last refresh is a note (no secret in it), not a failure.
+#[cfg(feature = "ga4")]
+#[tokio::test]
+async fn ga4_health_check_never_calls_google() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver(&server.endpoint, &cache);
+    assert_eq!(driver.health_check().await.unwrap(), None);
+    assert!(server.requests().is_empty());
+
+    fake.phase.store(2, Ordering::SeqCst);
+    assert!(driver.refresh_now().await.is_err());
+    let asked = server.requests().len();
+    for _ in 0..5 {
+        let note = driver.health_check().await.unwrap().expect("degraded");
+        assert!(note.contains("500") && note.contains("Internal error"), "{note}");
+        for secret in ["PRIVATE KEY", ACCESS_TOKEN, "MII"] {
+            assert!(!note.contains(secret), "{note}");
+        }
+    }
+    assert_eq!(server.requests().len(), asked);
+    // No background refresh was started by the checks either.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(server.requests().len(), asked);
+    driver.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// The form's Test waits a bounded time for a Google that never answers.
+#[cfg(feature = "ga4")]
+#[tokio::test]
+async fn ga4_test_connection_times_out_against_a_hanging_google() {
+    let (endpoint, hanging) = hanging_endpoint().await;
+    let cache = scratch_dir();
+    let driver = driver(&endpoint, &cache).with_probe_timeout(Duration::from_millis(300));
+    assert_eq!(driver.test_connection_timeout(), Duration::from_millis(300));
+    let started = Instant::now();
+    let err = driver.test_connection().await.unwrap_err().to_string();
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    assert!(err.contains("did not answer"), "{err}");
+    assert!(!err.contains("PRIVATE KEY"), "{err}");
+    // The default is 30 s.
+    let other = self::driver(&endpoint, &cache);
+    assert_eq!(other.test_connection_timeout(), GOOGLE_PROBE_TIMEOUT);
+    assert_eq!(GOOGLE_PROBE_TIMEOUT, Duration::from_secs(30));
+    hanging.abort();
+    driver.release().await.unwrap();
+    other.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// A connection test that succeeds leaves a failed refresh's backoff as it
+/// is: the next query does not start another refresh at once.
+#[cfg(feature = "ga4")]
+#[tokio::test]
+async fn ga4_test_connection_keeps_the_refresh_backoff() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver(&server.endpoint, &cache);
+    fake.phase.store(2, Ordering::SeqCst);
+    assert!(driver.refresh_now().await.is_err());
+    fake.phase.store(0, Ordering::SeqCst);
+    driver.test_connection().await.unwrap();
+    assert!(driver.last_refresh_error().is_some());
+    let asked = report_requests(&server).len();
+    // A query: no refresh, the backoff holds.
+    assert_eq!(
+        as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.daily").await),
+        0
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(report_requests(&server).len(), asked);
+    driver.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// A connection's DuckDB reads only its own cache directory: another
+/// connection's files, by path, glob or `..`, and any other file fail, and
+/// the confinement cannot be lifted; its own views keep working, also after
+/// a refresh replaces their files.
+#[cfg(feature = "ga4")]
+#[tokio::test]
+async fn ga4_duckdb_reads_only_its_own_cache_dir() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache_a = scratch_dir();
+    let cache_b = scratch_dir();
+    let a = driver(&server.endpoint, &cache_a);
+    let b = driver(&server.endpoint, &cache_b);
+    a.refresh_now().await.unwrap();
+    b.refresh_now().await.unwrap();
+    let theirs = a.store().parquet("daily");
+    assert!(theirs.is_file());
+    let b_dir = b.store().dir().to_string_lossy().to_string();
+    let a_dir_name = a.store().dir().file_name().unwrap().to_string_lossy().to_string();
+    let a_root = a.store().dir().parent().unwrap().to_string_lossy().to_string();
+    let csv = cache_b.join("other.csv");
+    std::fs::write(&csv, "x\n1\n").unwrap();
+
+    let refused = [
+        format!("SELECT count(*) FROM read_parquet('{}')", theirs.display()),
+        format!("SELECT count(*) FROM read_parquet('{a_root}/*/daily.parquet')"),
+        format!(
+            "SELECT count(*) FROM read_parquet('{b_dir}/../../{}/{a_dir_name}/daily.parquet')",
+            cache_a.file_name().unwrap().to_string_lossy()
+        ),
+        format!("SELECT count(*) FROM read_csv('{}')", csv.display()),
+        "SELECT count(*) FROM read_csv('/etc/hostname')".to_string(),
+        "SET enable_external_access = true".to_string(),
+        format!("SET allowed_directories = ['{a_root}']"),
+        "SET lock_configuration = false".to_string(),
+    ];
+    for sql in &refused {
+        let result = b.query(sql, &[], &QueryOptions::default()).await;
+        let err = match result {
+            Err(e) => e.to_string(),
+            Ok(r) => panic!("not refused: {sql}: {r:?}"),
+        };
+        // Refused by the confinement, not for want of an extension.
+        assert!(
+            err.contains("Permission") || err.contains("lock") || err.contains("disabled"),
+            "{sql}: {err}"
+        );
+    }
+    // Its own views answer, before and after a refresh rewrites the files.
+    assert_eq!(
+        as_i64(&scalar(&b, "SELECT sum(sessions) FROM ga4.daily").await),
+        150
+    );
+    fake.phase.store(1, Ordering::SeqCst);
+    b.refresh_now().await.unwrap();
+    assert_eq!(
+        as_i64(&scalar(&b, "SELECT sum(sessions) FROM ga4.daily").await),
+        150 - 30 - 40 - 50 + 3000
+    );
+    let structure = b.tables_schema().await.unwrap();
+    assert_eq!(schema_tables(&structure, "ga4").len(), 6);
+    // Its own file by path is allowed.
+    let own = format!(
+        "SELECT count(*) FROM read_parquet('{}')",
+        b.store().parquet("daily").display()
+    );
+    assert_eq!(as_i64(&scalar(&b, &own).await), 5);
+    a.release().await.unwrap();
+    b.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache_a);
+    let _ = std::fs::remove_dir_all(&cache_b);
+}
+
 /// The `youtube` connector against a fake of the token endpoint, the
 /// YouTube Data API v3 and the YouTube Analytics API v2.
 #[cfg(feature = "youtube")]
@@ -1183,10 +1366,16 @@ mod youtube {
         YoutubeConfig::from_env_source(driver, env)
     }
 
-    /// No refresh until the test asks; collecting on `day0()`.
+    /// `day` at `hour`:00 UTC.
+    fn at(day: NaiveDate, hour: u32) -> chrono::DateTime<chrono::Utc> {
+        day.and_hms_opt(hour, 0, 0).unwrap().and_utc()
+    }
+
+    /// No refresh until the test asks; collecting on `day0()`, at noon.
     fn yt_driver(env: &HashMap<String, String>) -> GoogleDriver<YoutubeSource> {
         let driver = GoogleDriver::idle(YoutubeSource::new(yt_config(env).unwrap())).unwrap();
         driver.source().set_today(Some(day0()));
+        driver.source().set_now(Some(at(day0(), 12)));
         driver
     }
 
@@ -1325,6 +1514,8 @@ mod youtube {
         let driver = yt_driver(&yt_env(&server.endpoint, &cache, false));
         driver.refresh_now().await.unwrap();
         fake.phase.store(1, Ordering::SeqCst);
+        // Six hours later (the public tables' least interval).
+        driver.source().set_now(Some(at(day0(), 18)));
         driver.refresh_now().await.unwrap();
 
         // The same day again: replaced, with the newer counts.
@@ -1525,8 +1716,10 @@ mod youtube {
         let videos = requests_to(&server, "/youtube/v3/videos").len();
         assert_eq!(analytics, 4);
 
-        // The same day again: the public tables refresh, Analytics is not asked.
+        // The same day again, six hours later: the public tables refresh,
+        // Analytics is not asked.
         fake.phase.store(1, Ordering::SeqCst);
+        driver.source().set_now(Some(at(day0(), 18)));
         driver.refresh_now().await.unwrap();
         assert_eq!(requests_to(&server, "/v2/reports").len(), analytics);
         assert!(requests_to(&server, "/youtube/v3/videos").len() > videos);
@@ -1638,6 +1831,138 @@ mod youtube {
             ),
             2
         );
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// The public tables are asked at most every six hours (the Data API's
+    /// quota), `video_stats` also on a new day; Analytics once a day.
+    #[tokio::test]
+    async fn youtube_public_tables_at_most_every_six_hours() {
+        let fake = YtFake::new(3);
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, false));
+        let data_api = |server: &MockServer| {
+            server
+                .requests()
+                .iter()
+                .filter(|r| r.target.starts_with("/youtube/v3/"))
+                .count()
+        };
+        driver.source().set_now(Some(at(day0(), 20)));
+        driver.refresh_now().await.unwrap();
+        let first = data_api(&server);
+        assert!(first > 0);
+
+        // Three hours later: nothing asked, the data stays.
+        fake.phase.store(1, Ordering::SeqCst);
+        driver.source().set_now(Some(at(day0(), 23)));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(data_api(&server), first);
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT sum(view_count) FROM youtube.video_stats").await),
+            600
+        );
+
+        // Past midnight, five hours after: only `video_stats`, for the new day.
+        let next = day0() + chrono::Duration::days(1);
+        driver.source().set_today(Some(next));
+        driver.source().set_now(Some(at(next, 1)));
+        driver.refresh_now().await.unwrap();
+        assert!(requests_to(&server, "/youtube/v3/channels").len() == 1);
+        assert!(requests_to(&server, "/youtube/v3/playlistItems").len() == 1);
+        assert_eq!(
+            as_i64(
+                &yt_scalar(
+                    &driver,
+                    "SELECT count(DISTINCT collected_date) FROM youtube.video_stats"
+                )
+                .await
+            ),
+            2
+        );
+        let asked = data_api(&server);
+
+        // Six hours after the full fetch: everything again.
+        driver.source().set_now(Some(at(next, 2)));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(requests_to(&server, "/youtube/v3/channels").len(), 2);
+        assert_eq!(requests_to(&server, "/youtube/v3/playlistItems").len(), 2);
+        assert!(data_api(&server) > asked);
+        // Still one row per video and day.
+        assert_eq!(
+            as_i64(&yt_scalar(&driver, "SELECT count(*) FROM youtube.video_stats").await),
+            6
+        );
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// A video whose first `video_daily` fetch failed is asked from its
+    /// publication on the next day's fetch, even with no views in the
+    /// window, instead of only the last days.
+    #[tokio::test]
+    async fn youtube_video_failing_its_first_fetch_is_backfilled() {
+        let fake = YtFake::new(3);
+        *lock(&fake.failing) = Some(("vid0001".to_string(), 429));
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(video_rows(&driver, "vid0001").await.0, 0);
+        assert_eq!(video_rows(&driver, "vid0000").await.0, 11);
+
+        // The next day it answers, and has no views in the window: asked all
+        // the same (it failed), from its publication (day0 - 17).
+        *lock(&fake.failing) = None;
+        *lock(&fake.active) = Some(vec![0, 2]);
+        let next = day0() + chrono::Duration::days(1);
+        driver.source().set_today(Some(next));
+        driver.source().set_now(Some(at(next, 12)));
+        driver.refresh_now().await.unwrap();
+        assert_eq!(video_rows(&driver, "vid0001").await.0, 19);
+        let starts: Vec<String> = requests_to(&server, "/v2/reports")
+            .into_iter()
+            .filter(|q| q.get("filters").map(String::as_str) == Some("video==vid0001"))
+            .map(|q| q["startDate"].clone())
+            .collect();
+        assert_eq!(
+            starts.last().unwrap(),
+            &YtFake::published(1).format("%Y-%m-%d").to_string()
+        );
+        // The others only from the window (newest - 7): 1 day more each.
+        assert_eq!(video_rows(&driver, "vid0000").await.0, 12);
+
+        // Stored now: the day after, not asked again unless active.
+        let asked = requests_to(&server, "/v2/reports").len();
+        let after = next + chrono::Duration::days(1);
+        driver.source().set_today(Some(after));
+        driver.source().set_now(Some(at(after, 12)));
+        driver.refresh_now().await.unwrap();
+        let again: Vec<HashMap<String, String>> = requests_to(&server, "/v2/reports")
+            .into_iter()
+            .skip(asked)
+            .collect();
+        assert!(again
+            .iter()
+            .all(|q| q.get("filters").map(String::as_str) != Some("video==vid0001")));
+        driver.release().await.unwrap();
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+
+    /// The health probes never ask Google: neither the Data API nor
+    /// Analytics nor the token endpoint.
+    #[tokio::test]
+    async fn youtube_health_check_never_calls_google() {
+        let server = serve(YtFake::new(3)).await;
+        let cache = scratch_dir();
+        let driver = yt_driver(&yt_env(&server.endpoint, &cache, true));
+        for _ in 0..5 {
+            assert_eq!(driver.health_check().await.unwrap(), None);
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert!(server.requests().is_empty());
         driver.release().await.unwrap();
         let _ = std::fs::remove_dir_all(&cache);
     }

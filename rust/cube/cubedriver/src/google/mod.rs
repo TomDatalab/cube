@@ -54,6 +54,9 @@ pub const GOOGLE_REFRESH_TTL: Duration = Duration::from_secs(3600);
 /// on its own: a refused property is not asked again on every query.
 pub const GOOGLE_RETRY_AFTER: Duration = Duration::from_secs(5 * 60);
 
+/// How long a connection test (the form's **Test**) waits for Google.
+pub const GOOGLE_PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// The cache root: `CUBEJS_GOOGLE_CACHE_DIR` from `env`, else from the
 /// process, else `google-cache` in the working directory.
 pub fn cache_root(env: &dyn EnvSource) -> PathBuf {
@@ -165,6 +168,33 @@ impl TableStore {
             .and_then(|r| r.first())
             .and_then(|v| v.as_str())
             .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()))
+    }
+
+    /// The distinct non-null values of `column` in `table`'s file, as text;
+    /// empty without a file.
+    pub async fn distinct(&self, table: &str, column: &str) -> Result<HashSet<String>> {
+        if !self.has(table) {
+            return Ok(HashSet::new());
+        }
+        let duck = DuckDbDriver::new(DuckDbConfig::default())?;
+        let result = duck
+            .query(
+                &format!(
+                    "SELECT DISTINCT CAST({0} AS VARCHAR) FROM read_parquet({1}) WHERE {0} IS NOT NULL",
+                    ident(column),
+                    literal(&self.parquet(table).to_string_lossy())
+                ),
+                &[],
+                &QueryOptions::default(),
+            )
+            .await;
+        let _ = duck.release().await;
+        let result = result.map_err(store_error)?;
+        Ok(result
+            .rows
+            .iter()
+            .filter_map(|r| r.first().and_then(|v| v.as_str()).map(str::to_string))
+            .collect())
     }
 
     /// Replaces `table`'s file with `rows`. `columns` are each column's name
@@ -336,9 +366,10 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 static REFRESHING: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// When each cache directory's last refresh that failed began.
+/// When each cache directory's last refresh that failed ended, and its
+/// first error (secret-free, as every error here is).
 static FAILED_AT: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<PathBuf, Instant>>,
+    std::sync::Mutex<std::collections::HashMap<PathBuf, (Instant, String)>>,
 > = std::sync::LazyLock::new(Default::default);
 
 /// A directory's place in [`REFRESHING`], given back when dropped, so a
@@ -377,7 +408,7 @@ async fn refresh_tables<S: GoogleSource>(source: &S, store: &TableStore) -> Resu
             Ok(())
         }
         Some(e) => {
-            lock(&FAILED_AT).insert(store.dir().to_path_buf(), Instant::now());
+            lock(&FAILED_AT).insert(store.dir().to_path_buf(), (Instant::now(), e.to_string()));
             Err(e)
         }
     }
@@ -392,6 +423,11 @@ pub struct GoogleDriver<S: GoogleSource> {
     /// made (`empty_views`), are empty.
     views: tokio::sync::Mutex<HashSet<String>>,
     empty_views: std::sync::atomic::AtomicBool,
+    /// Whether the DuckDB reads only this connection's cache directory
+    /// ([`Self::confine`]).
+    confined: std::sync::atomic::AtomicBool,
+    /// How long [`Driver::test_connection`] waits for Google.
+    probe_timeout: Duration,
 }
 
 impl<S: GoogleSource> std::fmt::Debug for GoogleDriver<S> {
@@ -427,7 +463,23 @@ impl<S: GoogleSource> GoogleDriver<S> {
             duck,
             views: tokio::sync::Mutex::new(HashSet::new()),
             empty_views: std::sync::atomic::AtomicBool::new(false),
+            confined: std::sync::atomic::AtomicBool::new(false),
+            probe_timeout: GOOGLE_PROBE_TIMEOUT,
         })
+    }
+
+    /// The driver with `timeout` for [`Driver::test_connection`] (tests).
+    pub fn with_probe_timeout(mut self, timeout: Duration) -> Self {
+        self.probe_timeout = timeout;
+        self
+    }
+
+    /// The first error of the last refresh, when it failed (in this
+    /// process, since the last refresh that succeeded).
+    pub fn last_refresh_error(&self) -> Option<String> {
+        lock(&FAILED_AT)
+            .get(self.store.dir())
+            .map(|(_, error)| error.clone())
     }
 
     pub fn source(&self) -> &S {
@@ -457,7 +509,7 @@ impl<S: GoogleSource> GoogleDriver<S> {
             .is_none_or(|t| t.elapsed().map_or(true, |age| age >= GOOGLE_REFRESH_TTL));
         let failed_recently = lock(&FAILED_AT)
             .get(self.store.dir())
-            .is_some_and(|at| at.elapsed() < GOOGLE_RETRY_AFTER);
+            .is_some_and(|(at, _)| at.elapsed() < GOOGLE_RETRY_AFTER);
         stale && !failed_recently
     }
 
@@ -500,6 +552,41 @@ impl<S: GoogleSource> GoogleDriver<S> {
         self.duck.query(sql, &[], &QueryOptions::default()).await
     }
 
+    /// Confines the DuckDB to this connection's cache directory before any
+    /// SQL of a model runs: `read_parquet`, `read_csv`, `ATTACH`, `COPY` and
+    /// the like of any other path fail (another connection's cache among
+    /// them), and the settings are locked so no SQL can lift that. Every
+    /// view reads a file of the directory, so the views keep working,
+    /// including after a refresh replaces their files.
+    async fn confine(&self) -> Result<()> {
+        let mut dir = self.store.dir().to_string_lossy().into_owned();
+        if !dir.ends_with(std::path::MAIN_SEPARATOR) {
+            dir.push(std::path::MAIN_SEPARATOR);
+        }
+        // Extensions load from DuckDB's own directory, which the
+        // confinement closes: `parquet` (the views) is loaded first, and
+        // `json` when it can be (a model's SQL may use it).
+        if self.run("LOAD parquet").await.is_err() {
+            self.run("INSTALL parquet")
+                .await
+                .and(self.run("LOAD parquet").await)
+                .map_err(|e| store_error(format!("cannot load DuckDB's parquet extension: {e}")))?;
+        }
+        if let Err(e) = self.run("LOAD json").await {
+            log::debug!("Google {}: DuckDB's json extension not loaded: {e}", self.source.schema());
+        }
+        for sql in [
+            format!("SET allowed_directories = [{}]", literal(&dir)),
+            "SET enable_external_access = false".to_string(),
+            "SET lock_configuration = true".to_string(),
+        ] {
+            self.run(&sql)
+                .await
+                .map_err(|e| store_error(format!("cannot confine DuckDB to its directory: {e}")))?;
+        }
+        Ok(())
+    }
+
     /// Starts a refresh when due, then makes every table's view: over its
     /// file when it has one, else empty with the table's columns (until the
     /// first refresh writes it, the tree lists it and a query answers no
@@ -509,6 +596,10 @@ impl<S: GoogleSource> GoogleDriver<S> {
         use std::sync::atomic::Ordering;
         self.maybe_refresh();
         let mut made = self.views.lock().await;
+        if !self.confined.load(Ordering::SeqCst) {
+            self.confine().await?;
+            self.confined.store(true, Ordering::SeqCst);
+        }
         let schema = self.source.schema();
         let first = !self.empty_views.load(Ordering::SeqCst);
         if first {
@@ -551,7 +642,7 @@ impl<S: GoogleSource> GoogleDriver<S> {
                 Ok(_) => {
                     made.insert(table.to_string());
                 }
-                Err(e) => log::warn!("Google {schema}: {schema}.{table} cannot be read: {e}"),
+                Err(e) => log::warn!("Google {schema}: {schema}.{table} cannot be read: {e}")
             }
         }
         self.empty_views.store(true, Ordering::SeqCst);
@@ -565,17 +656,39 @@ impl<S: GoogleSource> Driver for GoogleDriver<S> {
         self.source.driver_config()
     }
 
-    /// Probes, and starts the first refresh when the settings work.
+    /// One live request to Google (the form's **Test**), waiting at most
+    /// [`GOOGLE_PROBE_TIMEOUT`]; then starts the first refresh when one is
+    /// due. A failed refresh's backoff is left as it is.
     async fn test_connection(&self) -> Result<()> {
-        self.source.probe().await?;
-        // Access granted now: a refresh refused a moment ago may run.
-        lock(&FAILED_AT).remove(self.store.dir());
+        match tokio::time::timeout(self.probe_timeout, self.source.probe()).await {
+            Ok(result) => result?,
+            Err(_) => {
+                return Err(DriverError::Connection {
+                    pool_name: self.source.schema().to_string(),
+                    message: format!(
+                        "Google did not answer in {} s",
+                        self.probe_timeout.as_secs_f64()
+                    ),
+                })
+            }
+        }
         self.maybe_refresh();
         Ok(())
     }
 
+    /// Never asks Google (probes are frequent and anyone may call them, and
+    /// each request spends the API's quota): the local DuckDB answers. A
+    /// failed last refresh is a note, not a failure: the previous data
+    /// still answers queries.
+    async fn health_check(&self) -> Result<Option<String>> {
+        self.run("SELECT 1").await?;
+        Ok(self
+            .last_refresh_error()
+            .map(|e| format!("the last refresh of {} failed, the previous data stays: {e}", self.source.schema())))
+    }
+
     fn test_connection_timeout(&self) -> Duration {
-        Duration::from_secs(30)
+        self.probe_timeout
     }
 
     async fn query(

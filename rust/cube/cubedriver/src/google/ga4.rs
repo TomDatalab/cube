@@ -367,6 +367,9 @@ impl Ga4Source {
                 "dateRanges": [{ "startDate": start, "endDate": "today" }],
                 "dimensions": report.dimensions.iter().map(|d| json!({ "name": d })).collect::<Vec<_>>(),
                 "metrics": report.metrics.iter().map(|(m, _, _)| json!({ "name": m })).collect::<Vec<_>>(),
+                // Offset paging needs a stable order, else a page may
+                // repeat or skip rows: every dimension, ascending.
+                "orderBys": report.dimensions.iter().map(|d| json!({ "dimension": { "dimensionName": d } })).collect::<Vec<_>>(),
                 "limit": PAGE_LIMIT,
                 "offset": offset,
             });
