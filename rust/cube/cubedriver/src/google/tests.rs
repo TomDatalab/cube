@@ -13,8 +13,26 @@ use crate::aws_test_server::{MockRequest, MockResponse, MockServer};
 const TEST_KEY: &str = include_str!("../../test/fixtures/rsa_test_key.pem");
 const ACCESS_TOKEN: &str = "ya29.fake-access-token";
 
-/// Dates the fake knows, oldest first; a `3daysAgo` request gets the last 3.
-const DATES: &[&str] = &["20261101", "20261102", "20261103", "20261104", "20261105"];
+/// Dates the fake knows, `YYYYMMDD`, oldest first: the last five days up to
+/// today (UTC, as the source counts), so a refresh right after the first
+/// asks for `3daysAgo`, which gets the last 3.
+fn dates() -> Vec<String> {
+    let today = chrono::Utc::now().date_naive();
+    (0..5)
+        .rev()
+        .map(|back| {
+            (today - chrono::Duration::days(back))
+                .format("%Y%m%d")
+                .to_string()
+        })
+        .collect()
+}
+
+/// `dates()[i]` as `YYYY-MM-DD`.
+fn iso(i: usize) -> String {
+    let d = &dates()[i];
+    format!("{}-{}-{}", &d[..4], &d[4..6], &d[6..])
+}
 /// Rows the fake sends at most per page, whatever `limit` asks.
 const FAKE_PAGE: usize = 10;
 
@@ -65,7 +83,8 @@ fn config(env: &HashMap<String, String>) -> Result<Ga4Config> {
 
 fn driver(endpoint: &str, cache: &Path) -> GoogleDriver<Ga4Source> {
     let env = env_for(endpoint, cache);
-    GoogleDriver::new(Ga4Source::new(config(&env).unwrap())).unwrap()
+    // No refresh until the test asks: the tests count the requests.
+    GoogleDriver::idle(Ga4Source::new(config(&env).unwrap())).unwrap()
 }
 
 /// What the fake answers: `phase` 0 the first data, 1 changed values,
@@ -134,10 +153,11 @@ impl Fake {
         }
         let metrics = body["metrics"].as_array().unwrap().len();
         let start = body["dateRanges"][0]["startDate"].as_str().unwrap();
-        let dates: &[&str] = if start == "3daysAgo" {
-            &DATES[2..]
+        let known = dates();
+        let dates: &[String] = if start == "3daysAgo" {
+            &known[2..]
         } else {
-            DATES
+            &known
         };
         // `pages` has five paths a day: 25 rows over three pages.
         let per_day = if dims.iter().any(|d| d == "pagePath") {
@@ -147,7 +167,7 @@ impl Fake {
         };
         let mut all = Vec::new();
         for date in dates {
-            let day_index = DATES.iter().position(|d| d == date).unwrap();
+            let day_index = known.iter().position(|d| d == date).unwrap();
             for k in 0..per_day {
                 let dimension_values: Vec<Value> = dims
                     .iter()
@@ -248,7 +268,7 @@ async fn ga4_fetches_every_table() {
     );
     assert_eq!(
         scalar(&driver, "SELECT CAST(min(date) AS VARCHAR) FROM ga4.daily").await,
-        json!("2026-11-01")
+        json!(iso(0))
     );
     assert_eq!(
         scalar(&driver, "SELECT typeof(date) || ',' || typeof(sessions) || ',' || typeof(conversions) FROM ga4.daily LIMIT 1").await,
@@ -345,7 +365,10 @@ async fn ga4_second_refresh_fetches_three_days_and_merges() {
         as_i64(
             &scalar(
                 &driver,
-                "SELECT sessions FROM ga4.daily WHERE date = DATE '2026-11-02'"
+                &format!(
+                    "SELECT sessions FROM ga4.daily WHERE date = DATE '{}'",
+                    iso(1)
+                )
             )
             .await
         ),
@@ -386,8 +409,13 @@ async fn ga4_403_reaches_test_connection() {
         "{refresh}"
     );
     assert!(!refresh.contains("PRIVATE KEY") && !refresh.contains(ACCESS_TOKEN));
+    // No data: every table is listed, empty, with its columns.
     let structure = driver.tables_schema().await.unwrap();
-    assert!(schema_tables(&structure, "ga4").is_empty());
+    assert_eq!(schema_tables(&structure, "ga4").len(), 6);
+    assert_eq!(
+        as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.daily").await),
+        0
+    );
     driver.release().await.unwrap();
     let _ = std::fs::remove_dir_all(&cache);
 }
@@ -421,7 +449,7 @@ async fn ga4_failed_refresh_keeps_previous() {
 }
 
 #[tokio::test]
-async fn ga4_table_not_fetched_has_no_view() {
+async fn ga4_table_not_fetched_is_empty_with_its_columns() {
     let fake = Arc::new(Fake {
         phase: AtomicUsize::new(0),
         fail_status: 500,
@@ -437,7 +465,36 @@ async fn ga4_table_not_fetched_has_no_view() {
     let structure = driver.tables_schema().await.unwrap();
     assert_eq!(
         schema_tables(&structure, "ga4"),
-        vec!["daily", "devices", "geo", "pages", "traffic_sources"]
+        vec![
+            "daily",
+            "devices",
+            "events",
+            "geo",
+            "pages",
+            "traffic_sources"
+        ]
+    );
+    let events: Vec<String> = structure["ga4"]["events"]
+        .iter()
+        .map(|c| c.name.clone())
+        .collect();
+    // The structure lists them by name.
+    assert_eq!(
+        events,
+        vec!["date", "eventCount", "eventName", "totalUsers"]
+    );
+    assert_eq!(
+        scalar(
+            &driver,
+            "SELECT typeof(date) || ',' || typeof(eventCount) FROM \
+             (SELECT * FROM ga4.events UNION ALL SELECT DATE '2026-01-01', 'x', 1, 1)"
+        )
+        .await,
+        json!("DATE,BIGINT")
+    );
+    assert_eq!(
+        as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.events").await),
+        0
     );
     assert_eq!(
         as_i64(&scalar(&driver, "SELECT sum(sessions) FROM ga4.daily").await),
@@ -452,13 +509,14 @@ async fn ga4_first_query_starts_a_background_refresh() {
     let server = serve(Fake::new()).await;
     let cache = scratch_dir();
     let driver = driver(&server.endpoint, &cache);
-    // Nothing fetched yet: an empty tree, no error.
+    // Nothing fetched yet: every table listed, no rows, no error.
     let structure = driver.tables_schema().await.unwrap();
-    assert!(schema_tables(&structure, "ga4").is_empty());
+    assert_eq!(schema_tables(&structure, "ga4").len(), 6);
     let deadline = Instant::now() + Duration::from_secs(30);
     loop {
-        let structure = driver.tables_schema().await.unwrap();
-        if schema_tables(&structure, "ga4").len() == 6 {
+        let rows = as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.daily").await);
+        let pages = as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.pages").await);
+        if rows == 5 && pages == 25 && !lock(&REFRESHING).contains(driver.store().dir()) {
             break;
         }
         assert!(
@@ -684,4 +742,153 @@ async fn the_factory_builds_ga4() {
         crate::factory::DriverFactory::create_with_env("ga4", driver_config, &env).unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+/// Waits until `driver`'s `daily` file exists and no refresh runs.
+async fn wait_for_first_refresh(driver: &GoogleDriver<Ga4Source>) {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(driver.store().has("devices") && !lock(&REFRESHING).contains(driver.store().dir())) {
+        assert!(Instant::now() < deadline, "the first refresh never ended");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn ga4_new_driver_starts_the_first_refresh() {
+    let server = serve(Fake::new()).await;
+    let cache = scratch_dir();
+    let env = env_for(&server.endpoint, &cache);
+    let driver = GoogleDriver::new(Ga4Source::new(config(&env).unwrap())).unwrap();
+    // No query: creating it was enough.
+    wait_for_first_refresh(&driver).await;
+    assert_eq!(
+        as_i64(&scalar(&driver, "SELECT sum(sessions) FROM ga4.daily").await),
+        150
+    );
+    driver.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[tokio::test]
+async fn ga4_test_connection_starts_the_first_refresh() {
+    let server = serve(Fake::new()).await;
+    let cache = scratch_dir();
+    let driver = driver(&server.endpoint, &cache);
+    assert!(!driver.store().has("daily"));
+    driver.test_connection().await.unwrap();
+    wait_for_first_refresh(&driver).await;
+    assert!(TABLES_ALL.iter().all(|t| driver.store().has(t)));
+    driver.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+const TABLES_ALL: &[&str] = &[
+    "daily",
+    "pages",
+    "traffic_sources",
+    "events",
+    "geo",
+    "devices",
+];
+
+#[tokio::test]
+async fn ga4_idle_connection_catches_up_from_its_newest_date() {
+    let server = serve(Fake::new()).await;
+    let cache = scratch_dir();
+    let driver = driver(&server.endpoint, &cache);
+    // Stored data that ends 10 days ago.
+    let today = chrono::Utc::now().date_naive();
+    let day = |back: i64| {
+        json!((today - chrono::Duration::days(back))
+            .format("%Y-%m-%d")
+            .to_string())
+    };
+    let columns = driver.source().columns("daily");
+    let row = |d: Value| {
+        let mut r = vec![d];
+        r.extend(std::iter::repeat_n(json!("1"), columns.len() - 1));
+        r
+    };
+    driver
+        .store()
+        .write("daily", &columns, vec![row(day(12)), row(day(10))])
+        .await
+        .unwrap();
+    driver.refresh_now().await.unwrap();
+    let starts: Vec<(usize, String)> = report_requests(&server)
+        .into_iter()
+        .map(|b| {
+            (
+                b["dimensions"].as_array().unwrap().len(),
+                b["dateRanges"][0]["startDate"]
+                    .as_str()
+                    .unwrap()
+                    .to_string(),
+            )
+        })
+        .collect();
+    // `daily` (one dimension) from 3 days before its newest date; the
+    // others, never fetched, from the configured 90 days.
+    assert!(starts.contains(&(1, "13daysAgo".to_string())), "{starts:?}");
+    assert!(starts
+        .iter()
+        .filter(|(n, _)| *n != 1)
+        .all(|(_, s)| s == "90daysAgo"));
+    // The old dates stay; the fetched ones are added.
+    assert_eq!(
+        as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.daily").await),
+        7
+    );
+    driver.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn ga4_refresh_window_is_capped() {
+    use super::ga4::refresh_window;
+    let today = chrono::NaiveDate::from_ymd_opt(2026, 12, 1).unwrap();
+    let ago = |n: i64| Some(today - chrono::Duration::days(n));
+    assert_eq!(refresh_window(ago(0), today, 90), 3);
+    assert_eq!(refresh_window(ago(1), today, 90), 4);
+    assert_eq!(refresh_window(ago(10), today, 90), 13);
+    assert_eq!(refresh_window(ago(400), today, 90), 90);
+    assert_eq!(refresh_window(None, today, 90), 90);
+    // Fewer days configured than the revision window.
+    assert_eq!(refresh_window(ago(0), today, 2), 2);
+    // A date in the future (clock skew) still reads the last 3 days.
+    assert_eq!(
+        refresh_window(Some(today + chrono::Duration::days(2)), today, 90),
+        3
+    );
+}
+
+#[test]
+fn ga4_cache_dir_depends_on_the_credential() {
+    let cache = scratch_dir();
+    let env = env_for("http://127.0.0.1:1", &cache);
+    let a = config(&env).unwrap();
+    let again = config(&env).unwrap();
+    assert_eq!(a.cache_dir, again.cache_dir);
+
+    // Same property, same e-mail, another key: another directory.
+    let mut other = env.clone();
+    let mut json: Value = serde_json::from_str(&env["CUBEJS_DB_GA4_CREDENTIALS"]).unwrap();
+    json["private_key"] = json!(TEST_KEY.replace("MII", "MIJ"));
+    other.insert("CUBEJS_DB_GA4_CREDENTIALS".into(), json.to_string());
+    let b = config(&other).unwrap();
+    assert_ne!(a.cache_dir, b.cache_dir);
+
+    // Another key id or e-mail: another directory too.
+    let mut json: Value = serde_json::from_str(&env["CUBEJS_DB_GA4_CREDENTIALS"]).unwrap();
+    json["private_key_id"] = json!("kid-2");
+    other.insert("CUBEJS_DB_GA4_CREDENTIALS".into(), json.to_string());
+    assert_ne!(a.cache_dir, config(&other).unwrap().cache_dir);
+    let mut json: Value = serde_json::from_str(&env["CUBEJS_DB_GA4_CREDENTIALS"]).unwrap();
+    json["client_email"] = json!("other@p.iam.gserviceaccount.com");
+    other.insert("CUBEJS_DB_GA4_CREDENTIALS".into(), json.to_string());
+    assert_ne!(a.cache_dir, config(&other).unwrap().cache_dir);
+
+    // The path holds no part of the key.
+    let path = a.cache_dir.to_string_lossy().to_string();
+    assert!(!path.contains("MII") && !path.contains("cube@p"), "{path}");
 }

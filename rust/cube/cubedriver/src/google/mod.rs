@@ -77,6 +77,9 @@ pub trait GoogleSource: Send + Sync + 'static {
     fn schema(&self) -> &'static str;
     /// Every table, in the order they are fetched.
     fn tables(&self) -> &'static [&'static str];
+    /// `table`'s columns, (name, DuckDB type), as its file has them: the
+    /// view of a table not fetched yet is empty with these columns.
+    fn columns(&self, table: &str) -> Vec<(&'static str, &'static str)>;
     /// Fetches `table` into `store` (writing or merging its file).
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()>;
     /// One small request that says whether the settings work.
@@ -130,6 +133,34 @@ impl TableStore {
     /// Whether `table` has a file.
     pub fn has(&self, table: &str) -> bool {
         self.parquet(table).is_file()
+    }
+
+    /// The latest value of the DATE column `column` in `table`'s file;
+    /// `None` without a file or a non-null date.
+    pub async fn max_date(&self, table: &str, column: &str) -> Result<Option<chrono::NaiveDate>> {
+        if !self.has(table) {
+            return Ok(None);
+        }
+        let duck = DuckDbDriver::new(DuckDbConfig::default())?;
+        let result = duck
+            .query(
+                &format!(
+                    "SELECT CAST(max({}) AS VARCHAR) FROM read_parquet({})",
+                    ident(column),
+                    literal(&self.parquet(table).to_string_lossy())
+                ),
+                &[],
+                &QueryOptions::default(),
+            )
+            .await;
+        let _ = duck.release().await;
+        let result = result.map_err(store_error)?;
+        Ok(result
+            .rows
+            .first()
+            .and_then(|r| r.first())
+            .and_then(|v| v.as_str())
+            .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()))
     }
 
     /// Replaces `table`'s file with `rows`. `columns` are each column's name
@@ -331,8 +362,10 @@ pub struct GoogleDriver<S: GoogleSource> {
     source: Arc<S>,
     store: TableStore,
     duck: DuckDbDriver,
-    /// The tables that have a view.
+    /// The tables whose view reads their file; the others' views, once
+    /// made (`empty_views`), are empty.
     views: tokio::sync::Mutex<HashSet<String>>,
+    empty_views: std::sync::atomic::AtomicBool,
 }
 
 impl<S: GoogleSource> std::fmt::Debug for GoogleDriver<S> {
@@ -345,7 +378,18 @@ impl<S: GoogleSource> std::fmt::Debug for GoogleDriver<S> {
 }
 
 impl<S: GoogleSource> GoogleDriver<S> {
+    /// The driver; the first refresh starts at once when one is due (no
+    /// files yet, or old ones), in the background.
     pub fn new(source: S) -> Result<Self> {
+        let driver = Self::idle(source)?;
+        if tokio::runtime::Handle::try_current().is_ok() {
+            driver.maybe_refresh();
+        }
+        Ok(driver)
+    }
+
+    /// The driver, with no refresh started until it is queried.
+    pub fn idle(source: S) -> Result<Self> {
         let duck = DuckDbDriver::new(DuckDbConfig::from_driver_config(
             source.driver_config().clone(),
         ))?;
@@ -356,6 +400,7 @@ impl<S: GoogleSource> GoogleDriver<S> {
             source: Arc::new(source),
             duck,
             views: tokio::sync::Mutex::new(HashSet::new()),
+            empty_views: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -429,24 +474,46 @@ impl<S: GoogleSource> GoogleDriver<S> {
         self.duck.query(sql, &[], &QueryOptions::default()).await
     }
 
-    /// Starts a refresh when due, then makes the views of the tables whose
-    /// file has appeared. A view reads its file at each query, so a file
-    /// replaced by a refresh needs no new view.
+    /// Starts a refresh when due, then makes every table's view: over its
+    /// file when it has one, else empty with the table's columns (until the
+    /// first refresh writes it, the tree lists it and a query answers no
+    /// rows). A view reads its file at each query, so a file replaced by a
+    /// refresh needs no new view.
     async fn ensure_views(&self) -> Result<()> {
+        use std::sync::atomic::Ordering;
         self.maybe_refresh();
         let mut made = self.views.lock().await;
         let schema = self.source.schema();
+        let first = !self.empty_views.load(Ordering::SeqCst);
+        if first {
+            self.run(&format!("CREATE SCHEMA IF NOT EXISTS {}", ident(schema)))
+                .await?;
+        }
         for table in self.source.tables() {
             if made.contains(*table) {
                 continue;
             }
             let parquet = self.store.parquet(table);
             if !parquet.is_file() {
+                if first {
+                    let columns: Vec<String> = self
+                        .source
+                        .columns(table)
+                        .iter()
+                        .map(|(name, ty)| format!("CAST(NULL AS {ty}) AS {}", ident(name)))
+                        .collect();
+                    if columns.is_empty() {
+                        continue;
+                    }
+                    let view = format!(
+                        "CREATE OR REPLACE VIEW {}.{} AS SELECT {} WHERE false",
+                        ident(schema),
+                        ident(table),
+                        columns.join(", ")
+                    );
+                    self.run(&view).await?;
+                }
                 continue;
-            }
-            if made.is_empty() {
-                self.run(&format!("CREATE SCHEMA IF NOT EXISTS {}", ident(schema)))
-                    .await?;
             }
             let view = format!(
                 "CREATE OR REPLACE VIEW {}.{} AS SELECT * FROM read_parquet({})",
@@ -461,6 +528,7 @@ impl<S: GoogleSource> GoogleDriver<S> {
                 Err(e) => log::warn!("Google {schema}: {schema}.{table} cannot be read: {e}"),
             }
         }
+        self.empty_views.store(true, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -471,8 +539,13 @@ impl<S: GoogleSource> Driver for GoogleDriver<S> {
         self.source.driver_config()
     }
 
+    /// Probes, and starts the first refresh when the settings work.
     async fn test_connection(&self) -> Result<()> {
-        self.source.probe().await
+        self.source.probe().await?;
+        // Access granted now: a refresh refused a moment ago may run.
+        lock(&FAILED_AT).remove(self.store.dir());
+        self.maybe_refresh();
+        Ok(())
     }
 
     fn test_connection_timeout(&self) -> Duration {

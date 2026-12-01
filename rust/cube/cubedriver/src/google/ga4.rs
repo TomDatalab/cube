@@ -12,8 +12,9 @@
 //! | `devices` | date, deviceCategory, operatingSystem, browser | sessions, totalUsers |
 //!
 //! `conversions` is GA4's `keyEvents` metric. The first fetch reads the
-//! last `CUBEJS_DB_GA4_DAYS` days (90); later ones the last 3 (GA4 revises
-//! data for up to 72 h), replacing those dates.
+//! last `CUBEJS_DB_GA4_DAYS` days (90); later ones from 3 days before the
+//! newest date stored (GA4 revises data for up to 72 h; a connection idle
+//! for days is caught up), replacing those dates.
 //!
 //! # Configuration
 //!
@@ -209,7 +210,10 @@ impl Ga4Config {
             .unwrap_or_else(|| DEFAULT_API_URL.to_string())
             .trim_end_matches('/')
             .to_string();
-        let cache_dir = connection_cache_dir(&cache_root(env), &format!("ga4\0{property_id}"));
+        let cache_dir = connection_cache_dir(
+            &cache_root(env),
+            &cache_identity(&property_id, &credentials),
+        );
         Ok(Self {
             driver,
             property_id,
@@ -218,6 +222,44 @@ impl Ga4Config {
             api_url,
             cache_dir,
         })
+    }
+}
+
+/// What a GA4 cache belongs to: the property and the credential that read
+/// it (its e-mail, key id and a SHA-256 of its key), so a connection whose
+/// key cannot read the property is never served another one's files. Only
+/// the hash of this text names the directory.
+fn cache_identity(property_id: &str, credentials: &ServiceAccount) -> String {
+    use sha2::{Digest, Sha256};
+    let key: String = Sha256::digest(credentials.private_key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!(
+        "ga4\0{property_id}\0{}\0{}\0{key}",
+        credentials.client_email,
+        credentials.private_key_id.as_deref().unwrap_or("")
+    )
+}
+
+/// Days a later fetch reads: from [`REFRESH_DAYS`] before the newest date
+/// stored (GA4 revises that long), so days with no refresh leave no gap;
+/// at least [`REFRESH_DAYS`], at most `days`; `days` with no date stored.
+pub fn refresh_window(
+    newest: Option<chrono::NaiveDate>,
+    today: chrono::NaiveDate,
+    days: u32,
+) -> u32 {
+    let days = days.max(1);
+    match newest {
+        None => days,
+        Some(newest) => {
+            let behind = (today - newest).num_days().max(0);
+            let wanted = u32::try_from(behind)
+                .unwrap_or(u32::MAX)
+                .saturating_add(REFRESH_DAYS);
+            wanted.min(days).max(REFRESH_DAYS.min(days))
+        }
     }
 }
 
@@ -367,7 +409,16 @@ impl GoogleSource for Ga4Source {
         TABLES
     }
 
-    /// The whole history the first time; then the last days, merged by date.
+    fn columns(&self, table: &str) -> Vec<(&'static str, &'static str)> {
+        REPORTS
+            .iter()
+            .find(|r| r.table == table)
+            .map(Report::columns)
+            .unwrap_or_default()
+    }
+
+    /// The whole history the first time; then from [`REFRESH_DAYS`] before
+    /// the newest date stored ([`refresh_window`]), merged by date.
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()> {
         let report = REPORTS
             .iter()
@@ -375,7 +426,10 @@ impl GoogleSource for Ga4Source {
             .ok_or_else(|| DriverError::Config(format!("GA4 has no table {table}")))?;
         let columns = report.columns();
         if store.has(table) {
-            let rows = self.rows(report, &format!("{REFRESH_DAYS}daysAgo")).await?;
+            let newest = store.max_date(table, "date").await?;
+            let today = chrono::Utc::now().date_naive();
+            let window = refresh_window(newest, today, self.config.days);
+            let rows = self.rows(report, &format!("{window}daysAgo")).await?;
             store.merge_by(table, "date", &columns, rows).await
         } else {
             let rows = self

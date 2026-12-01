@@ -43,6 +43,7 @@ import { OrganizationDropPanel } from './OrganizationDropPanel';
 import { dataSourceSections } from './sections';
 import { Content, Header } from '../components/Ui';
 import { CONNECTOR_LOGOS } from '../../shared/connector-logos';
+import { isSecretSetting } from '../../shared/secret-setting';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -142,7 +143,7 @@ function DatabaseLogo({ db, size = 24 }: { db?: Database; size?: number }) {
 // Form.Item hands `value` and `onChange` to its direct child, so they must
 // reach the input.
 function SettingControl({ setting, ...props }: { setting: Setting; [prop: string]: any }) {
-  if (/PASS|SECRET/.test(setting.env)) {
+  if (isSecretSetting(setting.env)) {
     return <Input.Password autoComplete="new-password" {...props} />;
   }
   return <Input {...props} />;
