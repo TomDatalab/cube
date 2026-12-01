@@ -1,5 +1,5 @@
 //! Platform APIs as tables: the engine every API connector (`ga4`,
-//! `youtube`, `searchconsole`, ...) shares.
+//! `youtube`, `searchconsole`, `meta`, `metaads`, ...) shares.
 //!
 //! A platform's reporting API is not an SQL database, so a connector
 //! fetches fixed reports into local Parquet files, one per table, and
@@ -29,6 +29,8 @@ pub mod auth;
 pub mod http;
 #[cfg(feature = "ga4")]
 pub mod ga4;
+#[cfg(any(feature = "meta", feature = "metaads"))]
+pub mod meta;
 #[cfg(feature = "searchconsole")]
 pub mod searchconsole;
 #[cfg(feature = "youtube")]
@@ -53,6 +55,10 @@ use crate::types::{
 
 #[cfg(feature = "ga4")]
 pub use ga4::{Ga4Config, Ga4Source};
+#[cfg(feature = "metaads")]
+pub use meta::ads::{MetaAdsConfig, MetaAdsSource};
+#[cfg(feature = "meta")]
+pub use meta::pages::{MetaConfig, MetaSource};
 #[cfg(feature = "searchconsole")]
 pub use searchconsole::{SearchConsoleConfig, SearchConsoleSource};
 #[cfg(feature = "youtube")]
@@ -199,6 +205,47 @@ impl TableStore {
             .and_then(|r| r.first())
             .and_then(|v| v.as_str())
             .and_then(|d| chrono::NaiveDate::parse_from_str(d, "%Y-%m-%d").ok()))
+    }
+
+    /// The latest value of the DATE column `date_column` for each value of
+    /// `key_column` (as text) in `table`'s file; empty without a file. An
+    /// incremental fetch per entity (page, account) starts from its own
+    /// newest date, so an entity that failed for a while has no gap.
+    pub async fn max_date_by(
+        &self,
+        table: &str,
+        date_column: &str,
+        key_column: &str,
+    ) -> Result<std::collections::HashMap<String, chrono::NaiveDate>> {
+        if !self.has(table) {
+            return Ok(Default::default());
+        }
+        let duck = DuckDbDriver::new(DuckDbConfig::default())?;
+        let result = duck
+            .query(
+                &format!(
+                    "SELECT CAST({0} AS VARCHAR), CAST(max({1}) AS VARCHAR) FROM read_parquet({2}) \
+                     WHERE {0} IS NOT NULL GROUP BY 1",
+                    ident(key_column),
+                    ident(date_column),
+                    literal(&self.parquet(table).to_string_lossy())
+                ),
+                &[],
+                &QueryOptions::default(),
+            )
+            .await;
+        let _ = duck.release().await;
+        let result = result.map_err(store_error)?;
+        Ok(result
+            .rows
+            .iter()
+            .filter_map(|r| {
+                let key = r.first()?.as_str()?.to_string();
+                let date =
+                    chrono::NaiveDate::parse_from_str(r.get(1)?.as_str()?, "%Y-%m-%d").ok()?;
+                Some((key, date))
+            })
+            .collect())
     }
 
     /// The distinct non-null values of `column` in `table`'s file, as text;

@@ -47,6 +47,10 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "youtube",
     // Google Search Console search performance as tables (`api::searchconsole`).
     "searchconsole",
+    // Facebook Pages and Instagram Business accounts as tables (`api::meta::pages`).
+    "meta",
+    // Meta ad accounts (Marketing API) as tables (`api::meta::ads`).
+    "metaads",
     "cubestore",
     "ksql",
     "questdb",
@@ -113,6 +117,10 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "youtube",
     #[cfg(feature = "searchconsole")]
     "searchconsole",
+    #[cfg(feature = "meta")]
+    "meta",
+    #[cfg(feature = "metaads")]
+    "metaads",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -335,6 +343,18 @@ impl DriverFactory {
                     crate::api::SearchConsoleConfig::from_env_source(config, env)?,
                 ),
             )?)),
+            #[cfg(feature = "meta")]
+            "meta" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::MetaSource::new(crate::api::MetaConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "metaads")]
+            "metaads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::MetaAdsSource::new(crate::api::MetaAdsConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -441,6 +461,8 @@ mod tests {
         ("ga4", "CUBEJS_DB_GA4_PROPERTY_ID"),
         ("youtube", "CUBEJS_DB_YOUTUBE_API_KEY"),
         ("searchconsole", "CUBEJS_DB_SEARCHCONSOLE_SITE_URL"),
+        ("meta", "CUBEJS_DB_META_ACCESS_TOKEN"),
+        ("metaads", "CUBEJS_DB_METAADS_ACCESS_TOKEN"),
     ];
 
     #[test]

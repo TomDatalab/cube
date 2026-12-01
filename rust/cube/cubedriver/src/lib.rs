@@ -80,6 +80,10 @@ pub use api::{Ga4Config, Ga4Source};
 pub use api::{YoutubeConfig, YoutubeSource};
 #[cfg(feature = "searchconsole")]
 pub use api::{SearchConsoleConfig, SearchConsoleSource};
+#[cfg(feature = "meta")]
+pub use api::{MetaConfig, MetaSource};
+#[cfg(feature = "metaads")]
+pub use api::{MetaAdsConfig, MetaAdsSource};
 #[cfg(feature = "api")]
 pub use api::{ApiDriver, ApiSource, TableStore};
 

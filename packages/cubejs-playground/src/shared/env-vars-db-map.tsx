@@ -19,6 +19,8 @@ import logoMinio from '../img/db/minio.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
+import logoMeta from '../img/db/meta.svg';
+import logoMetaads from '../img/db/metaads.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -220,6 +222,53 @@ Data refreshes every 6 hours.
       { env: 'CUBEJS_DB_SEARCHCONSOLE_SITE_URL', title: 'Site URL (https://example.com/ or sc-domain:example.com)' },
       { env: 'CUBEJS_DB_SEARCHCONSOLE_CREDENTIALS', title: 'Service account JSON' },
       { env: 'CUBEJS_DB_SEARCHCONSOLE_DAYS', title: 'Days of history (90, max 480)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Meta (Facebook + Instagram)',
+        driver: 'meta',
+        logo: logoMeta,
+        instructions: `
+Use a token of a Business Manager system user (Business Settings → Users → System users → Generate token) with
+<code>pages_read_engagement</code>, <code>pages_show_list</code>, <code>instagram_basic</code>,
+<code>instagram_manage_insights</code> and <code>read_insights</code>, and assign the pages to that system user. Leave the page IDs
+empty to read every page the token manages; each page's Instagram Business account is read with it. The metric lists are
+optional (comma-separated); a metric Meta no longer accepts is skipped with a warning. History: up to 730 days. Data refreshes
+every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_META_ACCESS_TOKEN', title: 'Access token' },
+      { env: 'CUBEJS_DB_META_PAGE_IDS', title: 'Page IDs (comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_META_PAGE_METRICS', title: 'Page metrics (optional)' },
+      { env: 'CUBEJS_DB_META_IG_METRICS', title: 'Instagram daily metrics (optional)' },
+      { env: 'CUBEJS_DB_META_IG_MEDIA_METRICS', title: 'Instagram media metrics (optional)' },
+      { env: 'CUBEJS_DB_META_DAYS', title: 'Days of history (90, max 730)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Meta Ads',
+        driver: 'metaads',
+        logo: logoMetaads,
+        instructions: `
+Use a token of a Business Manager system user (Business Settings → Users → System users → Generate token) with
+<code>ads_read</code>, and assign the ad accounts to that system user. Ad account IDs look like <code>act_123456789</code>;
+leave them empty to read every account the token can see. Conversions add up the listed action types
+(default <code>offsite_conversion.fb_pixel_purchase,lead,complete_registration</code>). The last 28 days are read again on each
+refresh (attribution window). History: up to 1095 days. Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_METAADS_ACCESS_TOKEN', title: 'Access token' },
+      { env: 'CUBEJS_DB_METAADS_ACCOUNT_IDS', title: 'Ad account IDs (act_…, comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_METAADS_CONVERSION_ACTIONS', title: 'Conversion action types (optional)' },
+      { env: 'CUBEJS_DB_METAADS_DAYS', title: 'Days of history (90, max 1095)' },
     ],
   },
   {
