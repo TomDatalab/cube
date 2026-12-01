@@ -78,6 +78,8 @@ pub mod api;
 pub use api::{Ga4Config, Ga4Source};
 #[cfg(feature = "youtube")]
 pub use api::{YoutubeConfig, YoutubeSource};
+#[cfg(feature = "searchconsole")]
+pub use api::{SearchConsoleConfig, SearchConsoleSource};
 #[cfg(feature = "api")]
 pub use api::{ApiDriver, ApiSource, TableStore};
 

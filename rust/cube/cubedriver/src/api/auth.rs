@@ -68,6 +68,32 @@ pub fn parse_service_account(value: &str, var: &str) -> Result<ServiceAccount> {
     Ok(account)
 }
 
+/// The signed-assertion token of a service account for `scope`; `service`
+/// names the API in its errors (`Google Analytics`).
+pub fn service_account_token(
+    account: ServiceAccount,
+    client: reqwest::Client,
+    scope: &str,
+    service: &'static str,
+) -> TokenProvider {
+    TokenProvider::with_scopes(account, client, &[scope], service)
+}
+
+/// What identifies a service account's credential in a cache identity: its
+/// e-mail, key id and a SHA-256 of its key (never the key).
+pub fn service_account_fingerprint(account: &ServiceAccount) -> String {
+    use sha2::{Digest, Sha256};
+    let key: String = Sha256::digest(account.private_key.as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    format!(
+        "{}\0{}\0{key}",
+        account.client_email,
+        account.private_key_id.as_deref().unwrap_or("")
+    )
+}
+
 /// The `/token` response.
 #[derive(Deserialize)]
 struct TokenResponse {

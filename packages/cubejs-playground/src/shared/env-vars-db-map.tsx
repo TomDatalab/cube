@@ -18,6 +18,7 @@ import logoMaterialize from '../img/db/materialize.svg';
 import logoMinio from '../img/db/minio.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
+import logoSearchconsole from '../img/db/searchconsole.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -199,6 +200,26 @@ Add the service account's e-mail as Viewer in the GA4 property (Admin → Proper
       { env: 'CUBEJS_DB_GA4_PROPERTY_ID', title: 'Property ID' },
       { env: 'CUBEJS_DB_GA4_CREDENTIALS', title: 'Service account JSON' },
       { env: 'CUBEJS_DB_GA4_DAYS', title: 'Days of history (90)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Search Console',
+        driver: 'searchconsole',
+        logo: logoSearchconsole,
+        instructions: `
+Use a Google Cloud service account key (JSON) with the Search Console API enabled, and add the service account's e-mail as a user
+of the property in Search Console (Settings → Users and permissions; Restricted is enough). The site URL is the property as
+Search Console shows it: <code>https://example.com/</code> or <code>sc-domain:example.com</code>. History: up to 480 days.
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_SEARCHCONSOLE_SITE_URL', title: 'Site URL (https://example.com/ or sc-domain:example.com)' },
+      { env: 'CUBEJS_DB_SEARCHCONSOLE_CREDENTIALS', title: 'Service account JSON' },
+      { env: 'CUBEJS_DB_SEARCHCONSOLE_DAYS', title: 'Days of history (90, max 480)' },
     ],
   },
   {

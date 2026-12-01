@@ -35,7 +35,10 @@ use std::time::Duration;
 use async_trait::async_trait;
 use serde_json::{json, Value};
 
-use super::auth::{parse_service_account, ServiceAccount, TokenProvider};
+use super::auth::{
+    parse_service_account, service_account_fingerprint, service_account_token, ServiceAccount,
+    TokenProvider,
+};
 use super::{cache_root, connection_cache_dir, ApiSource, TableStore};
 use crate::config::{data_sources, env_key, DriverConfig, EnvSource};
 use crate::error::{DriverError, Result};
@@ -230,15 +233,9 @@ impl Ga4Config {
 /// key cannot read the property is never served another one's files. Only
 /// the hash of this text names the directory.
 fn cache_identity(property_id: &str, credentials: &ServiceAccount) -> String {
-    use sha2::{Digest, Sha256};
-    let key: String = Sha256::digest(credentials.private_key.as_bytes())
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect();
     format!(
-        "ga4\0{property_id}\0{}\0{}\0{key}",
-        credentials.client_email,
-        credentials.private_key_id.as_deref().unwrap_or("")
+        "ga4\0{property_id}\0{}",
+        service_account_fingerprint(credentials)
     )
 }
 
@@ -309,10 +306,10 @@ impl Ga4Source {
             .timeout(Duration::from_secs(120))
             .build()
             .unwrap_or_default();
-        let token = TokenProvider::with_scopes(
+        let token = service_account_token(
             config.credentials.clone(),
             client.clone(),
-            &[GA4_SCOPE],
+            GA4_SCOPE,
             "Google Analytics",
         );
         Self {

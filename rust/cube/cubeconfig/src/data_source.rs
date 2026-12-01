@@ -37,6 +37,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "prestodb",
     "questdb",
     "redshift",
+    "searchconsole",
     "snowflake",
     "sqlite",
     "trino",

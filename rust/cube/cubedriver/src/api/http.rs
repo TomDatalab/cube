@@ -271,7 +271,8 @@ impl ApiHttp {
         query: &[(&str, &str)],
         auth: Auth<'_>,
     ) -> Result<Value, ApiError> {
-        self.send_json(self.client.get(url).query(query), auth).await
+        self.send_json(self.client.get(url).query(query), auth)
+            .await
     }
 
     /// `POST url` with a JSON body → JSON.
@@ -310,7 +311,11 @@ impl ApiHttp {
         let mut attempt: u32 = 0;
         loop {
             let this = request.try_clone().ok_or_else(|| {
-                self.error(None, None, format!("{service}: a request that cannot be repeated"))
+                self.error(
+                    None,
+                    None,
+                    format!("{service}: a request that cannot be repeated"),
+                )
             })?;
             let answer = {
                 let _permit = self.permits.acquire().await.map_err(|_| {
@@ -330,10 +335,16 @@ impl ApiHttp {
                             .await
                             .map(|text| (status, retry_after, text))
                             .map_err(|e| {
-                                self.error(Some(status), None, format!("{service}: {}", e.without_url()))
+                                self.error(
+                                    Some(status),
+                                    None,
+                                    format!("{service}: {}", e.without_url()),
+                                )
                             })
                     }
-                    Err(e) => Err(self.error(None, None, format!("{service}: {}", e.without_url()))),
+                    Err(e) => {
+                        Err(self.error(None, None, format!("{service}: {}", e.without_url())))
+                    }
                 }
             }?;
             let (status, retry_after, text) = answer;
@@ -393,7 +404,11 @@ mod tests {
         let seen = calls.clone();
         let server = MockServer::start(move |_| {
             if seen.fetch_add(1, Ordering::SeqCst) < 2 {
-                MockResponse::json(429, "application/json", serde_json::json!({"error": {"message": "slow down"}}))
+                MockResponse::json(
+                    429,
+                    "application/json",
+                    serde_json::json!({"error": {"message": "slow down"}}),
+                )
             } else {
                 MockResponse::json(200, "application/json", serde_json::json!({"ok": 1}))
             }
@@ -401,7 +416,11 @@ mod tests {
         .await;
         let http = ApiHttp::new(HttpPolicy::new("Thing", "thing"), &dir("retry"));
         let value = http
-            .get_json(&format!("{}/x", server.endpoint), &[("a", "b")], Auth::Bearer("tok-secret"))
+            .get_json(
+                &format!("{}/x", server.endpoint),
+                &[("a", "b")],
+                Auth::Bearer("tok-secret"),
+            )
             .await
             .unwrap();
         assert_eq!(value["ok"], 1);
@@ -432,7 +451,11 @@ mod tests {
             &dir("stop"),
         );
         let err = http
-            .post_json(&format!("{}/y?access_token=tok-secret", server.endpoint), &serde_json::json!({}), Auth::Header("Access-Token", "tok-secret"))
+            .post_json(
+                &format!("{}/y?access_token=tok-secret", server.endpoint),
+                &serde_json::json!({}),
+                Auth::Header("Access-Token", "tok-secret"),
+            )
             .await
             .unwrap_err();
         assert_eq!(server.requests().len(), 1 + MAX_RETRIES as usize);
@@ -448,19 +471,36 @@ mod tests {
     async fn an_error_in_a_200_body_fails_and_other_errors_are_not_retried() {
         let server = MockServer::start(|request| {
             if request.target.starts_with("/tiktok") {
-                MockResponse::json(200, "application/json", serde_json::json!({"code": 40001, "message": "bad advertiser"}))
+                MockResponse::json(
+                    200,
+                    "application/json",
+                    serde_json::json!({"code": 40001, "message": "bad advertiser"}),
+                )
             } else {
-                MockResponse::json(403, "application/json", serde_json::json!({"error": {"message": "no access"}}))
+                MockResponse::json(
+                    403,
+                    "application/json",
+                    serde_json::json!({"error": {"message": "no access"}}),
+                )
             }
         })
         .await;
         fn code(v: &Value) -> Option<String> {
             (v["code"].as_i64() != Some(0)).then(|| error_message(&v.to_string()))
         }
-        let http = ApiHttp::new(HttpPolicy::new("TikTok", "tiktok").body_error(code), &dir("body"));
-        let err = http.get_json(&format!("{}/tiktok", server.endpoint), &[], Auth::None).await.unwrap_err();
+        let http = ApiHttp::new(
+            HttpPolicy::new("TikTok", "tiktok").body_error(code),
+            &dir("body"),
+        );
+        let err = http
+            .get_json(&format!("{}/tiktok", server.endpoint), &[], Auth::None)
+            .await
+            .unwrap_err();
         assert_eq!(err.message, "TikTok (200): bad advertiser");
-        let err = http.get_json(&format!("{}/other", server.endpoint), &[], Auth::None).await.unwrap_err();
+        let err = http
+            .get_json(&format!("{}/other", server.endpoint), &[], Auth::None)
+            .await
+            .unwrap_err();
         assert_eq!(err.message, "TikTok (403): no access");
         assert!(!err.rate_limited);
         assert_eq!(server.requests().len(), 2);
@@ -476,7 +516,9 @@ mod tests {
         let (f, m) = (in_flight.clone(), most.clone());
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
                 let (f, m) = (f.clone(), m.clone());
                 tokio::spawn(async move {
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -515,16 +557,28 @@ mod tests {
             403,
             r#"{"error":{"errors":[{"reason":"userRateLimitExceeded"}]}}"#
         ));
-        assert!(google_rate_limited(400, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#));
-        assert!(!google_rate_limited(403, r#"{"error":{"status":"PERMISSION_DENIED"}}"#));
-        assert!(!google_rate_limited(200, r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#));
+        assert!(google_rate_limited(
+            400,
+            r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#
+        ));
+        assert!(!google_rate_limited(
+            403,
+            r#"{"error":{"status":"PERMISSION_DENIED"}}"#
+        ));
+        assert!(!google_rate_limited(
+            200,
+            r#"{"error":{"status":"RESOURCE_EXHAUSTED"}}"#
+        ));
     }
 
     #[test]
     fn error_messages_of_each_shape() {
         assert_eq!(error_message(r#"{"error":{"message":"a"}}"#), "a");
         assert_eq!(error_message(r#"{"message":"b"}"#), "b");
-        assert_eq!(error_message(r#"{"error":"c","error_description":"d"}"#), "d");
+        assert_eq!(
+            error_message(r#"{"error":"c","error_description":"d"}"#),
+            "d"
+        );
         assert_eq!(error_message(r#"{"error":"c"}"#), "c");
         assert_eq!(error_message(" plain "), "plain");
     }

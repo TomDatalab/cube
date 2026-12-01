@@ -29,6 +29,8 @@ pub mod auth;
 pub mod http;
 #[cfg(feature = "ga4")]
 pub mod ga4;
+#[cfg(feature = "searchconsole")]
+pub mod searchconsole;
 #[cfg(feature = "youtube")]
 pub mod youtube;
 
@@ -51,6 +53,8 @@ use crate::types::{
 
 #[cfg(feature = "ga4")]
 pub use ga4::{Ga4Config, Ga4Source};
+#[cfg(feature = "searchconsole")]
+pub use searchconsole::{SearchConsoleConfig, SearchConsoleSource};
 #[cfg(feature = "youtube")]
 pub use youtube::{YoutubeConfig, YoutubeSource};
 
