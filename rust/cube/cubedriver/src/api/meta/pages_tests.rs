@@ -273,6 +273,14 @@ impl Fake {
         let time =
             |k: &str| chrono::DateTime::from_timestamp(q[k].parse::<i64>().unwrap(), 0).unwrap();
         let (since, until) = (time("since"), time("until"));
+        // As Instagram does: follower_count covers the last 30 days only.
+        if metrics.contains(&"follower_count") && since.date_naive() < day(30) {
+            return MockResponse::json(
+                400,
+                "application/json",
+                json!({"error": {"message": "(#100) follower_count metric only supports querying data for the last 30 days", "code": 100}}),
+            );
+        }
         assert!(
             until - since <= chrono::Duration::days(30),
             "{since}..{until}"
@@ -660,6 +668,60 @@ async fn meta_window_per_page_and_a_failing_page_keeps_its_rows() {
         firsts[0].contains(&format!("since={}", unix_day(day(5)))),
         "{firsts:?}"
     );
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[tokio::test]
+async fn meta_a_chunk_refused_whole_is_skipped_and_later_ones_stored() {
+    // follower_count alone, 90 days: Meta refuses it for every chunk
+    // older than 30 days.
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let mut env = env_for(&server.endpoint, &cache);
+    env.insert("CUBEJS_DB_META_IG_METRICS".into(), "follower_count".into());
+    let driver = driver_for(&env);
+    driver.refresh_now().await.unwrap();
+    let ig_calls = |from: usize| -> Vec<String> {
+        server.requests()[from..]
+            .iter()
+            .filter(|r| r.target.starts_with("/v21.0/900/insights"))
+            .map(|r| r.target.clone())
+            .collect()
+    };
+    // 4 chunks; the 3 older are refused and skipped, the newest (day 27
+    // to today) is stored.
+    assert_eq!(ig_calls(0).len(), 4);
+    let got = rows(
+        &driver,
+        "SELECT count(*), count(follower_count), CAST(min(date) AS VARCHAR), CAST(max(date) AS VARCHAR)          FROM meta.ig_daily",
+    )
+    .await;
+    assert_eq!(as_i64(&got[0][0]), 10);
+    assert_eq!(as_i64(&got[0][1]), 10);
+    assert_eq!(got[0][2], json!(ymd(day(10))));
+    assert_eq!(got[0][3], json!(ymd(day(1))));
+
+    // The next refresh starts from the newest date stored − 3: the
+    // refused old chunks are not asked again.
+    let before = server.requests().len();
+    driver.refresh_now().await.unwrap();
+    let again = ig_calls(before);
+    assert_eq!(again.len(), 1, "{again:?}");
+    assert!(
+        again[0].contains(&format!("since={}", unix_day(day(5)))),
+        "{again:?}"
+    );
+
+    // Refused for the newest chunk too (not a range): the account fails.
+    fake.fail(
+        "900/insights",
+        400,
+        json!({"error": {"message": "(#100) Tried accessing nonexisting field", "code": 100}}),
+    );
+    let err = driver.refresh_now().await.unwrap_err().to_string();
+    assert!(err.contains("code 100"), "{err}");
+    assert_eq!(count(&driver, "ig_daily").await, 10, "its rows stay");
     let _ = std::fs::remove_dir_all(&cache);
 }
 

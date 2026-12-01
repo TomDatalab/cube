@@ -47,10 +47,10 @@ use chrono::NaiveDate;
 use serde_json::Value;
 
 use super::{
-    date_chunks, error_code, failed_result, failure, insight_date, meta_message, meta_rate_limited,
-    number, parse_days, parse_list, parse_metrics, parse_version, plain_message, reader, text,
-    timestamp, token_fingerprint, unix_day, window_start, Graph, DEFAULT_API_URL,
-    INSIGHTS_CHUNK_DAYS, REFRESH_TTL,
+    error_code, failed_result, failure, insight_date, meta_message, meta_rate_limited, number,
+    parse_days, parse_list, parse_metrics, parse_version, plain_message, reader, text, timestamp,
+    token_fingerprint, unix_day, window_start, Graph, DEFAULT_API_URL, INSIGHTS_CHUNK_DAYS,
+    REFRESH_TTL,
 };
 use crate::api::http::HttpPolicy;
 use crate::api::{cache_root, connection_cache_dir, ApiSource, TableStore};
@@ -460,13 +460,16 @@ impl MetaSource {
     ) -> std::result::Result<(), DriverError> {
         let today = self.today();
         let from = window_start(today, self.config.days, newest, REFETCH_DAYS);
-        for (start, end) in date_chunks(from, today, INSIGHTS_CHUNK_DAYS) {
+        let chunks = chunks_ending_today(from, today);
+        let last = chunks.len().saturating_sub(1);
+        let mut skipped = None;
+        for (i, (start, end)) in chunks.into_iter().enumerate() {
             // A day's value ends at 07:00 UTC the next day (see
             // [`insight_date`]): asked from a day before to two days after.
             let since = unix_day(start - chrono::Duration::days(1));
             let until = unix_day(end + chrono::Duration::days(2));
             let path = format!("{id}/insights");
-            let (data, _) = self
+            let answer = self
                 .graph
                 .insights_dropping_invalid(metrics, warned, |metric| {
                     let (path, since, until) = (&path, &since, &until);
@@ -485,7 +488,31 @@ impl MetaSource {
                             .await
                     }
                 })
-                .await?;
+                .await;
+            let data = match answer {
+                Ok((data, _)) => data,
+                // Every metric refused for an older chunk: a range the
+                // metrics do not cover (Instagram's follower_count keeps 30
+                // days). It is skipped so the later chunks are read and
+                // stored (the next window starts from them, so it is not
+                // asked again). Refused for the newest chunk too, the
+                // request itself is wrong (a page that does not exist is
+                // code 100 as well): the entity fails.
+                Err(e) if error_code(&e) == Some(100) && i < last => {
+                    match &mut skipped {
+                        Some((_, to, _)) => *to = end,
+                        None => skipped = Some((start, end, e.message)),
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e.into()),
+            };
+            if let Some((from, to, message)) = skipped.take() {
+                log::warn!(
+                    "{}: {id}: every metric was refused from {from} to {to}, those days are left out: {message}",
+                    self.graph.service()
+                );
+            }
             let mut by_day: BTreeMap<NaiveDate, HashMap<&str, Value>> = BTreeMap::new();
             for entry in &data {
                 let Some(name) = entry["name"].as_str() else {
@@ -775,6 +802,22 @@ impl MetaSource {
         }
         failed_result("Meta", "meta", failed)
     }
+}
+
+/// `from..=today` in chunks of at most [`INSIGHTS_CHUNK_DAYS`] days, oldest
+/// first, the newest one ending today and full: the last days (all a
+/// range-limited metric such as Instagram's follower_count has) are in
+/// one call.
+fn chunks_ending_today(from: NaiveDate, today: NaiveDate) -> Vec<(NaiveDate, NaiveDate)> {
+    let mut chunks = Vec::new();
+    let mut end = today;
+    while end >= from {
+        let start = (end - chrono::Duration::days(INSIGHTS_CHUNK_DAYS - 1)).max(from);
+        chunks.push((start, end));
+        end = start - chrono::Duration::days(1);
+    }
+    chunks.reverse();
+    chunks
 }
 
 /// A page from `/me/accounts` or `/{page-id}`.
