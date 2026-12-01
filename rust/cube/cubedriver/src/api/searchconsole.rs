@@ -14,7 +14,8 @@
 //! `CUBEJS_DB_SEARCHCONSOLE_DAYS` days (90, at most 480: Search Console
 //! keeps 16 months); later ones from 3 days before the newest date stored
 //! (Google finalizes data for some days), replacing those dates. Rows come
-//! [`ROW_LIMIT`] per call, paged with `startRow`. Refreshed every 6 hours.
+//! [`ROW_LIMIT`] per call, paged with `startRow`, and are fetched and
+//! stored [`CHUNK_DAYS`] days at a time. Refreshed every 6 hours.
 //!
 //! # Configuration
 //!
@@ -57,6 +58,9 @@ pub const REFRESH_DAYS: i64 = 3;
 pub const ROW_LIMIT: u64 = 25_000;
 /// Time between two refreshes.
 pub const REFRESH_TTL: Duration = Duration::from_secs(6 * 3600);
+/// Days fetched and stored at a time: a long window is never held in
+/// memory whole.
+pub const CHUNK_DAYS: i64 = 30;
 
 const POLICY: HttpPolicy =
     HttpPolicy::new("Google Search Console", "searchconsole").rate_limited(google_rate_limited);
@@ -273,14 +277,19 @@ impl SearchConsoleSource {
 
     /// Every row of `dimension` (with `date`) from `start` to today, page by
     /// page, in the order of [`columns_of`].
-    async fn rows(&self, dimension: Option<&str>, start: NaiveDate) -> Result<Vec<Vec<Value>>> {
+    async fn rows(
+        &self,
+        dimension: Option<&str>,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Result<Vec<Vec<Value>>> {
         let dimensions: Vec<&str> = std::iter::once("date").chain(dimension).collect();
         let mut rows = Vec::new();
         let mut start_row: u64 = 0;
         loop {
             let body = json!({
                 "startDate": start.format("%Y-%m-%d").to_string(),
-                "endDate": self.today().format("%Y-%m-%d").to_string(),
+                "endDate": end.format("%Y-%m-%d").to_string(),
                 "dimensions": dimensions,
                 "type": "web",
                 "rowLimit": self.config.row_limit,
@@ -344,20 +353,25 @@ impl ApiSource for SearchConsoleSource {
     }
 
     /// `days` the first time; then from [`REFRESH_DAYS`] before the newest
-    /// date stored, merged by date.
+    /// date stored; in chunks of [`CHUNK_DAYS`], each merged by date.
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()> {
         let dimension = report(table).ok_or_else(|| {
             DriverError::Config(format!("Google Search Console has no table {table}"))
         })?;
         let columns = columns_of(dimension);
-        if store.has(table) {
-            let newest = store.max_date(table, "date").await?;
-            let rows = self.rows(dimension, self.window_start(newest)).await?;
-            store.merge_by(table, "date", &columns, rows).await
-        } else {
-            let rows = self.rows(dimension, self.window_start(None)).await?;
-            store.write(table, &columns, rows).await
+        let newest = store.max_date(table, "date").await?;
+        // [`CHUNK_DAYS`] at a time, oldest first, each stored before the
+        // next is asked for: memory holds one chunk, and a failure keeps
+        // the chunks already stored (the next refresh resumes from them).
+        let today = self.today();
+        let mut from = self.window_start(newest);
+        while from <= today {
+            let to = (from + chrono::Duration::days(CHUNK_DAYS - 1)).min(today);
+            let rows = self.rows(dimension, from, to).await?;
+            store.merge_by(table, "date", &columns, rows).await?;
+            from = to + chrono::Duration::days(1);
         }
+        Ok(())
     }
 
     /// A one-row query of the last 3 days.

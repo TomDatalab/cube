@@ -93,9 +93,18 @@ struct Fake {
     fail: Mutex<Option<(u16, Value)>>,
     /// Answer this many queries 429 first.
     limited: AtomicUsize,
+    /// Answer 500 to every query whose window starts on this day.
+    fail_from: Mutex<Option<NaiveDate>>,
 }
 
 impl Fake {
+    /// Data on every day from `day(oldest)` to `day(newest)`.
+    fn with_dates(queries: usize, oldest: i64, newest: i64) -> Arc<Self> {
+        let mut fake = Arc::into_inner(Self::new(queries)).unwrap();
+        fake.dates = (newest..=oldest).rev().map(day).collect();
+        Arc::new(fake)
+    }
+
     fn new(queries: usize) -> Arc<Self> {
         let keys = HashMap::from([
             ("query", (0..queries).map(|i| format!("q{i:03}")).collect()),
@@ -118,6 +127,7 @@ impl Fake {
             keys,
             fail: Mutex::new(None),
             limited: AtomicUsize::new(0),
+            fail_from: Mutex::new(None),
         })
     }
 
@@ -156,6 +166,13 @@ impl Fake {
         let date =
             |k: &str| NaiveDate::parse_from_str(body[k].as_str().unwrap(), "%Y-%m-%d").unwrap();
         let (start, end) = (date("startDate"), date("endDate"));
+        if *self.fail_from.lock().unwrap() == Some(start) {
+            return MockResponse::json(
+                500,
+                "application/json",
+                json!({"error": {"code": 500, "message": "Backend Error"}}),
+            );
+        }
         let dims: Vec<String> = body["dimensions"]
             .as_array()
             .unwrap()
@@ -324,20 +341,22 @@ async fn searchconsole_fetches_five_tables() {
     );
 
     let sent = queries_sent(&server);
-    assert_eq!(sent.len(), 5);
+    // 91 days (day(90)..today) in chunks of 30: 4 per table.
+    assert_eq!(sent.len(), 20);
     for body in &sent {
-        assert_eq!(
-            body["startDate"],
-            json!(day(90).format("%Y-%m-%d").to_string())
-        );
-        assert_eq!(
-            body["endDate"],
-            json!(today().format("%Y-%m-%d").to_string())
-        );
         assert_eq!(body["type"], "web");
         assert_eq!(body["rowLimit"], ROW_LIMIT);
         assert_eq!(body["startRow"], 0);
     }
+    assert_eq!(
+        sent[0]["startDate"],
+        json!(day(90).format("%Y-%m-%d").to_string())
+    );
+    assert_eq!(
+        sent[3]["endDate"],
+        json!(today().format("%Y-%m-%d").to_string())
+    );
+    let sent: Vec<Value> = sent.into_iter().step_by(4).collect();
     let dims: Vec<Value> = sent.iter().map(|b| b["dimensions"].clone()).collect();
     assert_eq!(
         dims,
@@ -364,6 +383,7 @@ async fn searchconsole_pages_with_start_row() {
     let starts: Vec<u64> = queries_sent(&server)
         .iter()
         .filter(|b| b["dimensions"] == json!(["date", "query"]))
+        .filter(|b| b["startDate"] == json!(day(30).format("%Y-%m-%d").to_string()))
         .map(|b| {
             assert_eq!(b["rowLimit"], 10);
             b["startRow"].as_u64().unwrap()
@@ -382,6 +402,7 @@ async fn searchconsole_pages_with_start_row() {
     let device_pages = queries_sent(&server)
         .iter()
         .filter(|b| b["dimensions"] == json!(["date", "device"]))
+        .filter(|b| b["startDate"] == json!(day(30).format("%Y-%m-%d").to_string()))
         .count();
     assert_eq!(device_pages, 2, "15 rows: 10 then 5");
     let _ = std::fs::remove_dir_all(&cache);
@@ -497,8 +518,8 @@ async fn searchconsole_rate_limit_is_retried() {
     let cache = scratch_dir();
     let driver = driver_with(&server.endpoint, &cache, ROW_LIMIT);
     driver.refresh_now().await.unwrap();
-    // 2 refused, then the 5 reports.
-    assert_eq!(queries_sent(&server).len(), 7);
+    // 2 refused, then the 5 reports in 4 chunks each.
+    assert_eq!(queries_sent(&server).len(), 22);
     let count = rows(&driver, "SELECT count(*) FROM searchconsole.daily").await;
     assert_eq!(as_i64(&count[0][0]), 5);
 
@@ -653,4 +674,110 @@ async fn the_factory_builds_searchconsole() {
             .unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+fn ymd(d: NaiveDate) -> Value {
+    json!(d.format("%Y-%m-%d").to_string())
+}
+
+/// `(startDate, endDate)` of the `daily` queries sent from `from` on.
+fn daily_windows(server: &MockServer, from: usize) -> Vec<(NaiveDate, NaiveDate)> {
+    let date = |v: &Value| NaiveDate::parse_from_str(v.as_str().unwrap(), "%Y-%m-%d").unwrap();
+    queries_sent(server)[from..]
+        .iter()
+        .filter(|b| b["dimensions"] == json!(["date"]))
+        .map(|b| (date(&b["startDate"]), date(&b["endDate"])))
+        .collect()
+}
+
+/// (date, clicks) of `daily`, oldest first.
+async fn daily_clicks(driver: &ApiDriver<SearchConsoleSource>) -> Vec<(String, i64)> {
+    rows(
+        driver,
+        "SELECT CAST(date AS VARCHAR), clicks FROM searchconsole.daily ORDER BY date",
+    )
+    .await
+    .iter()
+    .map(|r| (r[0].as_str().unwrap().to_string(), as_i64(&r[1])))
+    .collect()
+}
+
+#[tokio::test]
+async fn searchconsole_fetches_in_contiguous_chunks_and_keeps_stored_ones() {
+    // Data on each of the 91 days of the first window.
+    let fake = Fake::with_dates(1, 90, 0);
+    let server = serve(fake.clone()).await;
+
+    // A whole first fetch: contiguous, non-overlapping chunks, oldest first.
+    let cache = scratch_dir();
+    let driver = driver_with(&server.endpoint, &cache, ROW_LIMIT);
+    driver.refresh_now().await.unwrap();
+    let windows = daily_windows(&server, 0);
+    assert!(windows.len() >= 3, "{windows:?}");
+    assert_eq!(windows[0].0, day(90));
+    assert_eq!(windows.last().unwrap().1, today());
+    for (i, (start, end)) in windows.iter().enumerate() {
+        assert!(start <= end);
+        assert!((*end - *start).num_days() < CHUNK_DAYS);
+        if i > 0 {
+            assert_eq!(*start, windows[i - 1].1 + chrono::Duration::days(1));
+        }
+    }
+    let stored = daily_clicks(&driver).await;
+    assert_eq!(stored.len(), 91, "the rows of every chunk");
+    let _ = std::fs::remove_dir_all(&cache);
+
+    // The 2nd chunk fails: the 1st stays stored, nothing later is.
+    let cache = scratch_dir();
+    let driver = driver_with(&server.endpoint, &cache, ROW_LIMIT);
+    *fake.fail_from.lock().unwrap() = Some(day(60));
+    let before = queries_sent(&server).len();
+    let err = driver.refresh_now().await.unwrap_err().to_string();
+    assert!(err.contains("(500)"), "{err}");
+    assert_eq!(
+        daily_windows(&server, before),
+        [
+            (day(90), day(61)),
+            (day(60), day(60) + chrono::Duration::days(29))
+        ]
+    );
+    let stored = daily_clicks(&driver).await;
+    let first_chunk: Vec<(String, i64)> = (61..=90)
+        .rev()
+        .map(|b| (day(b).format("%Y-%m-%d").to_string(), 10))
+        .collect();
+    assert_eq!(stored, first_chunk);
+
+    // The next refresh resumes from newest − 3 = day(64) and fails in its
+    // 2nd chunk: its 1st chunk is stored with the new values, the older
+    // dates keep theirs, and no later date is stored.
+    fake.phase.store(1, Ordering::SeqCst);
+    *fake.fail_from.lock().unwrap() = Some(day(34));
+    let before = queries_sent(&server).len();
+    driver.refresh_now().await.unwrap_err();
+    assert_eq!(
+        daily_windows(&server, before),
+        [(day(64), day(35)), (day(34), day(5))]
+    );
+    let stored = daily_clicks(&driver).await;
+    let expected: Vec<(String, i64)> = (35..=90)
+        .rev()
+        .map(|b| {
+            (
+                day(b).format("%Y-%m-%d").to_string(),
+                if b > 64 { 10 } else { 110 },
+            )
+        })
+        .collect();
+    assert_eq!(stored, expected);
+
+    // Without the failure, it completes from day(38): every day once.
+    *fake.fail_from.lock().unwrap() = None;
+    let before = queries_sent(&server).len();
+    driver.refresh_now().await.unwrap();
+    assert_eq!(daily_windows(&server, before)[0].0, day(38));
+    let stored = daily_clicks(&driver).await;
+    assert_eq!(stored.len(), 91);
+    assert_eq!(stored.last().unwrap().0, ymd(today()).as_str().unwrap());
+    let _ = std::fs::remove_dir_all(&cache);
 }
