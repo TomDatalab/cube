@@ -1696,3 +1696,65 @@ mod gbp {
 
     expiry_tests!();
 }
+
+#[cfg(feature = "threads")]
+mod threads {
+    use super::*;
+
+    /// One Threads user per token: the configured user id.
+    fn env(ep: &str, root: &Path, cred: &str, ids: &[&str]) -> HashMap<String, String> {
+        env_of(
+            vec![
+                ("CUBEJS_DB_TYPE", "threads".to_string()),
+                ("CUBEJS_DB_THREADS_ACCESS_TOKEN", secret("tok", cred)),
+                ("CUBEJS_DB_THREADS_USER_ID", ids.join(",")),
+                ("CUBEJS_DB_THREADS_API_URL", ep.to_string()),
+            ],
+            root,
+        )
+    }
+
+    fn make(env: &HashMap<String, String>) -> ApiDriver<ThreadsSource> {
+        let config = ThreadsConfig::from_env_source(driver_config(env), env).unwrap();
+        ApiDriver::idle(ThreadsSource::new(config)).unwrap()
+    }
+
+    fn case() -> Case {
+        Case {
+            env,
+            ids: ["73011", "73022", "73033"],
+            table: |_| "user_daily",
+            // `/{user-id}?fields=id`: the user the token is.
+            ok: |_, id, _| json!({"id": id}),
+            single: true,
+        }
+    }
+
+    // No adoption tests: `threads` is new, there is no cache of before to
+    // take over (`legacy_rows` is the default `None`).
+
+    #[tokio::test]
+    async fn threads_history_survives_credential_changes() {
+        scenario(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn threads_hides_rows_from_a_refused_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn threads_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, quota).await;
+    }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            403,
+            "application/json",
+            json!({"error": {"message": "(#4) Application request limit reached", "code": 4}}),
+        )
+    }
+
+    expiry_tests!();
+}

@@ -25,6 +25,7 @@ import logoGoogleads from '../img/db/googleads.svg';
 import logoGbp from '../img/db/gbp.svg';
 import logoLinkedin from '../img/db/linkedin.svg';
 import logoTiktok from '../img/db/tiktok.svg';
+import logoThreads from '../img/db/threads.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -387,6 +388,29 @@ Data refreshes every 6 hours.
       { env: 'CUBEJS_DB_TIKTOK_APP_SECRET', title: 'App secret (refresh, optional)' },
       { env: 'CUBEJS_DB_TIKTOK_REFRESH_TOKEN', title: 'Refresh token (optional)' },
       { env: 'CUBEJS_DB_TIKTOK_DAYS', title: 'Days of history (90, max 365)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Threads',
+        driver: 'threads',
+        logo: logoThreads,
+        instructions: `
+Create a Meta app with the Threads use case and the <code>threads_basic</code> and <code>threads_manage_insights</code> permissions,
+have the Threads account authorize it and exchange its token for a long-lived one (it lasts 60 days). Paste that token: it is
+renewed automatically (<code>th_refresh_token</code>) once it is 30 days old and kept on the server, so it never expires while the
+connection refreshes. The user ID is optional (empty: the token's own user, from <code>/me</code>). Tables: profile (username,
+followers), user_daily (views, likes, replies, reposts, quotes) and posts (with each post's views, likes, replies, reposts, quotes
+and shares). The last 7 days are read again on each refresh. History: up to 730 days, never before 2024-04-13 (when Threads
+insights start). Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_THREADS_ACCESS_TOKEN', title: 'Long-lived access token' },
+      { env: 'CUBEJS_DB_THREADS_USER_ID', title: 'Threads user ID (optional, empty = the token\'s user)' },
+      { env: 'CUBEJS_DB_THREADS_DAYS', title: 'Days of history (90, max 730)' },
     ],
   },
   {

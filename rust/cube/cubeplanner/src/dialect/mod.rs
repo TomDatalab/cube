@@ -120,7 +120,7 @@ pub enum Dialect {
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 39] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 40] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -166,6 +166,8 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 39] = [
     ("tiktok", Dialect::DuckDb),
     // Google Business Profile, as Parquet read by DuckDB.
     ("gbp", Dialect::DuckDb),
+    // Threads, as Parquet read by DuckDB.
+    ("threads", Dialect::DuckDb),
     ("databricks-jdbc", Dialect::Databricks),
     ("databricks", Dialect::Databricks),
     // DataFusion runs the federated SQL, written for Postgres.

@@ -60,6 +60,9 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     // Google Business Profile locations, daily metrics, search keywords and
     // reviews as tables (`api::gbp`).
     "gbp",
+    // A Threads profile, its daily insights and posts as tables
+    // (`api::threads`).
+    "threads",
     "cubestore",
     "ksql",
     "questdb",
@@ -138,6 +141,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "tiktok",
     #[cfg(feature = "gbp")]
     "gbp",
+    #[cfg(feature = "threads")]
+    "threads",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -394,6 +399,12 @@ impl DriverFactory {
             "gbp" => Ok(Arc::new(crate::api::ApiDriver::new(crate::api::GbpSource::new(
                 crate::api::GbpConfig::from_env_source(config, env)?,
             ))?)),
+            #[cfg(feature = "threads")]
+            "threads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::ThreadsSource::new(crate::api::ThreadsConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -506,6 +517,7 @@ mod tests {
         ("linkedin", "CUBEJS_DB_LINKEDIN_ACCESS_TOKEN"),
         ("tiktok", "CUBEJS_DB_TIKTOK_ADVERTISER_IDS"),
         ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
+        ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
     ];
 
     #[test]

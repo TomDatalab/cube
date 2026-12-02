@@ -45,6 +45,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "searchconsole",
     "snowflake",
     "sqlite",
+    "threads",
     "tiktok",
     "trino",
     "vertica",

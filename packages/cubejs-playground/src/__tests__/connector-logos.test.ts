@@ -9,6 +9,7 @@ const CONNECTORS = [
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
+  'threads',
 ];
 
 describe('connector logos', () => {
@@ -55,5 +56,16 @@ describe('connector logos', () => {
     const text = entry.databases[0].instructions;
     expect(text).toContain('business.manage');
     expect(text).toContain('approved');
+  });
+
+  it('the Threads form offers its token and explains the renewal', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'threads')) as any;
+    const envs = entry.settings.map((s: any) => s.env);
+    for (const env of ['CUBEJS_DB_THREADS_ACCESS_TOKEN', 'CUBEJS_DB_THREADS_USER_ID', 'CUBEJS_DB_THREADS_DAYS']) {
+      expect(envs).toContain(env);
+    }
+    const text = entry.databases[0].instructions;
+    expect(text).toContain('threads_manage_insights');
+    expect(text).toContain('th_refresh_token');
   });
 });

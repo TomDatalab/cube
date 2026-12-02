@@ -1,5 +1,5 @@
 //! Platform APIs as tables: the engine every API connector (`ga4`,
-//! `youtube`, `searchconsole`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, `gbp`, ...) shares.
+//! `youtube`, `searchconsole`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, `gbp`, `threads`, ...) shares.
 //!
 //! A platform's reporting API is not an SQL database, so a connector
 //! fetches fixed reports into local Parquet files, one per table, and
@@ -55,10 +55,13 @@ pub mod gbp;
 pub mod googleads;
 #[cfg(feature = "linkedin")]
 pub mod linkedin;
-#[cfg(any(feature = "meta", feature = "metaads"))]
+#[cfg(any(feature = "meta", feature = "metaads", feature = "threads"))]
 pub mod meta;
 #[cfg(feature = "searchconsole")]
 pub mod searchconsole;
+pub mod secrets;
+#[cfg(feature = "threads")]
+pub mod threads;
 #[cfg(feature = "tiktok")]
 pub mod tiktok;
 #[cfg(feature = "youtube")]
@@ -95,6 +98,8 @@ pub use meta::ads::{MetaAdsConfig, MetaAdsSource};
 pub use meta::pages::{MetaConfig, MetaSource};
 #[cfg(feature = "searchconsole")]
 pub use searchconsole::{SearchConsoleConfig, SearchConsoleSource};
+#[cfg(feature = "threads")]
+pub use threads::{ThreadsConfig, ThreadsSource};
 #[cfg(feature = "tiktok")]
 pub use tiktok::{TikTokConfig, TikTokSource};
 #[cfg(feature = "youtube")]
