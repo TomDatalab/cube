@@ -595,7 +595,8 @@ async fn tiktok_fetches_every_table() {
     assert_eq!(campaigns.query["page"], "1");
 
     // Ads: 90 days back to today, 30 days a call, oldest first, per
-    // advertiser. The account: 60 days (TikTok's limit) to yesterday.
+    // advertiser. The account: 59 days (a day inside TikTok's 60-day
+    // limit, so day 60 is never asked for) to yesterday.
     for adv in [A1, A2] {
         assert_eq!(
             windows(&fake, adv, "report"),
@@ -610,7 +611,7 @@ async fn tiktok_fetches_every_table() {
     }
     assert_eq!(
         windows(&fake, BIZ, "business"),
-        vec![(day(60), day(31)), (day(30), day(1))]
+        vec![(day(59), day(30)), (day(29), day(1))]
     );
 
     // 91 days × 2 ads × 2 advertisers.
@@ -694,7 +695,7 @@ async fn tiktok_fetches_every_table() {
 
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.account_daily").await,
-        60
+        59
     );
     let r = rows(
         &driver,
@@ -872,7 +873,7 @@ async fn tiktok_refetches_28_ad_days_and_7_account_days_and_replaces_ranges() {
     assert_eq!(as_i64(&views(day(9)).await[0][0]), 900);
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.account_daily").await,
-        60 - 4
+        59 - 4
     );
 
     // Idle for 20 days: each resumes from its own newest date − margin, in
@@ -934,7 +935,7 @@ async fn tiktok_one_failing_advertiser_keeps_the_others() {
     // The account is not an advertiser: it fills.
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.account_daily").await,
-        60
+        59
     );
 
     // A2 recovers, then A1 fails (TikTok cannot answer; a refusal such as
@@ -1152,7 +1153,7 @@ async fn tiktok_organic_tables_stay_empty_when_not_configured() {
     );
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.account_daily").await,
-        60
+        59
     );
     let _ = std::fs::remove_dir_all(&cache);
     let _ = std::fs::remove_dir_all(&cache2);
@@ -1172,7 +1173,7 @@ async fn tiktok_uses_the_business_refresh_token_when_configured() {
     assert_eq!(refreshes, 1);
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.account_daily").await,
-        60
+        59
     );
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.videos").await,
@@ -1230,7 +1231,7 @@ async fn tiktok_keeps_a_rotated_refresh_token_outside_duckdb() {
     driver.refresh_now().await.unwrap();
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.account_daily").await,
-        60
+        59
     );
     assert_eq!(
         count(&driver, "SELECT count(*) FROM tiktok.videos").await,

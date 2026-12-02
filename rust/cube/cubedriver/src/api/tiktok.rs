@@ -27,7 +27,7 @@
 //!   `videos` from `business/video/list/`, paged with `cursor`/`has_more`.
 //!
 //! The daily tables read `days` days the first time (the account at most
-//! [`ORGANIC_MAX_DAYS`]); then, per advertiser or account, from its newest
+//! [`ORGANIC_READ_DAYS`], a day inside TikTok's limit); then, per advertiser or account, from its newest
 //! date stored minus [`AD_REFETCH_DAYS`] (ads: TikTok attributes
 //! conversions up to 28 days after the click) or
 //! [`ORGANIC_REFETCH_DAYS`], so an entity that failed for a while, or an
@@ -53,7 +53,7 @@
 //! | `CUBEJS_DB_TIKTOK_APP_ID` | | with the next two, the refresh-token grant |
 //! | `CUBEJS_DB_TIKTOK_APP_SECRET` | | (`tt_user/oauth2/refresh_token/`) gets |
 //! | `CUBEJS_DB_TIKTOK_REFRESH_TOKEN` | | the account's access token |
-//! | `CUBEJS_DB_TIKTOK_DAYS` | `90` | 1 to 365 (the account: at most 60) |
+//! | `CUBEJS_DB_TIKTOK_DAYS` | `90` | 1 to 365 (the account: at most 59) |
 //! | `CUBEJS_DB_TIKTOK_API_URL` | `https://business-api.tiktok.com` | |
 //!
 //! The tokens and the app secret go only in the `Access-Token` header and
@@ -81,6 +81,11 @@ pub const MAX_DAYS: u32 = 365;
 /// The account's daily metrics are read at most this many days back
 /// (TikTok serves account insights for about the last 60 days).
 pub const ORGANIC_MAX_DAYS: u32 = 60;
+/// The account's daily metrics read at most this many days back: a day of
+/// margin under [`ORGANIC_MAX_DAYS`], so the day at TikTok's limit (which
+/// it may already refuse, or answer partly, as the day turns) is never
+/// asked for.
+pub const ORGANIC_READ_DAYS: u32 = ORGANIC_MAX_DAYS - 1;
 /// Days before the account's newest date stored read again on each later
 /// refresh.
 pub const ORGANIC_REFETCH_DAYS: i64 = 7;
@@ -1053,7 +1058,7 @@ impl TikTokSource {
             // The account's metrics of a day are complete the next day.
             Daily::Account => (
                 today - chrono::Duration::days(1),
-                self.config.days.min(ORGANIC_MAX_DAYS),
+                self.config.days.min(ORGANIC_READ_DAYS),
                 ORGANIC_REFETCH_DAYS,
             ),
         };

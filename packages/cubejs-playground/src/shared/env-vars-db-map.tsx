@@ -341,7 +341,7 @@ have an advertiser admin authorize it and paste the long-lived access token; adv
 Account (optional): for a TikTok business account's daily followers, profile and video views and its videos, set the
 account's ID (its open ID) and either an Accounts API access token or the app ID, app secret and a refresh token so a new token is
 requested automatically. Fill in either kind or both. On each refresh the last 28 days of ad performance (TikTok's longest click
-attribution window) and the last 7 days of account metrics are read again. History: up to 365 days of ads (the account: 60 days).
+attribution window) and the last 7 days of account metrics are read again. History: up to 365 days of ads (the account: 59 days, inside TikTok's 60-day limit).
 Spend is in the advertiser's currency (see the advertisers table). A new ads token starts a new cache, which re-reads the history.
 Data refreshes every 6 hours.
     `,
