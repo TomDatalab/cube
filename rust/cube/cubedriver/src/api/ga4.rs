@@ -345,11 +345,16 @@ impl Ga4Source {
             .await
             .map_err(|e| ga4_error(format!("Google Analytics: {}", e.without_url())))?;
         if !status.is_success() {
-            return Err(ga4_error(format!(
+            let mut message = format!(
                 "Google Analytics ({}): {}",
                 status.as_u16(),
                 google_message(&text)
-            )));
+            );
+            if super::http::google_limited_or_quota(status.as_u16(), &text) {
+                message.push(' ');
+                message.push_str(super::http::LIMITED_MARK);
+            }
+            return Err(ga4_error(message));
         }
         serde_json::from_str(&text)
             .map_err(|e| ga4_error(format!("Google Analytics: unexpected answer: {e}")))

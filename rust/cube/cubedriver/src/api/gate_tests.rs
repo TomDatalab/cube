@@ -27,7 +27,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -240,9 +240,24 @@ fn forbidden() -> MockResponse {
 }
 
 async fn fake(access: Access, ids: Vec<String>, ok: Answer) -> MockServer {
+    fake_with_quota(access, ids, ok, Arc::new(AtomicBool::new(false)), google_quota).await
+}
+
+/// [`fake`], answering every call but the token's with `quota()` while
+/// `spent` is set.
+async fn fake_with_quota(
+    access: Access,
+    ids: Vec<String>,
+    ok: Answer,
+    spent: Arc<AtomicBool>,
+    quota: fn() -> MockResponse,
+) -> MockServer {
     MockServer::start(move |request| {
         if request.target.starts_with("/token") {
             return token_answer(request);
+        }
+        if spent.load(Ordering::SeqCst) {
+            return quota();
         }
         let text = format!(
             "{} {}",
@@ -692,6 +707,61 @@ fn an_empty_credential_is_never_verified() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// Google's answer to a spent quota: 403, as Google Analytics, Search
+/// Console, YouTube and Google Ads may send it.
+fn google_quota() -> MockResponse {
+    MockResponse::json(
+        403,
+        "application/json",
+        json!({"error": {"code": 403, "status": "RESOURCE_EXHAUSTED",
+            "message": "Quota exceeded for quota metric 'Requests' and limit 'Requests per day'.",
+            "errors": [{"reason": "quotaExceeded", "message": "Quota exceeded"}]}}),
+    )
+}
+
+/// A spent quota or a rate limit answered with 403 while the entity was
+/// being fetched, and its check answered the same: no refusal, the entity
+/// stays visible (views and its files).
+async fn quota_keeps_rows<S: ApiSource>(
+    case: Case,
+    make: fn(&HashMap<String, String>) -> ApiDriver<S>,
+    quota: fn() -> MockResponse,
+) {
+    let [e1, _, _] = case.ids;
+    let access = Access::default();
+    access.grant('A', &case.ids);
+    let spent = Arc::new(AtomicBool::new(false));
+    let server = fake_with_quota(
+        access.clone(),
+        case.ids.iter().map(|s| s.to_string()).collect(),
+        case.ok,
+        spent.clone(),
+        quota,
+    )
+    .await;
+    let ep = server.endpoint.clone();
+    let root = scratch_dir();
+    let conn = || make(&(case.env)(&ep, &root, "A1", &[e1]));
+    let a1 = conn();
+    a1.verify_now().await.unwrap();
+    seed(&case, &a1, e1, 2).await;
+    assert_eq!(visible(&case, &a1, &[e1]).await, 2);
+    let file = file_of(&case, &a1, e1);
+
+    spent.store(true, Ordering::SeqCst);
+    let asked = server.requests().len();
+    assert!(a1.refresh_now().await.is_err(), "the quota answer was not a failure");
+    assert!(server.requests().len() > asked);
+    assert_eq!(visible(&case, &a1, &[e1]).await, 2, "a spent quota hid the rows");
+    let raw = format!("SELECT count(*) FROM read_parquet('{}')", file.display());
+    assert_eq!(count(&a1, &raw).await.unwrap(), 2);
+    let later = conn();
+    assert_eq!(visible(&case, &later, &[e1]).await, 2);
+    spent.store(false, Ordering::SeqCst);
+    drop(server);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `DriverConfig` of `env`.
 fn driver_config(env: &HashMap<String, String>) -> crate::config::DriverConfig {
     crate::config::DriverConfig::from_env_source(env, None, false).unwrap()
@@ -749,6 +819,11 @@ mod ga4 {
     async fn ga4_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
     }
+
+    #[tokio::test]
+    async fn ga4_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, google_quota).await;
+    }
 }
 
 #[cfg(feature = "searchconsole")]
@@ -800,6 +875,11 @@ mod searchconsole {
     #[tokio::test]
     async fn searchconsole_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn searchconsole_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, google_quota).await;
     }
 }
 
@@ -857,6 +937,18 @@ mod youtube {
     #[tokio::test]
     async fn youtube_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn youtube_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, || {
+            MockResponse::json(
+                403,
+                "application/json",
+                json!({"error": {"code": 403, "message": "The request cannot be completed because you have exceeded your quota.",
+                    "errors": [{"domain": "youtube.quota", "reason": "quotaExceeded"}]}}),
+            )
+        }).await;
     }
 
     /// The Analytics tables (the owner's data) are an entity of their own:
@@ -969,6 +1061,17 @@ mod meta {
     async fn meta_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
     }
+
+    #[tokio::test]
+    async fn meta_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, || {
+            MockResponse::json(
+                403,
+                "application/json",
+                json!({"error": {"message": "(#4) Application request limit reached", "code": 4}}),
+            )
+        }).await;
+    }
 }
 
 #[cfg(feature = "metaads")]
@@ -1022,6 +1125,18 @@ mod metaads {
     #[tokio::test]
     async fn metaads_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn metaads_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, || {
+            MockResponse::json(
+                403,
+                "application/json",
+                json!({"error": {"message": "(#17) User request limit reached", "code": 17,
+                    "error_subcode": 2446079}}),
+            )
+        }).await;
     }
 }
 
@@ -1078,6 +1193,11 @@ mod googleads {
     #[tokio::test]
     async fn googleads_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn googleads_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, google_quota).await;
     }
 }
 
@@ -1140,6 +1260,17 @@ mod linkedin {
     #[tokio::test]
     async fn linkedin_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn linkedin_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, || {
+            MockResponse::json(
+                429,
+                "application/json",
+                json!({"status": 429, "message": "Resource level throttle limit for calls to this resource is reached."}),
+            )
+        }).await;
     }
 }
 
@@ -1209,5 +1340,16 @@ mod tiktok {
     #[tokio::test]
     async fn tiktok_adoptions_of_one_entity_do_not_race() {
         concurrent_adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn tiktok_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, || {
+            MockResponse::json(
+                403,
+                "application/json",
+                json!({"code": 51010, "message": "Too many requests. Please retry in some time."}),
+            )
+        }).await;
     }
 }

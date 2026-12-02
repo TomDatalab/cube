@@ -899,7 +899,7 @@ async fn tiktok_one_failing_advertiser_keeps_the_others() {
     let fake = Fake::new();
     let denied = json!({"code": 40001, "message": "No permission to operate advertiser 7002",
         "request_id": "req-3", "data": {}});
-    fake.fail(A2, 200, denied.clone());
+    fake.fail(A2, 200, denied);
     let server = serve(fake.clone()).await;
     let cache = scratch_dir();
     let driver = driver_for(&server.endpoint, &cache);
@@ -940,7 +940,6 @@ async fn tiktok_one_failing_advertiser_keeps_the_others() {
     // A2 recovers, then A1 fails (TikTok cannot answer; a refusal such as
     // 40001 would hide A1's rows from this token, see `gate_tests`): A1
     // keeps its rows, A2 updates.
-    let _ = denied;
     fake.heal(A2);
     driver.refresh_now().await.unwrap();
     fake.phase.store(1, Ordering::SeqCst);

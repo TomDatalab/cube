@@ -84,16 +84,24 @@ pub fn meta_message(body: &str) -> String {
 /// or 403, or Meta's codes 10 and 200 to 299 (permission) and 190 (the
 /// token is invalid or expired), as [`meta_message`] writes them.
 pub fn meta_denied(message: &str) -> bool {
+    // A rate limit (codes 4, 17, 32, 613, 80000+) is no refusal, whatever
+    // its HTTP status.
+    let code = |wanted: &dyn Fn(i64) -> bool| {
+        message.match_indices("(code ").any(|(at, _)| {
+            let digits: String = message[at + 6..]
+                .chars()
+                .take_while(char::is_ascii_digit)
+                .collect();
+            digits.parse::<i64>().is_ok_and(wanted)
+        })
+    };
+    if crate::api::says_limited(message) || code(&is_rate_limit_code) {
+        return false;
+    }
     if crate::api::http_denied(message) {
         return true;
     }
-    message.match_indices("(code ").any(|(at, _)| {
-        let digits: String = message[at + 6..]
-            .chars()
-            .take_while(char::is_ascii_digit)
-            .collect();
-        matches!(digits.parse::<i64>(), Ok(10 | 190 | 200..=299))
-    })
+    code(&|c| matches!(c, 10 | 190 | 200..=299))
 }
 
 /// Meta's `error.code` of a failed call.

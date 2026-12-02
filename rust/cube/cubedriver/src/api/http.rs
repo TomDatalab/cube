@@ -122,6 +122,28 @@ pub fn error_message(body: &str) -> String {
 
 /// Google's rate limits: 429, `error.status` `RESOURCE_EXHAUSTED`, or an
 /// `error.errors[].reason` `rateLimitExceeded` / `userRateLimitExceeded`.
+/// Added to the message of a failed answer that asked to slow down (or
+/// said a quota is spent), so the classification outlives the error's
+/// conversion to text: such an answer is never taken for a refusal of
+/// access ([`super::says_limited`]).
+pub const LIMITED_MARK: &str = "[rate limited]";
+
+/// [`google_rate_limited`], or a spent quota (`quotaExceeded`,
+/// `dailyLimitExceeded`: not worth retrying, but no refusal either).
+pub fn google_limited_or_quota(status: u16, body: &str) -> bool {
+    google_rate_limited(status, body)
+        || serde_json::from_str::<Value>(body).is_ok_and(|v| {
+            v["error"]["errors"].as_array().is_some_and(|errors| {
+                errors.iter().any(|e| {
+                    matches!(
+                        e["reason"].as_str(),
+                        Some("quotaExceeded" | "dailyLimitExceeded")
+                    )
+                })
+            })
+        })
+}
+
 pub fn google_rate_limited(status: u16, body: &str) -> bool {
     if status == 429 {
         return true;
@@ -364,6 +386,11 @@ impl ApiHttp {
             }
             let parsed: Option<Value> = serde_json::from_str(&text).ok();
             let failed = |message: String| {
+                let message = if limited {
+                    format!("{message} {LIMITED_MARK}")
+                } else {
+                    message
+                };
                 let mut e = self.error(Some(status), parsed.clone(), message);
                 e.rate_limited = limited;
                 e
@@ -462,7 +489,11 @@ mod tests {
         assert_eq!(err.status, Some(400));
         assert!(err.rate_limited);
         assert_eq!(err.body.as_ref().unwrap()["error"]["code"], 17);
-        assert_eq!(err.message, "Meta (400): User request limit reached");
+        // Marked, so it is never taken for a refusal of access once text.
+        assert_eq!(
+            err.message,
+            format!("Meta (400): User request limit reached {LIMITED_MARK}")
+        );
         let shown = format!("{err:?} {}", DriverError::from(err.clone()));
         assert!(!shown.contains("tok-secret"), "{shown}");
     }

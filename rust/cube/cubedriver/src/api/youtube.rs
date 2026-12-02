@@ -526,13 +526,14 @@ impl YoutubeSource {
             .await
             .map_err(|e| youtube_error(format!("{service}: {}", e.without_url())))?;
         if !status.is_success() {
+            let mut message = format!("{service} ({}): {}", status.as_u16(), google_message(&body));
+            if super::http::google_limited_or_quota(status.as_u16(), &body) {
+                message.push(' ');
+                message.push_str(super::http::LIMITED_MARK);
+            }
             return Err(ApiError {
                 status: Some(status.as_u16()),
-                error: youtube_error(format!(
-                    "{service} ({}): {}",
-                    status.as_u16(),
-                    google_message(&body)
-                )),
+                error: youtube_error(message),
             });
         }
         serde_json::from_str(&body)

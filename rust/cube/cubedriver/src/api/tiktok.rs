@@ -1395,6 +1395,9 @@ impl ApiSource for TikTokSource {
     /// `advertiser/info/`.
     fn denies_access(&self, error: &DriverError) -> bool {
         let message = error.to_string();
+        if super::says_limited(&message) || message.contains("51010:") || message.contains("40100:") {
+            return false;
+        }
         super::http_denied(&message)
             || message.contains("may not read")
             || ["40001:", "40002:", "40102:", "40104:", "40105:"]

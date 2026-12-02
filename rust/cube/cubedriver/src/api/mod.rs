@@ -214,9 +214,29 @@ pub trait ApiSource: Send + Sync + 'static {
 }
 
 /// Whether a message is of an answer with HTTP status 401 or 403
-/// (`Service (403): …`).
+/// (`Service (403): …`) that is not a rate limit or quota
+/// ([`says_limited`]): Google answers those with 403 too.
 pub fn http_denied(message: &str) -> bool {
-    message.contains("(401)") || message.contains("(403)")
+    (message.contains("(401)") || message.contains("(403)")) && !says_limited(message)
+}
+
+/// Whether a message is of an answer that asked to slow down or said a
+/// quota is spent: marked [`http::LIMITED_MARK`] where the answer was
+/// classified (as it was for retrying), else by its words (Google's
+/// reasons and statuses, "quota", "rate limit", "too many requests").
+pub fn says_limited(message: &str) -> bool {
+    let lower = message.to_ascii_lowercase();
+    [
+        http::LIMITED_MARK,
+        "quota",
+        "ratelimitexceeded",
+        "dailylimitexceeded",
+        "resource_exhausted",
+        "rate limit",
+        "too many requests",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
 }
 
 fn store_error(e: impl std::fmt::Display) -> DriverError {
