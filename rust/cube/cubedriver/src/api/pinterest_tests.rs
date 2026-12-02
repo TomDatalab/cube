@@ -1438,3 +1438,19 @@ async fn pinterest_a_token_endpoint_outage_is_no_refusal() {
         let _ = std::fs::remove_dir_all(&cache);
     }
 }
+
+/// A token without `user_accounts:read` and no configured ad accounts:
+/// the check lists one ad account instead of failing.
+#[tokio::test]
+async fn pinterest_test_connection_of_an_ads_only_token() {
+    let fake = Fake::new();
+    fake.user_forbidden.store(true, Ordering::SeqCst);
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver_for(&server.endpoint, &cache);
+    driver.test_connection().await.unwrap();
+    let listing = fake.calls_to("/v5/ad_accounts");
+    assert_eq!(listing.len(), 1, "{listing:?}");
+    assert_eq!(listing[0].query["page_size"], "1");
+    let _ = std::fs::remove_dir_all(&cache);
+}

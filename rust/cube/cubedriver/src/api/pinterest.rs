@@ -1372,8 +1372,9 @@ impl ApiSource for PinterestSource {
         }
     }
 
-    /// The token's user account; a token refused it (403) that has
-    /// configured ad accounts: each of them.
+    /// The token's user account; a token refused it (403, an ads-only
+    /// token): each configured ad account, else one page of one listed ad
+    /// account.
     async fn probe(&self) -> Result<()> {
         match self.user_account().await {
             Ok(_) => Ok(()),
@@ -1383,6 +1384,14 @@ impl ApiSource for PinterestSource {
                 }
                 Ok(())
             }
+            Err(f) if f.status == Some(403) => self
+                .get(
+                    "/ad_accounts",
+                    &[("include_shared_accounts", "true"), ("page_size", "1")],
+                )
+                .await
+                .map(drop)
+                .map_err(Into::into),
             Err(f) => Err(f.into()),
         }
     }
