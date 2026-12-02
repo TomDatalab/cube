@@ -28,6 +28,7 @@ import logoTiktok from '../img/db/tiktok.svg';
 import logoThreads from '../img/db/threads.svg';
 import logoWhatsapp from '../img/db/whatsapp.svg';
 import logoPinterest from '../img/db/pinterest.svg';
+import logoMicrosoftads from '../img/db/microsoftads.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -464,6 +465,36 @@ each refresh. History: up to 90 days (Pinterest's analytics limit). Data refresh
       { env: 'CUBEJS_DB_PINTEREST_ACCESS_TOKEN', title: 'Access token (optional, instead of the three above)' },
       { env: 'CUBEJS_DB_PINTEREST_AD_ACCOUNT_IDS', title: 'Ad account IDs (optional, comma-separated, empty = all)' },
       { env: 'CUBEJS_DB_PINTEREST_DAYS', title: 'Days of history (90, max 90)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Microsoft Advertising',
+        driver: 'microsoftads',
+        logo: logoMicrosoftads,
+        instructions: `
+Request a developer token in the Microsoft Advertising Developer Portal (developers.ads.microsoft.com). Register an app in the
+Azure portal (App registrations; for a server, a web app with a client secret), have a user of the ad accounts consent with the
+<code>https://ads.microsoft.com/msads.manage</code> and <code>offline_access</code> scopes, and paste the app (client) ID, the
+client secret (empty for a public/native app), the refresh token, the customer ID (the manager account) and the account IDs
+(both in the Microsoft Advertising URL, <code>cid</code> and <code>aid</code>). The access token is renewed automatically;
+Microsoft rotates the refresh token and the newest one is kept on the server. Tables: campaigns, campaign_daily and keyword_daily
+(impressions, clicks, spend and revenue in the account's currency, conversions), from asynchronous reports: each report is waited
+for at most the report wait (600 s), then retried on the next refresh. The last 14 days are read again on each refresh. History:
+up to 1095 days (Microsoft keeps 36 months of daily data). Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_MICROSOFTADS_DEVELOPER_TOKEN', title: 'Developer token' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_CLIENT_ID', title: 'App (client) ID' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_CLIENT_SECRET', title: 'Client secret (optional, web apps)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_CUSTOMER_ID', title: 'Customer ID (manager account)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_ACCOUNT_IDS', title: 'Account IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_DAYS', title: 'Days of history (90, max 1095)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_REPORT_TIMEOUT_SECONDS', title: 'Report wait in seconds (600)' },
     ],
   },
   {

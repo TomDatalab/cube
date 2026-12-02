@@ -324,6 +324,68 @@ impl ApiHttp {
         request: reqwest::RequestBuilder,
         auth: Auth<'_>,
     ) -> Result<Value, ApiError> {
+        let service = self.policy.service;
+        let (status, limited, body) = self.exchange(request, auth).await?;
+        let text = String::from_utf8_lossy(&body);
+        let parsed: Option<Value> = serde_json::from_str(&text).ok();
+        let failed = |message: String| self.failed(status, limited, parsed.clone(), message);
+        if !(200..300).contains(&status) {
+            return Err(failed(format!(
+                "{service} ({status}): {}",
+                (self.policy.message)(&text)
+            )));
+        }
+        let Some(value) = parsed.clone() else {
+            return Err(failed(format!("{service}: an answer that is not JSON")));
+        };
+        if let Some(message) = (self.policy.error_in_body)(&value) {
+            return Err(failed(format!("{service} ({status}): {message}")));
+        }
+        if limited {
+            return Err(failed(format!("{service} ({status}): rate limited")));
+        }
+        Ok(value)
+    }
+
+    /// `GET url` (a file, such as a signed download link, which carries its
+    /// own authorization) under a permit, retrying a rate-limited answer;
+    /// the answer's bytes. The URL never reaches a message.
+    pub async fn get_bytes(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        let service = self.policy.service;
+        let (status, limited, body) = self.exchange(self.client.get(url), Auth::None).await?;
+        if !(200..300).contains(&status) || limited {
+            let text = String::from_utf8_lossy(&body);
+            let parsed: Option<Value> = serde_json::from_str(&text).ok();
+            return Err(self.failed(
+                status,
+                limited,
+                parsed,
+                format!("{service} ({status}): {}", (self.policy.message)(&text)),
+            ));
+        }
+        Ok(body)
+    }
+
+    /// The error of a failed answer, marked when it asked to slow down.
+    fn failed(&self, status: u16, limited: bool, body: Option<Value>, message: String) -> ApiError {
+        let message = if limited {
+            format!("{message} {LIMITED_MARK}")
+        } else {
+            message
+        };
+        let mut e = self.error(Some(status), body, message);
+        e.rate_limited = limited;
+        e
+    }
+
+    /// Sends `request` under a permit, retrying an answer that asks to slow
+    /// down at most [`MAX_RETRIES`] times: the last answer's status,
+    /// whether it still asked to slow down, and its body.
+    async fn exchange(
+        &self,
+        request: reqwest::RequestBuilder,
+        auth: Auth<'_>,
+    ) -> Result<(u16, bool, Vec<u8>), ApiError> {
         let request = match auth {
             Auth::None => request,
             Auth::Bearer(token) => request.bearer_auth(token),
@@ -353,9 +415,9 @@ impl ApiHttp {
                             .and_then(|v| v.trim().parse::<u64>().ok())
                             .map(Duration::from_secs);
                         response
-                            .text()
+                            .bytes()
                             .await
-                            .map(|text| (status, retry_after, text))
+                            .map(|body| (status, retry_after, body.to_vec()))
                             .map_err(|e| {
                                 self.error(
                                     Some(status),
@@ -369,8 +431,8 @@ impl ApiHttp {
                     }
                 }
             }?;
-            let (status, retry_after, text) = answer;
-            let limited = (self.policy.is_rate_limited)(status, &text);
+            let (status, retry_after, body) = answer;
+            let limited = (self.policy.is_rate_limited)(status, &String::from_utf8_lossy(&body));
             if limited && attempt < MAX_RETRIES {
                 let wait = retry_after
                     .map(|w| w.min(RETRY_AFTER_CAP))
@@ -384,33 +446,7 @@ impl ApiHttp {
                 tokio::time::sleep(wait).await;
                 continue;
             }
-            let parsed: Option<Value> = serde_json::from_str(&text).ok();
-            let failed = |message: String| {
-                let message = if limited {
-                    format!("{message} {LIMITED_MARK}")
-                } else {
-                    message
-                };
-                let mut e = self.error(Some(status), parsed.clone(), message);
-                e.rate_limited = limited;
-                e
-            };
-            if !(200..300).contains(&status) {
-                return Err(failed(format!(
-                    "{service} ({status}): {}",
-                    (self.policy.message)(&text)
-                )));
-            }
-            let Some(value) = parsed.clone() else {
-                return Err(failed(format!("{service}: an answer that is not JSON")));
-            };
-            if let Some(message) = (self.policy.error_in_body)(&value) {
-                return Err(failed(format!("{service} ({status}): {message}")));
-            }
-            if limited {
-                return Err(failed(format!("{service} ({status}): rate limited")));
-            }
-            return Ok(value);
+            return Ok((status, limited, body));
         }
     }
 }
@@ -612,5 +648,49 @@ mod tests {
         );
         assert_eq!(error_message(r#"{"error":"c"}"#), "c");
         assert_eq!(error_message(" plain "), "plain");
+    }
+
+    #[tokio::test]
+    async fn bytes_are_downloaded_under_a_permit_and_rate_limits_retried() {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let seen = calls.clone();
+        let server = MockServer::start(move |request| {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            if request.target.starts_with("/missing") {
+                return MockResponse::json(
+                    404,
+                    "application/json",
+                    serde_json::json!({"message": "gone"}),
+                );
+            }
+            if n == 0 {
+                return MockResponse::json(429, "application/json", serde_json::json!({}));
+            }
+            MockResponse {
+                status: 200,
+                headers: vec![("Content-Type".into(), "application/zip".into())],
+                body: vec![0x50, 0x4b, 0x03, 0x04, 0xff, 0x00],
+            }
+        })
+        .await;
+        let http = ApiHttp::new(HttpPolicy::new("Thing", "thing"), &dir("bytes"));
+        // A signed URL: its query never reaches a message.
+        let bytes = http
+            .get_bytes(&format!("{}/file.zip?sig=secret-signature", server.endpoint))
+            .await
+            .unwrap();
+        assert_eq!(bytes, [0x50, 0x4b, 0x03, 0x04, 0xff, 0x00]);
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+        let err = http
+            .get_bytes(&format!("{}/missing?sig=secret-signature", server.endpoint))
+            .await
+            .unwrap_err();
+        assert_eq!(err.status, Some(404));
+        assert_eq!(err.message, "Thing (404): gone");
+        let err = http
+            .get_bytes("http://127.0.0.1:1/x?sig=secret-signature")
+            .await
+            .unwrap_err();
+        assert!(!err.message.contains("secret-signature"), "{}", err.message);
     }
 }

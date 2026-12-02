@@ -31,6 +31,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "materialize",
     "meta",
     "metaads",
+    "microsoftads",
     "minio",
     "mongobi",
     "mssql",

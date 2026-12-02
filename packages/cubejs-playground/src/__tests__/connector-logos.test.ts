@@ -9,7 +9,7 @@ const CONNECTORS = [
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
-  'threads', 'whatsapp', 'pinterest',
+  'threads', 'whatsapp', 'pinterest', 'microsoftads',
 ];
 
 describe('connector logos', () => {
@@ -96,5 +96,26 @@ describe('connector logos', () => {
     const text = entry.databases[0].instructions;
     expect(text).toContain('user_accounts:read');
     expect(text).toContain('ads:read');
+  });
+
+  it('the Microsoft Advertising form offers its credentials, accounts and report wait', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'microsoftads')) as any;
+    expect(entry.databases[0].title).toBe('Microsoft Advertising');
+    const envs = entry.settings.map((s: any) => s.env);
+    for (const env of [
+      'CUBEJS_DB_MICROSOFTADS_DEVELOPER_TOKEN',
+      'CUBEJS_DB_MICROSOFTADS_CLIENT_ID',
+      'CUBEJS_DB_MICROSOFTADS_CLIENT_SECRET',
+      'CUBEJS_DB_MICROSOFTADS_REFRESH_TOKEN',
+      'CUBEJS_DB_MICROSOFTADS_CUSTOMER_ID',
+      'CUBEJS_DB_MICROSOFTADS_ACCOUNT_IDS',
+      'CUBEJS_DB_MICROSOFTADS_DAYS',
+      'CUBEJS_DB_MICROSOFTADS_REPORT_TIMEOUT_SECONDS',
+    ]) {
+      expect(envs).toContain(env);
+    }
+    const text = entry.databases[0].instructions;
+    expect(text).toContain('msads.manage');
+    expect(text).toContain('offline_access');
   });
 });

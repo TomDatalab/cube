@@ -17,6 +17,9 @@ bytes = "1"
 base64 = "0.22"
 # Decompresses gzip unload files (pure-Rust `miniz_oxide` backend).
 flate2 = "1"
+# Unzips Microsoft Advertising report downloads: deflate only, through
+# flate2's pure-Rust `miniz_oxide` backend (no bzip2/zstd/lzma/aes, no C).
+zip = { version = "6", default-features = false, features = ["deflate-flate2"], optional = true }
 
 # MySQL (rustls, never native-tls/OpenSSL)
 mysql_async = { version = "0.34", default-features = false, features = ["minimal", "rustls-tls"] }
@@ -104,7 +107,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest",
+    "whatsapp", "pinterest", "microsoftads",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -137,6 +140,7 @@ gbp = ["api"]
 threads = ["api"]
 whatsapp = ["api"]
 pinterest = ["api"]
+microsoftads = ["api", "dep:zip"]
 databricks = []
 hive = ["dep:thrift"]
 federation = ["dep:datafusion"]

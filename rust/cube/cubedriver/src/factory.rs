@@ -71,6 +71,9 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     // campaigns and daily campaign analytics, as tables
     // (`api::pinterest`).
     "pinterest",
+    // Microsoft Advertising accounts' campaigns and daily campaign and
+    // keyword performance reports as tables (`api::microsoftads`).
+    "microsoftads",
     "cubestore",
     "ksql",
     "questdb",
@@ -155,6 +158,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "whatsapp",
     #[cfg(feature = "pinterest")]
     "pinterest",
+    #[cfg(feature = "microsoftads")]
+    "microsoftads",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -429,6 +434,12 @@ impl DriverFactory {
                     config, env,
                 )?),
             )?)),
+            #[cfg(feature = "microsoftads")]
+            "microsoftads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::MicrosoftAdsSource::new(
+                    crate::api::MicrosoftAdsConfig::from_env_source(config, env)?,
+                ),
+            )?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -544,6 +555,7 @@ mod tests {
         ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
         ("whatsapp", "CUBEJS_DB_WHATSAPP_ACCESS_TOKEN"),
         ("pinterest", "CUBEJS_DB_PINTEREST_ACCESS_TOKEN"),
+        ("microsoftads", "CUBEJS_DB_MICROSOFTADS_DEVELOPER_TOKEN"),
     ];
 
     #[test]

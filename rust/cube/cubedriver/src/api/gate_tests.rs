@@ -1902,3 +1902,76 @@ mod pinterest {
 
     expiry_tests!();
 }
+
+#[cfg(feature = "microsoftads")]
+mod microsoftads {
+    use super::*;
+
+    /// Ad accounts of one customer, read with an access token from the
+    /// fake's `/token` (the refresh token's principal); the developer
+    /// token, customer and account go in headers, the account also in the
+    /// check's body (`Campaigns/QueryByAccountId`), which is where the
+    /// fake (and the fresh-check count of [`expired_limited`]) finds it.
+    fn env(ep: &str, root: &Path, cred: &str, ids: &[&str]) -> HashMap<String, String> {
+        env_of(
+            vec![
+                ("CUBEJS_DB_TYPE", "microsoftads".to_string()),
+                ("CUBEJS_DB_MICROSOFTADS_DEVELOPER_TOKEN", "developer-token-0123".to_string()),
+                ("CUBEJS_DB_MICROSOFTADS_CLIENT_ID", "client-id".to_string()),
+                ("CUBEJS_DB_MICROSOFTADS_REFRESH_TOKEN", secret("rt", cred)),
+                ("CUBEJS_DB_MICROSOFTADS_CUSTOMER_ID", "251000001".to_string()),
+                ("CUBEJS_DB_MICROSOFTADS_ACCOUNT_IDS", ids.join(",")),
+                ("CUBEJS_DB_MICROSOFTADS_API_URL", ep.to_string()),
+                ("CUBEJS_DB_MICROSOFTADS_TOKEN_URL", format!("{ep}/token")),
+            ],
+            root,
+        )
+    }
+
+    fn make(env: &HashMap<String, String>) -> ApiDriver<MicrosoftAdsSource> {
+        let config = MicrosoftAdsConfig::from_env_source(driver_config(env), env).unwrap();
+        ApiDriver::idle(MicrosoftAdsSource::new(config)).unwrap()
+    }
+
+    fn case() -> Case {
+        Case {
+            env,
+            ids: ["73011", "73022", "73033"],
+            table: |_| "campaign_daily",
+            // `GetCampaignsByAccountId` of the account.
+            ok: |_, _, _| json!({"Campaigns": []}),
+            single: false,
+        }
+    }
+
+    // No adoption tests: `microsoftads` is new, there is no cache of before
+    // to take over (`legacy_rows` is the default `None`).
+
+    #[tokio::test]
+    async fn microsoftads_history_survives_credential_changes() {
+        scenario(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn microsoftads_hides_rows_from_a_refused_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn microsoftads_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, quota).await;
+    }
+
+    /// Code 117 (`CallRateExceeded`), in the body of a 400.
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            400,
+            "application/json",
+            json!({"TrackingId": "t", "Type": "AdApiFaultDetail", "Errors": [{"Code": 117,
+                "Detail": null, "ErrorCode": "CallRateExceeded",
+                "Message": "You have exceeded the number of calls that you are allowed to make in a minute."}]}),
+        )
+    }
+
+    expiry_tests!();
+}
