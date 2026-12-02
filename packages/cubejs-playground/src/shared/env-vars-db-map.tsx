@@ -22,6 +22,7 @@ import logoSearchconsole from '../img/db/searchconsole.svg';
 import logoMeta from '../img/db/meta.svg';
 import logoMetaads from '../img/db/metaads.svg';
 import logoGoogleads from '../img/db/googleads.svg';
+import logoLinkedin from '../img/db/linkedin.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -296,6 +297,33 @@ refresh. History: up to 1095 days. Data refreshes every 6 hours.
       { env: 'CUBEJS_DB_GOOGLEADS_CUSTOMER_IDS', title: 'Customer IDs (123-456-7890, comma-separated)' },
       { env: 'CUBEJS_DB_GOOGLEADS_LOGIN_CUSTOMER_ID', title: 'Login customer ID (manager account, optional)' },
       { env: 'CUBEJS_DB_GOOGLEADS_DAYS', title: 'Days of history (90, max 1095)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'LinkedIn',
+        driver: 'linkedin',
+        logo: logoLinkedin,
+        instructions: `
+Create an app in the LinkedIn Developer Portal with the Community Management API (organization pages) and/or the Advertising API
+(ads) products. Generate a token of a member who is an admin of the pages and has access to the ad accounts, with
+<code>r_organization_admin</code> (or <code>rw_organization_admin</code>) and/or <code>r_ads</code> and <code>r_ads_reporting</code>.
+Paste the access token (it expires after 60 days), or the app's client ID and secret with a refresh token so a new access token is
+requested automatically. Organization IDs are the numbers in the page admin URL (<code>linkedin.com/company/12345/admin</code>);
+ad account IDs are in Campaign Manager. Fill in either kind or both. The last 7 days are read again on each refresh. History: up
+to 365 days. Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_LINKEDIN_ACCESS_TOKEN', title: 'Access token' },
+      { env: 'CUBEJS_DB_LINKEDIN_CLIENT_ID', title: 'Client ID (refresh, optional)' },
+      { env: 'CUBEJS_DB_LINKEDIN_CLIENT_SECRET', title: 'Client secret (refresh, optional)' },
+      { env: 'CUBEJS_DB_LINKEDIN_REFRESH_TOKEN', title: 'Refresh token (optional)' },
+      { env: 'CUBEJS_DB_LINKEDIN_ORGANIZATION_IDS', title: 'Organization IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_LINKEDIN_AD_ACCOUNT_IDS', title: 'Ad account IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_LINKEDIN_DAYS', title: 'Days of history (90, max 365)' },
     ],
   },
   {

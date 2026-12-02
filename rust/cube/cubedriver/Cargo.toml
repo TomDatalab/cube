@@ -103,7 +103,7 @@ default = [
     "athena", "cratedb", "databricks", "dremio", "duckdb", "hive", "ksql",
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
-    "searchconsole", "meta", "metaads", "googleads",
+    "searchconsole", "meta", "metaads", "googleads", "linkedin",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -130,6 +130,7 @@ searchconsole = ["api"]
 meta = ["api"]
 metaads = ["api"]
 googleads = ["api"]
+linkedin = ["api"]
 databricks = []
 hive = ["dep:thrift"]
 federation = ["dep:datafusion"]

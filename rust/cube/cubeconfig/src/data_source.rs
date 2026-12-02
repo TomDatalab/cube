@@ -26,6 +26,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "hive",
     "jdbc",
     "ksql",
+    "linkedin",
     "materialize",
     "meta",
     "metaads",

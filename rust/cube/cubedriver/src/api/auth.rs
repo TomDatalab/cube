@@ -117,6 +117,8 @@ pub struct RefreshTokenProvider {
     client_secret: String,
     refresh_token: String,
     client: reqwest::Client,
+    /// Who issues the tokens, in errors (`Google`, `LinkedIn`).
+    service: &'static str,
     cached: Mutex<Option<Cached>>,
 }
 
@@ -143,8 +145,15 @@ impl RefreshTokenProvider {
             client_secret: client_secret.into(),
             refresh_token: refresh_token.into(),
             client,
+            service: "Google",
             cached: Mutex::new(None),
         }
+    }
+
+    /// Names `service` (`LinkedIn`) instead of Google in its errors.
+    pub fn with_service(mut self, service: &'static str) -> Self {
+        self.service = service;
+        self
     }
 
     /// A valid access token, asked for again a minute before it expires.
@@ -168,10 +177,11 @@ impl RefreshTokenProvider {
             .send()
             .await
             .map_err(|e| DriverError::Connection {
-                pool_name: "google".to_string(),
+                pool_name: self.service.to_lowercase(),
                 // Without the URL's query: reqwest's message names only the URL.
                 message: format!(
-                    "Unable to request a Google access token: {}",
+                    "Unable to request a {} access token: {}",
+                    self.service,
                     e.without_url()
                 ),
             })?;
@@ -179,12 +189,14 @@ impl RefreshTokenProvider {
         let body = response.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(DriverError::Config(format!(
-                "Google refused the refresh token ({status}): {}",
+                "{} refused the refresh token ({status}): {}",
+                self.service,
                 token_error(&body)
             )));
         }
-        let token: TokenResponse = serde_json::from_str(&body)
-            .map_err(|_| DriverError::Config("Unexpected Google token response".to_string()))?;
+        let token: TokenResponse = serde_json::from_str(&body).map_err(|_| {
+            DriverError::Config(format!("Unexpected {} token response", self.service))
+        })?;
         let lifetime = token.expires_in.unwrap_or(3600).saturating_sub(60);
         *cached = Some(Cached {
             token: token.access_token.clone(),
