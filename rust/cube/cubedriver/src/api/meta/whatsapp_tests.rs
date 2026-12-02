@@ -734,10 +734,10 @@ async fn whatsapp_template_analytics_look_back_ninety_days_at_most() {
     let server = serve(fake.clone()).await;
     let cache = scratch_dir();
     let mut env = env_for(&server.endpoint, &cache);
-    env.insert("CUBEJS_DB_WHATSAPP_DAYS".into(), "365".into());
+    env.insert("CUBEJS_DB_WHATSAPP_DAYS".into(), "364".into());
     let driver = driver_for(&env);
     driver.refresh_now().await.unwrap();
-    assert_eq!(starts(&server, 0, "222", "analytics.")[0], day(365));
+    assert_eq!(starts(&server, 0, "222", "analytics.")[0], day(364));
     let first = calls(&server, 0, "222/template_analytics", None)
         .iter()
         .map(|t| {
@@ -907,8 +907,8 @@ fn whatsapp_config_checks_its_settings() {
         ("CUBEJS_DB_WHATSAPP_WABA_IDS", "12a", false),
         ("CUBEJS_DB_WHATSAPP_WABA_IDS", " , ", false),
         ("CUBEJS_DB_WHATSAPP_WABA_IDS", "1,1, 2", true),
-        ("CUBEJS_DB_WHATSAPP_DAYS", "365", true),
-        ("CUBEJS_DB_WHATSAPP_DAYS", "366", false),
+        ("CUBEJS_DB_WHATSAPP_DAYS", "364", true),
+        ("CUBEJS_DB_WHATSAPP_DAYS", "365", false),
         ("CUBEJS_DB_WHATSAPP_DAYS", "0", false),
         ("CUBEJS_DB_WHATSAPP_API_VERSION", "v25.0", true),
         ("CUBEJS_DB_WHATSAPP_API_VERSION", "25", false),
@@ -952,4 +952,27 @@ async fn the_factory_builds_whatsapp() {
         crate::factory::DriverFactory::create_with_env("whatsapp", driver_config, &env).unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+/// The longest window asks for no day more than a year back (today and
+/// the 364 before): Meta refuses a start past one year.
+#[tokio::test]
+async fn whatsapp_the_longest_window_stays_within_one_year() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let mut env = env_for(&server.endpoint, &cache);
+    env.insert("CUBEJS_DB_WHATSAPP_DAYS".into(), MAX_DAYS.to_string());
+    let driver = driver_for(&env);
+    driver.refresh_now().await.unwrap();
+    let year_ago = today() - chrono::Months::new(12);
+    for field in ["analytics.", "pricing_analytics."] {
+        let oldest = starts(&server, 0, "222", field)[0];
+        assert!(oldest > year_ago, "{field} starts {oldest}");
+        assert_eq!(oldest, day(364), "{field}");
+    }
+    let mut e = env.clone();
+    e.insert("CUBEJS_DB_WHATSAPP_DAYS".into(), "365".into());
+    assert!(config(&e).is_err());
+    let _ = std::fs::remove_dir_all(&cache);
 }

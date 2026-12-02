@@ -45,7 +45,7 @@
 //! |---|---|
 //! | `CUBEJS_DB_WHATSAPP_ACCESS_TOKEN` | (required) a system-user token with `whatsapp_business_management` |
 //! | `CUBEJS_DB_WHATSAPP_WABA_IDS` | (required) WABA ids, comma-separated |
-//! | `CUBEJS_DB_WHATSAPP_DAYS` | `90` (1 to 365) |
+//! | `CUBEJS_DB_WHATSAPP_DAYS` | `90` (1 to 364) |
 //! | `CUBEJS_DB_WHATSAPP_API_URL` | `https://graph.facebook.com` |
 //! | `CUBEJS_DB_WHATSAPP_API_VERSION` | `v26.0` |
 
@@ -69,8 +69,9 @@ use crate::error::{DriverError, Result};
 
 const SERVICE: &str = "WhatsApp Business";
 pub const DEFAULT_DAYS: u32 = 90;
-/// Messaging and pricing analytics look back one year.
-pub const MAX_DAYS: u32 = 365;
+/// Messaging and pricing analytics look back one year: today and the 364
+/// before (a start a full 365 days back is past it).
+pub const MAX_DAYS: u32 = 364;
 /// Days before a WABA's newest date read again.
 pub const REFETCH_DAYS: i64 = 7;
 /// Template analytics look back 90 days: today and the 89 before.

@@ -437,7 +437,7 @@ Data refreshes every 6 hours.
     settings: [
       { env: 'CUBEJS_DB_WHATSAPP_ACCESS_TOKEN', title: 'System user access token' },
       { env: 'CUBEJS_DB_WHATSAPP_WABA_IDS', title: 'WhatsApp Business account IDs (comma-separated)' },
-      { env: 'CUBEJS_DB_WHATSAPP_DAYS', title: 'Days of history (90, max 365)' },
+      { env: 'CUBEJS_DB_WHATSAPP_DAYS', title: 'Days of history (90, max 364)' },
     ],
   },
   {
