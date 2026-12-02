@@ -702,6 +702,40 @@ async fn threads_refreshes_a_token_refused_as_expired() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// A token refused as expired while another driver or process of the
+/// connection kept a newer one: that one is read and used, not renewed
+/// from the refused one.
+#[tokio::test]
+async fn threads_a_refused_token_takes_a_newer_kept_one() {
+    let fake = Fake::new();
+    let cache = scratch_dir();
+    let (old, newer) = ("THAArotated-threads-secret-old", "THAArotated-threads-secret-newer");
+    // The old token is refused everywhere; the newer one works.
+    fake.valid.lock().unwrap().insert(newer.to_string());
+    let server = serve(fake.clone()).await;
+    let env = env_for(&server.endpoint, &cache);
+    let config = config(&env).unwrap();
+    let write = |token: &str, renew_at: u64| {
+        crate::api::secrets::persist(
+            &config.secrets_dir,
+            TOKEN_FILE,
+            &json!({"access_token": token, "renew_at": renew_at}).to_string(),
+        )
+        .unwrap()
+    };
+    write(old, T0 + 10 * DAY_SECS);
+    let driver = driver_at(&env, T0);
+    // Loaded, then the other one renews.
+    driver.source().probe().await.unwrap_err();
+    write(newer, T0 + 20 * DAY_SECS);
+    fake.clear();
+    driver.refresh_now().await.unwrap();
+    assert!(fake.refreshes().is_empty(), "{:?}", fake.refreshes());
+    assert_eq!(fake.bearers(), [old.to_string(), newer.to_string()]);
+    assert_eq!(count(&driver, "SELECT count(*) FROM threads.posts").await, 5);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
 #[tokio::test]
 async fn threads_auth_error_reaches_test_connection() {
     let fake = Fake::new();

@@ -41,7 +41,8 @@
 //! pasted, so a token seen for the first time is renewed at once; then
 //! again once half of the lifetime the renewal gave (`expires_in`) has
 //! passed, and whenever a call refuses it as invalid or expired (code
-//! 190). A renewal that fails (a token less than a day old, an outage)
+//! 190), unless a newer token was kept meanwhile (by another driver or
+//! process of the connection), which is then taken instead. A renewal that fails (a token less than a day old, an outage)
 //! keeps the token in use, is logged, and is tried again on the next
 //! refresh. The renewed token and when to renew it next are kept in
 //! `<cache root>/.secrets/<this connection>/` ([`super::secrets`], 0600),
@@ -411,25 +412,29 @@ impl ThreadsSource {
         if state.current.is_some() {
             return;
         }
-        let kept = super::secrets::read(&self.config.secrets_dir, TOKEN_FILE)
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        let token = kept
-            .as_ref()
-            .and_then(|k| k["access_token"].as_str())
-            .filter(|t| token_like(t))
-            .map(str::to_string);
-        let renew_at = kept.as_ref().and_then(|k| k["renew_at"].as_u64());
-        match (token, renew_at) {
-            (Some(token), Some(renew_at)) => {
+        match self.read_kept() {
+            Some((token, renew_at)) => {
                 super::lock(&self.issued).push(token.clone());
                 state.current = Some(token);
                 state.renew_at = renew_at;
             }
-            _ => {
+            None => {
                 state.current = Some(self.config.access_token.clone());
                 state.renew_at = 0;
             }
         }
+    }
+
+    /// The kept token and when to renew it, when the file holds a sound
+    /// record.
+    fn read_kept(&self) -> Option<(String, u64)> {
+        let kept = super::secrets::read(&self.config.secrets_dir, TOKEN_FILE)
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
+        let token = kept["access_token"]
+            .as_str()
+            .filter(|t| token_like(t))
+            .map(str::to_string)?;
+        Some((token, kept["renew_at"].as_u64()?))
     }
 
     fn keep(&self, record: &Value) {
@@ -514,13 +519,22 @@ impl ThreadsSource {
         state.current.clone().unwrap_or_default()
     }
 
-    /// A token refused as invalid or expired (code 190): renewed, unless
-    /// another call did already; `None` when there is no other.
+    /// A token refused as invalid or expired (code 190): another one kept
+    /// meanwhile (by another driver or process of this connection) is
+    /// taken, else it is renewed, unless another call did already; `None`
+    /// when there is no other.
     async fn renew_refused(&self, sent: &str) -> Option<String> {
         let now = self.now();
         let mut state = self.token.lock().await;
         self.load(&mut state);
         if state.current.as_deref() != Some(sent) {
+            return state.current.clone();
+        }
+        if let Some((kept, renew_at)) = self.read_kept().filter(|(t, _)| t != sent) {
+            log::info!("{SERVICE}: the access token was refused; a newer kept one is used");
+            super::lock(&self.issued).push(kept.clone());
+            state.current = Some(kept);
+            state.renew_at = renew_at;
             return state.current.clone();
         }
         if self.renew_state(&mut state, now).await {
