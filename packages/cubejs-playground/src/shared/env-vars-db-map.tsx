@@ -23,6 +23,7 @@ import logoMeta from '../img/db/meta.svg';
 import logoMetaads from '../img/db/metaads.svg';
 import logoGoogleads from '../img/db/googleads.svg';
 import logoLinkedin from '../img/db/linkedin.svg';
+import logoTiktok from '../img/db/tiktok.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -326,6 +327,35 @@ the API version empty unless LinkedIn says the version is no longer active. Data
       { env: 'CUBEJS_DB_LINKEDIN_AD_ACCOUNT_IDS', title: 'Ad account IDs (comma-separated)' },
       { env: 'CUBEJS_DB_LINKEDIN_DAYS', title: 'Days of history (90, max 365)' },
       { env: 'CUBEJS_DB_LINKEDIN_API_VERSION', title: 'API version (YYYYMM, optional)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'TikTok',
+        driver: 'tiktok',
+        logo: logoTiktok,
+        instructions: `
+Ads: create an app in the TikTok API for Business developer portal with the Ads Management and Reporting scopes,
+have an advertiser admin authorize it and paste the long-lived access token; advertiser IDs are in TikTok Ads Manager (comma-separated).
+Account (optional): for a TikTok business account's daily followers, profile and video views and its videos, set the
+account's ID (its open ID) and either an Accounts API access token or the app ID, app secret and a refresh token so a new token is
+requested automatically. Fill in either kind or both. On each refresh the last 28 days of ad performance (TikTok's longest click
+attribution window) and the last 7 days of account metrics are read again. History: up to 365 days of ads (the account: 60 days).
+Spend is in the advertiser's currency (see the advertisers table). A new ads token starts a new cache, which re-reads the history.
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_TIKTOK_ACCESS_TOKEN', title: 'Ads access token' },
+      { env: 'CUBEJS_DB_TIKTOK_ADVERTISER_IDS', title: 'Advertiser IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_TIKTOK_BUSINESS_ID', title: 'Business account ID (optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_BUSINESS_ACCESS_TOKEN', title: 'Business account access token (optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_APP_ID', title: 'App ID (refresh, optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_APP_SECRET', title: 'App secret (refresh, optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_REFRESH_TOKEN', title: 'Refresh token (optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_DAYS', title: 'Days of history (90, max 365)' },
     ],
   },
   {

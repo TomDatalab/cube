@@ -8,7 +8,7 @@ const CONNECTORS = [
   'postgres', 'mysql', 'clickhouse', 'bigquery', 'snowflake', 'mssql', 'redshift', 'druid', 'firebolt',
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
-  'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin',
+  'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok',
 ];
 
 describe('connector logos', () => {
@@ -28,5 +28,18 @@ describe('connector logos', () => {
     expect(envs).toContain('CUBEJS_DB_LINKEDIN_API_VERSION');
     const text = entry.databases[0].instructions;
     expect(text).toContain('30 days');
+  });
+
+  it('the TikTok form offers the ad and the business account settings', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'tiktok')) as any;
+    const envs = entry.settings.map((s: any) => s.env);
+    for (const env of [
+      'CUBEJS_DB_TIKTOK_ACCESS_TOKEN', 'CUBEJS_DB_TIKTOK_ADVERTISER_IDS', 'CUBEJS_DB_TIKTOK_BUSINESS_ID',
+      'CUBEJS_DB_TIKTOK_BUSINESS_ACCESS_TOKEN', 'CUBEJS_DB_TIKTOK_APP_ID', 'CUBEJS_DB_TIKTOK_APP_SECRET',
+      'CUBEJS_DB_TIKTOK_REFRESH_TOKEN', 'CUBEJS_DB_TIKTOK_DAYS',
+    ]) {
+      expect(envs).toContain(env);
+    }
+    expect(entry.databases[0].instructions).toContain('28 days');
   });
 });
