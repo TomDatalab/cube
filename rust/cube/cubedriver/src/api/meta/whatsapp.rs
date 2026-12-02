@@ -19,8 +19,9 @@
 //!   data points do not name the number.
 //! * `pricing_daily`: the `pricing_analytics` field (per-message pricing,
 //!   which replaced `conversation_analytics` in July 2025),
-//!   `granularity(DAILY)` by `COUNTRY`, `PRICING_CATEGORY` and
-//!   `PRICING_TYPE`; `cost` in the WABA's currency.
+//!   `granularity(DAILY)` by `PRICING_CATEGORY`, `PRICING_TYPE` and
+//!   `COUNTRY` (`.dimensions(PRICING_CATEGORY,PRICING_TYPE,COUNTRY)`, as
+//!   Meta documents it); `cost` in the WABA's currency.
 //! * `template_daily`: `/{waba}/template_analytics`, at most
 //!   [`TEMPLATE_IDS_PER_CALL`] template ids per call, at most
 //!   [`TEMPLATE_MAX_DAYS`] days back; `clicked` adds up every button's
@@ -532,7 +533,7 @@ impl WhatsAppSource {
     ) -> std::result::Result<Vec<Vec<Value>>, ApiError> {
         let field = format!(
             "pricing_analytics.start({}).end({}).granularity(DAILY)\
-             .dimensions([\"COUNTRY\",\"PRICING_CATEGORY\",\"PRICING_TYPE\"])",
+             .dimensions(PRICING_CATEGORY,PRICING_TYPE,COUNTRY)",
             unix_day(start),
             unix_day(end + chrono::Duration::days(1)),
         );

@@ -228,10 +228,12 @@ impl Fake {
                 }
                 if fields.starts_with("pricing_analytics.") {
                     assert_eq!(arg(fields, "granularity"), Some("DAILY"), "{fields}");
-                    let dims = arg(fields, "dimensions").unwrap();
-                    for d in ["COUNTRY", "PRICING_CATEGORY", "PRICING_TYPE"] {
-                        assert!(dims.contains(d), "{fields}");
-                    }
+                    // As Meta documents it: bare names, no array.
+                    assert_eq!(
+                        arg(fields, "dimensions"),
+                        Some("PRICING_CATEGORY,PRICING_TYPE,COUNTRY"),
+                        "{fields}"
+                    );
                     let mut points = Vec::new();
                     for d in days_in(start, end) {
                         points.push(json!({"start": unix(d), "end": unix(d) + 86_400,
