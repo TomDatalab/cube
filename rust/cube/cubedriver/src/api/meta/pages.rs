@@ -945,8 +945,9 @@ impl ApiSource for MetaSource {
     }
 
     /// The page read with its own page token (`/{page-id}?fields=id`): only
-    /// a token that manages the page gets one. Its Instagram account is
-    /// stored with it.
+    /// a token that manages the page gets one. A page looked up without
+    /// one is refused (any token reads a public page's `id`, which proves
+    /// nothing about its insights). Its Instagram account is stored with it.
     async fn verify_entity(&self, page_id: &str) -> Result<()> {
         let pages = self.pages().await?;
         let Some(page) = pages.found.iter().find(|p| p.id == page_id) else {
@@ -961,9 +962,17 @@ impl ApiSource for MetaSource {
                 message: why,
             });
         };
-        self.graph
-            .get(page_id, &[("fields", "id")], self.token_of(page))
-            .await?;
+        let Some(token) = page.token.as_deref() else {
+            // Worded as an HTTP refusal: a check made before is forgotten.
+            return Err(DriverError::Connection {
+                pool_name: "meta".to_string(),
+                message: format!(
+                    "Meta (403): page {page_id} gave this token no page access token \
+                     (the token does not manage the page)"
+                ),
+            });
+        };
+        self.graph.get(page_id, &[("fields", "id")], token).await?;
         Ok(())
     }
 

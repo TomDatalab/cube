@@ -76,6 +76,9 @@ struct Fake {
     fail: Mutex<Vec<(String, u16, Value)>>,
     /// Answer this many requests with error code 17 first.
     limited: AtomicUsize,
+    /// Pages looked up without their own `access_token` (the token does
+    /// not manage them: a public page).
+    no_token: Mutex<Vec<String>>,
 }
 
 impl Fake {
@@ -84,6 +87,7 @@ impl Fake {
             phase: AtomicUsize::new(0),
             fail: Mutex::new(Vec::new()),
             limited: AtomicUsize::new(0),
+            no_token: Mutex::new(Vec::new()),
         })
     }
 
@@ -129,6 +133,19 @@ impl Fake {
         let auth = request.header("authorization").unwrap_or("").to_string();
         let phase = self.phase.load(Ordering::SeqCst) as i64;
         let segments: Vec<&str> = path.split('/').collect();
+        let no_token = self.no_token.lock().unwrap().clone();
+        let without_token = |mut body: Value| {
+            let strip = |p: &mut Value| {
+                if p["id"].as_str().is_some_and(|id| no_token.iter().any(|n| n == id)) {
+                    p.as_object_mut().unwrap().remove("access_token");
+                }
+            };
+            strip(&mut body);
+            if let Some(data) = body["data"].as_array_mut() {
+                data.iter_mut().for_each(strip);
+            }
+            ok(body)
+        };
         match segments.as_slice() {
             ["me"] => ok(json!({"id": "1", "name": "System User"})),
             ["me", "accounts"] => {
@@ -146,9 +163,9 @@ impl Fake {
                     p
                 };
                 if q.get("after").map(String::as_str) == Some("c1") {
-                    ok(json!({"data": [page("222", None)]}))
+                    without_token(json!({"data": [page("222", None)]}))
                 } else {
-                    ok(json!({
+                    without_token(json!({
                         "data": [page("111", Some("900"))],
                         "paging": {"cursors": {"after": "c1"},
                             "next": format!("https://graph.facebook.com/v21.0/me/accounts?access_token={USER_TOKEN}&limit=100&after=c1")}
@@ -156,13 +173,16 @@ impl Fake {
                 }
             }
             // The engine's check of a page: with the page's own token.
+            // (A public page answers any token too.)
             [page] if q.get("fields").map(String::as_str) == Some("id") => {
-                assert_eq!(auth, format!("Bearer {}", page_token(page)));
+                if auth != format!("Bearer {USER_TOKEN}") {
+                    assert_eq!(auth, format!("Bearer {}", page_token(page)));
+                }
                 ok(json!({"id": page}))
             }
             [page] if page.chars().all(|c| c.is_ascii_digit()) && *page != "900" => {
                 assert_eq!(auth, format!("Bearer {USER_TOKEN}"));
-                ok(json!({
+                without_token(json!({
                     "id": page, "name": format!("Page {page}"), "category": "Brand",
                     "fan_count": 10, "followers_count": 12,
                     "access_token": page_token(page),
@@ -865,4 +885,33 @@ async fn a_metric_removed_from_the_list_keeps_its_history() {
     assert!(rows[2][1].is_null());
     assert_eq!(as_i64(&rows[3][1]), 9);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A page the token does not manage is looked up without its own token;
+/// the user token reads a public page's `id` all the same. That is no
+/// proof the credential may read the page's (and its Instagram account's)
+/// insights: the page is not verified, and that is a refusal.
+#[tokio::test]
+async fn meta_a_page_without_its_own_token_is_not_verified() {
+    for configured in [true, false] {
+        let fake = Fake::new();
+        fake.no_token.lock().unwrap().push("222".to_string());
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let mut env = env_for(&server.endpoint, &cache);
+        if configured {
+            env.insert("CUBEJS_DB_META_PAGE_IDS".into(), "222".into());
+        }
+        let driver = driver_for(&env);
+        let err = driver.verify_now().await.expect_err("a page without its token was verified");
+        assert!(driver.source().denies_access(&err), "not a refusal: {err}");
+        assert!(err.to_string().contains("222"), "{err}");
+        assert_no_secret(&err.to_string());
+        let visible = driver.visible_entities();
+        assert!(!visible.contains(&"222".to_string()), "{visible:?}");
+        if !configured {
+            assert_eq!(visible, vec!["111".to_string()]);
+        }
+        let _ = std::fs::remove_dir_all(&cache);
+    }
 }
