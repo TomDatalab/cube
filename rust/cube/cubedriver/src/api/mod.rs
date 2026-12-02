@@ -1,5 +1,5 @@
 //! Platform APIs as tables: the engine every API connector (`ga4`,
-//! `youtube`, `searchconsole`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, ...) shares.
+//! `youtube`, `searchconsole`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, `gbp`, ...) shares.
 //!
 //! A platform's reporting API is not an SQL database, so a connector
 //! fetches fixed reports into local Parquet files, one per table, and
@@ -49,6 +49,8 @@ pub mod http;
 pub mod readonly;
 #[cfg(feature = "ga4")]
 pub mod ga4;
+#[cfg(feature = "gbp")]
+pub mod gbp;
 #[cfg(feature = "googleads")]
 pub mod googleads;
 #[cfg(feature = "linkedin")]
@@ -81,6 +83,8 @@ use crate::types::{
 
 #[cfg(feature = "ga4")]
 pub use ga4::{Ga4Config, Ga4Source};
+#[cfg(feature = "gbp")]
+pub use gbp::{GbpConfig, GbpSource};
 #[cfg(feature = "googleads")]
 pub use googleads::{GoogleAdsConfig, GoogleAdsSource};
 #[cfg(feature = "linkedin")]

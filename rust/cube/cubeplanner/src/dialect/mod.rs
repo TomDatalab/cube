@@ -164,6 +164,8 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 39] = [
     ("linkedin", Dialect::DuckDb),
     // TikTok, as Parquet read by DuckDB.
     ("tiktok", Dialect::DuckDb),
+    // Google Business Profile, as Parquet read by DuckDB.
+    ("gbp", Dialect::DuckDb),
     ("databricks-jdbc", Dialect::Databricks),
     ("databricks", Dialect::Databricks),
     // DataFusion runs the federated SQL, written for Postgres.

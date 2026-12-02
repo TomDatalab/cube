@@ -57,6 +57,9 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "linkedin",
     // TikTok advertisers and a business account as tables (`api::tiktok`).
     "tiktok",
+    // Google Business Profile locations, daily metrics, search keywords and
+    // reviews as tables (`api::gbp`).
+    "gbp",
     "cubestore",
     "ksql",
     "questdb",
@@ -133,6 +136,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "linkedin",
     #[cfg(feature = "tiktok")]
     "tiktok",
+    #[cfg(feature = "gbp")]
+    "gbp",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -385,6 +390,10 @@ impl DriverFactory {
                     config, env,
                 )?),
             )?)),
+            #[cfg(feature = "gbp")]
+            "gbp" => Ok(Arc::new(crate::api::ApiDriver::new(crate::api::GbpSource::new(
+                crate::api::GbpConfig::from_env_source(config, env)?,
+            ))?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -496,6 +505,7 @@ mod tests {
         ("googleads", "CUBEJS_DB_GOOGLEADS_DEVELOPER_TOKEN"),
         ("linkedin", "CUBEJS_DB_LINKEDIN_ACCESS_TOKEN"),
         ("tiktok", "CUBEJS_DB_TIKTOK_ADVERTISER_IDS"),
+        ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
     ];
 
     #[test]

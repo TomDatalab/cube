@@ -22,6 +22,7 @@ import logoSearchconsole from '../img/db/searchconsole.svg';
 import logoMeta from '../img/db/meta.svg';
 import logoMetaads from '../img/db/metaads.svg';
 import logoGoogleads from '../img/db/googleads.svg';
+import logoGbp from '../img/db/gbp.svg';
 import logoLinkedin from '../img/db/linkedin.svg';
 import logoTiktok from '../img/db/tiktok.svg';
 
@@ -300,6 +301,34 @@ refresh. History: up to 1095 days. Data refreshes every 6 hours.
       { env: 'CUBEJS_DB_GOOGLEADS_CUSTOMER_IDS', title: 'Customer IDs (123-456-7890, comma-separated)' },
       { env: 'CUBEJS_DB_GOOGLEADS_LOGIN_CUSTOMER_ID', title: 'Login customer ID (manager account, optional)' },
       { env: 'CUBEJS_DB_GOOGLEADS_DAYS', title: 'Days of history (90, max 1095)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Business Profile',
+        driver: 'gbp',
+        logo: logoGbp,
+        instructions: `
+Needs an OAuth client of a Google Cloud project that Google has approved for the Business Profile APIs (request access in the
+Business Profile APIs contact form; an unapproved project gets a quota of 0) with the My Business Account Management, Business
+Information and Business Profile Performance APIs and the Google My Business API enabled, and a refresh token of a user who
+manages the locations, granted the <code>https://www.googleapis.com/auth/business.manage</code> scope (e.g. with the OAuth
+Playground using your own client). Leave the account and location IDs empty to read every location the user manages, or list
+them (<code>accounts/123</code> or <code>123</code>; <code>locations/456</code> or <code>456</code>, comma-separated). Tables:
+locations, location_daily (searches, Maps views, calls, directions, website clicks, messages, bookings), search_keywords_monthly
+and reviews. The last 7 days are read again on each refresh (Google's data arrives a few days late). History: up to 540 days.
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GBP_CLIENT_ID', title: 'OAuth client ID' },
+      { env: 'CUBEJS_DB_GBP_CLIENT_SECRET', title: 'OAuth client secret' },
+      { env: 'CUBEJS_DB_GBP_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_GBP_ACCOUNT_IDS', title: 'Account IDs (comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_GBP_LOCATION_IDS', title: 'Location IDs (comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_GBP_DAYS', title: 'Days of history (540, max 540)' },
     ],
   },
   {

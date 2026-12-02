@@ -1636,3 +1636,63 @@ mod tiktok {
 
     expiry_tests!();
 }
+
+#[cfg(feature = "gbp")]
+mod gbp {
+    use super::*;
+
+    fn env(ep: &str, root: &Path, cred: &str, ids: &[&str]) -> HashMap<String, String> {
+        env_of(
+            vec![
+                ("CUBEJS_DB_TYPE", "gbp".to_string()),
+                ("CUBEJS_DB_GBP_CLIENT_ID", "client.apps.googleusercontent.com".to_string()),
+                ("CUBEJS_DB_GBP_CLIENT_SECRET", "client-secret-0123".to_string()),
+                ("CUBEJS_DB_GBP_REFRESH_TOKEN", secret("rt", cred)),
+                ("CUBEJS_DB_GBP_LOCATION_IDS", ids.join(",")),
+                ("CUBEJS_DB_GBP_API_URL", ep.to_string()),
+                ("CUBEJS_DB_GOOGLE_TOKEN_URL", format!("{ep}/token")),
+            ],
+            root,
+        )
+    }
+
+    fn make(env: &HashMap<String, String>) -> ApiDriver<GbpSource> {
+        let config = GbpConfig::from_env_source(driver_config(env), env).unwrap();
+        ApiDriver::idle(GbpSource::new(config)).unwrap()
+    }
+
+    fn case() -> Case {
+        Case {
+            env,
+            ids: ["73011", "73022", "73033"],
+            table: |_| "location_daily",
+            // Business Information's location, read with the user's token.
+            ok: |_, id, _| json!({"name": format!("locations/{id}")}),
+            single: false,
+        }
+    }
+
+    // No adoption tests: `gbp` is new, there is no cache of before to take
+    // over (`legacy_rows` is the default `None`).
+
+    #[tokio::test]
+    async fn gbp_history_survives_credential_changes() {
+        scenario(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn gbp_hides_rows_from_a_refused_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn gbp_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, quota).await;
+    }
+
+    fn quota() -> MockResponse {
+        google_quota()
+    }
+
+    expiry_tests!();
+}

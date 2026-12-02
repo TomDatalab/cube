@@ -8,7 +8,7 @@ const CONNECTORS = [
   'postgres', 'mysql', 'clickhouse', 'bigquery', 'snowflake', 'mssql', 'redshift', 'druid', 'firebolt',
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
-  'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok',
+  'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
 ];
 
 describe('connector logos', () => {
@@ -41,5 +41,19 @@ describe('connector logos', () => {
       expect(envs).toContain(env);
     }
     expect(entry.databases[0].instructions).toContain('28 days');
+  });
+
+  it('the Google Business Profile form offers its OAuth settings and filters', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'gbp')) as any;
+    const envs = entry.settings.map((s: any) => s.env);
+    for (const env of [
+      'CUBEJS_DB_GBP_CLIENT_ID', 'CUBEJS_DB_GBP_CLIENT_SECRET', 'CUBEJS_DB_GBP_REFRESH_TOKEN',
+      'CUBEJS_DB_GBP_ACCOUNT_IDS', 'CUBEJS_DB_GBP_LOCATION_IDS', 'CUBEJS_DB_GBP_DAYS',
+    ]) {
+      expect(envs).toContain(env);
+    }
+    const text = entry.databases[0].instructions;
+    expect(text).toContain('business.manage');
+    expect(text).toContain('approved');
   });
 });

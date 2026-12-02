@@ -22,6 +22,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "federated",
     "firebolt",
     "ga4",
+    "gbp",
     "googleads",
     "hive",
     "jdbc",
