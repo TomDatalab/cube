@@ -311,8 +311,9 @@ Create an app in the LinkedIn Developer Portal with the Community Management API
 <code>r_organization_admin</code> (or <code>rw_organization_admin</code>) and/or <code>r_ads</code> and <code>r_ads_reporting</code>.
 Paste the access token (it expires after 60 days), or the app's client ID and secret with a refresh token so a new access token is
 requested automatically. Organization IDs are the numbers in the page admin URL (<code>linkedin.com/company/12345/admin</code>);
-ad account IDs are in Campaign Manager. Fill in either kind or both. The last 7 days are read again on each refresh. History: up
-to 365 days. Data refreshes every 6 hours.
+ad account IDs are in Campaign Manager. Fill in either kind or both. On each refresh the last 7 days of page statistics and the
+last 30 days of ad performance (LinkedIn's conversion window) are read again. History: up to 365 days (page statistics: 360). Leave
+the API version empty unless LinkedIn says the version is no longer active. Data refreshes every 6 hours.
     `,
       },
     ],
@@ -324,6 +325,7 @@ to 365 days. Data refreshes every 6 hours.
       { env: 'CUBEJS_DB_LINKEDIN_ORGANIZATION_IDS', title: 'Organization IDs (comma-separated)' },
       { env: 'CUBEJS_DB_LINKEDIN_AD_ACCOUNT_IDS', title: 'Ad account IDs (comma-separated)' },
       { env: 'CUBEJS_DB_LINKEDIN_DAYS', title: 'Days of history (90, max 365)' },
+      { env: 'CUBEJS_DB_LINKEDIN_API_VERSION', title: 'API version (YYYYMM, optional)' },
     ],
   },
   {

@@ -27,10 +27,12 @@
 //! - `ad_campaigns` comes from `adAccounts/{id}/adCampaigns?q=search`,
 //!   paged with `pageSize`/`pageToken`.
 //!
-//! The daily tables read `days` days the first time; then, per
-//! organization or account, from [`REFETCH_DAYS`] before its newest date
-//! stored (LinkedIn revises recent days), so an entity that failed for a
-//! while, or an idle connection, has no gap. They are read [`CHUNK_DAYS`]
+//! The daily tables read `days` days the first time (organic ones at most
+//! [`ORGANIC_MAX_DAYS`], inside LinkedIn's 12 months); then, per
+//! organization or account, from its newest date stored minus
+//! [`ORGANIC_REFETCH_DAYS`] (organic) or [`AD_REFETCH_DAYS`] (ads:
+//! conversions arrive up to 30 days after the click), so an entity that
+//! failed for a while, or an idle connection, has no gap. They are read [`CHUNK_DAYS`]
 //! days per call, oldest first, each chunk stored before the next is asked
 //! for; a chunk replaces that entity's rows of its dates whole, so a row
 //! LinkedIn no longer returns is removed. An entity that fails keeps its
@@ -47,7 +49,7 @@
 //! | `CUBEJS_DB_LINKEDIN_REFRESH_TOKEN` | | when it expires |
 //! | `CUBEJS_DB_LINKEDIN_ORGANIZATION_IDS` | | `12345` or `urn:li:organization:12345`, comma-separated |
 //! | `CUBEJS_DB_LINKEDIN_AD_ACCOUNT_IDS` | | `501` or `urn:li:sponsoredAccount:501`, comma-separated |
-//! | `CUBEJS_DB_LINKEDIN_DAYS` | `90` | 1 to 365 |
+//! | `CUBEJS_DB_LINKEDIN_DAYS` | `90` | 1 to 365 (organic tables: at most 360) |
 //! | `CUBEJS_DB_LINKEDIN_API_URL` | `https://api.linkedin.com` | |
 //! | `CUBEJS_DB_LINKEDIN_API_VERSION` | [`DEFAULT_API_VERSION`] | `YYYYMM`, sent as `LinkedIn-Version` (each lives about a year) |
 //! | `CUBEJS_DB_LINKEDIN_TOKEN_URL` | [`DEFAULT_TOKEN_URL`] | |
@@ -78,9 +80,16 @@ pub const DEFAULT_TOKEN_URL: &str = "https://www.linkedin.com/oauth/v2/accessTok
 pub const DEFAULT_DAYS: u32 = 90;
 /// Organic statistics go back about 12 months.
 pub const MAX_DAYS: u32 = 365;
-/// Days before an entity's newest date stored read again on each later
-/// refresh.
-pub const REFETCH_DAYS: i64 = 7;
+/// Organic statistics are read at most this many days back, a margin
+/// inside LinkedIn's 12 months: a start at the boundary would be refused
+/// and fail that organization on every refresh.
+pub const ORGANIC_MAX_DAYS: u32 = 360;
+/// Days before an organization's newest date stored read again on each
+/// later refresh.
+pub const ORGANIC_REFETCH_DAYS: i64 = 7;
+/// Days before an ad account's newest date stored read again on each later
+/// refresh: LinkedIn attributes conversions up to 30 days after the click.
+pub const AD_REFETCH_DAYS: i64 = 30;
 /// Days fetched and stored at a time: a long window is never held in
 /// memory whole.
 pub const CHUNK_DAYS: i64 = 30;
@@ -877,12 +886,17 @@ impl LinkedInSource {
         } else {
             today - chrono::Duration::days(1)
         };
-        let floor = today - chrono::Duration::days(i64::from(self.config.days.max(1)));
+        let (days, refetch) = if kind == Daily::Ads {
+            (self.config.days, AD_REFETCH_DAYS)
+        } else {
+            (self.config.days.min(ORGANIC_MAX_DAYS), ORGANIC_REFETCH_DAYS)
+        };
+        let floor = today - chrono::Duration::days(i64::from(days.max(1)));
         let mut failed = Vec::new();
         'entities: for entity in entities {
             let mut start = match newest.get(entity) {
                 None => floor,
-                Some(newest) => (*newest - chrono::Duration::days(REFETCH_DAYS)).max(floor),
+                Some(newest) => (*newest - chrono::Duration::days(refetch)).max(floor),
             };
             while start <= last {
                 let end = (start + chrono::Duration::days(CHUNK_DAYS - 1)).min(last);

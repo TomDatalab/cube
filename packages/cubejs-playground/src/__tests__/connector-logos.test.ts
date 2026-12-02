@@ -21,4 +21,12 @@ describe('connector logos', () => {
       expect(logo, driver).toBeTruthy();
     }
   });
+
+  it('the LinkedIn form offers the API version its error hint names', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'linkedin')) as any;
+    const envs = entry.settings.map((s: any) => s.env);
+    expect(envs).toContain('CUBEJS_DB_LINKEDIN_API_VERSION');
+    const text = entry.databases[0].instructions;
+    expect(text).toContain('30 days');
+  });
 });

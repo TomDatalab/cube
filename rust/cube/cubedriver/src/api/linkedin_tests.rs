@@ -395,6 +395,18 @@ impl Fake {
                 json!({"status": 429, "message": "Resource level throttle limit for calls to this resource is reached."}),
             );
         }
+        // LinkedIn keeps organic statistics for 12 months: an older start
+        // (at the boundary included) is refused.
+        if matches!(kind, "shares" | "followers")
+            && window.is_some_and(|(start, _)| start <= day(365))
+        {
+            return MockResponse::json(
+                400,
+                "application/json",
+                json!({"status": 400, "code": "PARAM_INVALID",
+                    "message": "timeRange start must be within the past 12 months"}),
+            );
+        }
         if let Some((status, body)) = self.fail.lock().unwrap().get(&entity) {
             return MockResponse::json(*status, "application/json", body.clone());
         }
@@ -860,7 +872,7 @@ async fn linkedin_pages_with_start_count_and_page_tokens() {
 }
 
 #[tokio::test]
-async fn linkedin_refetches_7_days_per_entity_and_replaces_ranges() {
+async fn linkedin_refetches_7_organic_and_30_ad_days_and_replaces_ranges() {
     let fake = Fake::new();
     let server = serve(fake.clone()).await;
     let cache = scratch_dir();
@@ -886,7 +898,8 @@ async fn linkedin_refetches_7_days_per_entity_and_replaces_ranges() {
     for account in [A1, A2] {
         assert_eq!(
             windows(&fake, account, "analytics"),
-            vec![(day(7), day(0))],
+            // Conversions arrive up to 30 days after the click.
+            vec![(day(30), day(1)), (day(0), day(0))],
             "{account}"
         );
     }
@@ -928,6 +941,24 @@ async fn linkedin_refetches_7_days_per_entity_and_replaces_ranges() {
     )
     .await;
     assert!((as_f64(&cost[0][0]) - 13.5).abs() < 1e-9);
+    // A conversion-window day (day−30) is updated too; day−31 is not.
+    let cost_on = |d: NaiveDate| {
+        let driver = &driver;
+        async move {
+            as_f64(
+                &rows(
+                    driver,
+                    &format!(
+                        "SELECT cost FROM linkedin.ad_daily WHERE campaign_id = '{A1}1' AND date = DATE '{}'",
+                        ymd(d)
+                    ),
+                )
+                .await[0][0],
+            )
+        }
+    };
+    assert!((cost_on(day(30)).await - 13.5).abs() < 1e-9);
+    assert!((cost_on(day(31)).await - 12.5).abs() < 1e-9);
 
     // O2 now resumes from its own newest date (day−9) − 7, so an idle
     // connection has no gap; O1 from day−1 − 7, to a later today.
@@ -941,7 +972,43 @@ async fn linkedin_refetches_7_days_per_entity_and_replaces_ranges() {
         vec![(day(16), day(-13)), (day(-14), day(-19))]
     );
     assert_eq!(windows(&fake, O1, "shares"), vec![(day(8), day(-19))]);
-    assert_eq!(windows(&fake, A1, "analytics"), vec![(day(7), day(-20))]);
+    assert_eq!(
+        windows(&fake, A1, "analytics"),
+        vec![(day(30), day(1)), (day(0), day(-20))]
+    );
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[tokio::test]
+async fn linkedin_organic_windows_stop_at_360_days() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let env = with(
+        &env_for(&server.endpoint, &cache),
+        &[("CUBEJS_DB_LINKEDIN_DAYS", Some("365"))],
+    );
+    let driver = driver_with(&env, 100);
+    // Organic statistics start 360 days back (inside LinkedIn's 12
+    // months), so no organization fails at the boundary; ads read 365.
+    driver.refresh_now().await.unwrap();
+    for org in [O1, O2] {
+        let w = windows(&fake, org, "shares");
+        assert_eq!(w.first().map(|w| w.0), Some(day(360)), "{org}");
+        assert_eq!(w.last().map(|w| w.1), Some(day(1)), "{org}");
+        assert_eq!(
+            windows(&fake, org, "followers").first().map(|w| w.0),
+            Some(day(360))
+        );
+    }
+    assert_eq!(
+        windows(&fake, A1, "analytics").first().map(|w| w.0),
+        Some(day(365))
+    );
+    assert_eq!(
+        count(&driver, "SELECT count(*) FROM linkedin.page_daily").await,
+        400
+    );
     let _ = std::fs::remove_dir_all(&cache);
 }
 
