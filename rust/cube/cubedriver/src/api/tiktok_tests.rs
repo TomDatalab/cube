@@ -21,6 +21,8 @@ const APP_ID: &str = "7123456789app";
 const APP_SECRET: &str = "tiktok-app-secret-xyz";
 const REFRESH_TOKEN: &str = "rft.business-refresh-token-secret";
 const REFRESHED_TOKEN: &str = "act.refreshed-business-token";
+/// Refresh tokens the fake issues when it rotates them: `<prefix><n>`.
+const ROTATED_PREFIX: &str = "rft.rotated-secret-";
 /// Advertisers and the TikTok account (its open id).
 const A1: &str = "7001";
 const A2: &str = "7002";
@@ -151,6 +153,14 @@ struct Fake {
     business_token: Mutex<String>,
     /// The body of a refused refresh, when set.
     refuse_refresh: Mutex<Option<Value>>,
+    /// The refresh token the fake accepts (others are refused, code 10002).
+    valid_refresh: Mutex<String>,
+    /// Issue a new refresh token on each renewal (and stop accepting the
+    /// one sent).
+    rotate: std::sync::atomic::AtomicBool,
+    rotations: AtomicUsize,
+    /// `expires_in` of an issued access token (60: renewed on each use).
+    expires_in: AtomicUsize,
     calls: Mutex<Vec<Call>>,
     hidden: Mutex<Vec<Hidden>>,
 }
@@ -209,6 +219,10 @@ impl Fake {
             videos: AtomicUsize::new(5),
             business_token: Mutex::new(BUSINESS_TOKEN.to_string()),
             refuse_refresh: Mutex::new(None),
+            valid_refresh: Mutex::new(REFRESH_TOKEN.to_string()),
+            rotate: std::sync::atomic::AtomicBool::new(false),
+            rotations: AtomicUsize::new(0),
+            expires_in: AtomicUsize::new(86400),
             calls: Mutex::new(Vec::new()),
             hidden: Mutex::new(Vec::new()),
         })
@@ -258,6 +272,7 @@ impl Fake {
             APP_SECRET,
             REFRESH_TOKEN,
             REFRESHED_TOKEN,
+            ROTATED_PREFIX,
         ] {
             assert!(!request.target.contains(secret), "{}", request.target);
         }
@@ -272,18 +287,32 @@ impl Fake {
             assert_eq!(body["client_id"], APP_ID);
             assert_eq!(body["client_secret"], APP_SECRET);
             assert_eq!(body["grant_type"], "refresh_token");
-            assert_eq!(body["refresh_token"], REFRESH_TOKEN);
+            let sent = body["refresh_token"].as_str().unwrap().to_string();
             self.calls.lock().unwrap().push(Call {
                 kind: "refresh",
                 entity: String::new(),
-                query: HashMap::new(),
+                query: HashMap::from([("refresh_token".to_string(), sent.clone())]),
                 window: None,
             });
             if let Some(refused) = self.refuse_refresh.lock().unwrap().clone() {
                 return MockResponse::json(200, "application/json", refused);
             }
-            return ok(json!({"access_token": REFRESHED_TOKEN, "expires_in": 86400,
-                "refresh_token": REFRESH_TOKEN, "refresh_token_expires_in": 31_536_000,
+            let mut valid = self.valid_refresh.lock().unwrap();
+            if sent != *valid {
+                return MockResponse::json(
+                    200,
+                    "application/json",
+                    json!({"code": 10002, "message": "refresh_token is invalid or expired",
+                        "request_id": "req-6", "data": {}}),
+                );
+            }
+            if self.rotate.load(Ordering::SeqCst) {
+                let n = self.rotations.fetch_add(1, Ordering::SeqCst) + 1;
+                *valid = format!("{ROTATED_PREFIX}{n}");
+            }
+            return ok(json!({"access_token": REFRESHED_TOKEN,
+                "expires_in": self.expires_in.load(Ordering::SeqCst),
+                "refresh_token": valid.clone(), "refresh_token_expires_in": 31_536_000,
                 "open_id": BIZ, "scope": "user.info.basic,video.list"}));
         }
         assert_eq!(request.method, "GET");
@@ -510,6 +539,7 @@ fn assert_no_secret(text: &str) {
         APP_SECRET,
         REFRESH_TOKEN,
         REFRESHED_TOKEN,
+        ROTATED_PREFIX,
     ] {
         assert!(!text.contains(secret), "{text}");
     }
@@ -1172,6 +1202,111 @@ async fn tiktok_uses_the_business_refresh_token_when_configured() {
     assert_no_secret(&err);
     let _ = std::fs::remove_dir_all(&cache);
     let _ = std::fs::remove_dir_all(&cache2);
+}
+
+/// The refresh tokens sent, in order.
+fn refreshes_sent(fake: &Fake) -> Vec<String> {
+    fake.calls()
+        .iter()
+        .filter(|c| c.kind == "refresh")
+        .map(|c| c.query["refresh_token"].clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn tiktok_keeps_a_rotated_refresh_token_outside_duckdb() {
+    let fake = Fake::new();
+    *fake.business_token.lock().unwrap() = REFRESHED_TOKEN.to_string();
+    fake.rotate.store(true, Ordering::SeqCst);
+    // Each access token lives 60 s: renewed on each use, so one refresh
+    // renews several times.
+    fake.expires_in.store(60, Ordering::SeqCst);
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let env = refresh_env(&env_for(&server.endpoint, &cache));
+    let driver = driver_with(&env, 1000, 20);
+    driver.refresh_now().await.unwrap();
+    assert_eq!(
+        count(&driver, "SELECT count(*) FROM tiktok.account_daily").await,
+        60
+    );
+    assert_eq!(
+        count(&driver, "SELECT count(*) FROM tiktok.videos").await,
+        5
+    );
+    // The first renewal sends the configured token; each later one the
+    // token the previous renewal issued.
+    let sent = refreshes_sent(&fake);
+    assert!(sent.len() >= 3, "{sent:?}");
+    assert_eq!(sent[0], REFRESH_TOKEN);
+    for (i, token) in sent.iter().enumerate().skip(1) {
+        assert_eq!(*token, format!("{ROTATED_PREFIX}{i}"));
+    }
+    let newest = format!("{ROTATED_PREFIX}{}", sent.len());
+
+    // Kept outside the connection's DuckDB directory, private.
+    let config = driver.source().tiktok_config().clone();
+    let path = config.secrets_dir.join(REFRESH_TOKEN_FILE);
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), newest);
+    assert!(path.is_absolute());
+    assert!(!path.starts_with(&config.cache_dir), "{}", path.display());
+    assert!(!config.secrets_dir.starts_with(&config.cache_dir));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = |p: &Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o600);
+        assert_eq!(mode(&config.secrets_dir), 0o700);
+        assert_eq!(mode(config.secrets_dir.parent().unwrap()), 0o700);
+    }
+    let leftovers: Vec<_> = std::fs::read_dir(&config.secrets_dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(leftovers, [REFRESH_TOKEN_FILE]);
+
+    // The connection's SQL cannot read it, though it reads a text file of
+    // its own directory.
+    let inside = config.cache_dir.join("probe.txt");
+    std::fs::write(&inside, "inside").unwrap();
+    let r = rows(
+        &driver,
+        &format!("SELECT content FROM read_text('{}')", inside.display()),
+    )
+    .await;
+    assert_eq!(r[0][0], json!("inside"));
+    std::fs::remove_file(&inside).unwrap();
+    let err = driver
+        .query(
+            &format!("SELECT * FROM read_text('{}')", path.display()),
+            &[],
+            &QueryOptions::default(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(!err.contains(&newest), "{err}");
+
+    // A restart (a new driver of the same settings) renews with the kept
+    // token: the configured one is spent.
+    fake.clear();
+    let driver = driver_with(&env, 1000, 20);
+    driver.refresh_now().await.unwrap();
+    assert_eq!(refreshes_sent(&fake)[0], newest);
+    assert_no_secret(&format!("{:?}", driver.source()));
+
+    // A kept token that is refused: the configured one is tried once.
+    fake.clear();
+    fake.rotate.store(false, Ordering::SeqCst);
+    fake.expires_in.store(86400, Ordering::SeqCst);
+    *fake.valid_refresh.lock().unwrap() = REFRESH_TOKEN.to_string();
+    let kept = std::fs::read_to_string(&path).unwrap();
+    let driver = driver_with(&env, 1000, 20);
+    driver.refresh_now().await.unwrap();
+    assert_eq!(refreshes_sent(&fake), [kept, REFRESH_TOKEN.to_string()]);
+    // The configured token that worked is the one kept now.
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), REFRESH_TOKEN);
+    let _ = std::fs::remove_dir_all(&cache);
 }
 
 #[test]

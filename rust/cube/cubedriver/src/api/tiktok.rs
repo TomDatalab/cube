@@ -336,6 +336,10 @@ pub struct TikTokConfig {
     /// Videos per page.
     pub video_page_size: usize,
     pub cache_dir: PathBuf,
+    /// Where the newest refresh token TikTok issued is kept: beside the
+    /// cache directories (`<cache root>/.secrets/<this connection>`), never
+    /// inside one, so no model SQL of any connection can read it.
+    pub secrets_dir: PathBuf,
 }
 
 impl std::fmt::Debug for TikTokConfig {
@@ -349,6 +353,7 @@ impl std::fmt::Debug for TikTokConfig {
             .field("page_size", &self.page_size)
             .field("video_page_size", &self.video_page_size)
             .field("cache_dir", &self.cache_dir)
+            .field("secrets_dir", &self.secrets_dir)
             .finish_non_exhaustive()
     }
 }
@@ -526,6 +531,7 @@ impl TikTokConfig {
                 business_id.as_deref().unwrap_or_default()
             ),
         );
+        let secrets_dir = secrets_dir_of(&cache_dir);
         Ok(Self {
             driver,
             access_token,
@@ -537,8 +543,72 @@ impl TikTokConfig {
             page_size: DEFAULT_PAGE_SIZE,
             video_page_size: DEFAULT_VIDEO_PAGE_SIZE,
             cache_dir,
+            secrets_dir,
         })
     }
+}
+
+/// `<cache root>/.secrets/<the connection's directory name>`: outside every
+/// directory a connection's DuckDB may read.
+fn secrets_dir_of(cache_dir: &Path) -> PathBuf {
+    let root = cache_dir.parent().unwrap_or_else(|| Path::new("."));
+    let name = cache_dir
+        .file_name()
+        .map(|n| n.to_os_string())
+        .unwrap_or_default();
+    root.join(".secrets").join(name)
+}
+
+/// The file in [`TikTokConfig::secrets_dir`] holding the newest refresh
+/// token.
+pub const REFRESH_TOKEN_FILE: &str = "tiktok_refresh_token";
+
+/// Writes `token` to `dir`/[`REFRESH_TOKEN_FILE`] atomically (a temp file
+/// renamed into place), the directory 0700 and the file 0600.
+fn persist_refresh_token(dir: &Path, token: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)?;
+        let private = || std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(dir, private())?;
+        if let Some(secrets) = dir.parent() {
+            std::fs::set_permissions(secrets, private())?;
+        }
+    }
+    #[cfg(not(unix))]
+    std::fs::create_dir_all(dir)?;
+    let path = dir.join(REFRESH_TOKEN_FILE);
+    let tmp = dir.join(format!(".{REFRESH_TOKEN_FILE}.{}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let written = (|| {
+        let mut file = options.open(&tmp)?;
+        file.write_all(token.as_bytes())?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, &path)
+    })();
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
+}
+
+/// The refresh token kept in `dir`, when there is a valid-looking one.
+fn stored_refresh_token(dir: &Path) -> Option<String> {
+    std::fs::read_to_string(dir.join(REFRESH_TOKEN_FILE))
+        .ok()
+        .map(|t| t.trim().to_string())
+        .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_graphic()))
 }
 
 /// The business account's access token from the refresh grant, kept until a
@@ -553,7 +623,17 @@ pub struct TikTokSource {
     config: TikTokConfig,
     http: ApiHttp,
     business_token: tokio::sync::Mutex<Option<CachedToken>>,
+    /// The refresh token to send next (`None` until first read: the stored
+    /// one, else the configured one) and the access token last issued, both
+    /// redacted from every message.
+    issued: std::sync::Mutex<Issued>,
     today: std::sync::Mutex<Option<NaiveDate>>,
+}
+
+#[derive(Default)]
+struct Issued {
+    refresh: Option<String>,
+    access: Option<String>,
 }
 
 impl std::fmt::Debug for TikTokSource {
@@ -625,6 +705,7 @@ impl TikTokSource {
             config,
             http,
             business_token: tokio::sync::Mutex::new(None),
+            issued: std::sync::Mutex::new(Issued::default()),
             today: std::sync::Mutex::new(None),
         }
     }
@@ -660,6 +741,9 @@ impl TikTokSource {
             }
             None => {}
         }
+        let issued = super::lock(&self.issued);
+        secrets.extend(issued.refresh.as_deref());
+        secrets.extend(issued.access.as_deref());
         let mut out = text.to_string();
         for secret in secrets {
             if secret.len() >= 4 {
@@ -692,40 +776,94 @@ impl TikTokSource {
                 return Ok(token.token.clone());
             }
         }
-        let body = json!({
-            "client_id": app_id,
-            "client_secret": app_secret,
-            "grant_type": "refresh_token",
-            "refresh_token": refresh_token,
-        });
-        let answer = self
-            .http
-            .post_json(
-                &self.url("/tt_user/oauth2/refresh_token/"),
-                &body,
-                Auth::None,
-            )
-            .await
-            .map_err(|e| {
-                self.redact(&format!(
-                    "{SERVICE} refused the refresh token of the business account ({})",
-                    e.message
-                ))
-            })?;
-        let token = answer["data"]["access_token"]
-            .as_str()
-            .filter(|t| !t.is_empty())
-            .ok_or_else(|| format!("{SERVICE}: an unexpected refresh token answer"))?
-            .to_string();
-        let lifetime = answer["data"]["expires_in"]
-            .as_u64()
-            .unwrap_or(3600)
-            .saturating_sub(60);
-        *cached = Some(CachedToken {
-            token: token.clone(),
-            renew_at: now + lifetime,
-        });
-        Ok(token)
+        // The newest token TikTok issued (kept across restarts), else the
+        // configured one; when the kept one is refused, the configured one
+        // is tried once (the cache directory, and so the kept file, belongs
+        // to the configured token: a newly pasted one never meets it).
+        let current = {
+            let mut issued = super::lock(&self.issued);
+            issued
+                .refresh
+                .get_or_insert_with(|| {
+                    stored_refresh_token(&self.config.secrets_dir)
+                        .unwrap_or_else(|| refresh_token.clone())
+                })
+                .clone()
+        };
+        let mut attempts = vec![current.clone()];
+        if current != *refresh_token {
+            attempts.push(refresh_token.clone());
+        }
+        let mut refused = String::new();
+        for sent in attempts {
+            let body = json!({
+                "client_id": app_id,
+                "client_secret": app_secret,
+                "grant_type": "refresh_token",
+                "refresh_token": sent,
+            });
+            let answer = match self
+                .http
+                .post_json(
+                    &self.url("/tt_user/oauth2/refresh_token/"),
+                    &body,
+                    Auth::None,
+                )
+                .await
+            {
+                Ok(answer) => answer,
+                Err(e) => {
+                    refused = e.message;
+                    continue;
+                }
+            };
+            let data = &answer["data"];
+            let token = data["access_token"]
+                .as_str()
+                .filter(|t| !t.is_empty())
+                .ok_or_else(|| format!("{SERVICE}: an unexpected refresh token answer"))?
+                .to_string();
+            let lifetime = data["expires_in"]
+                .as_u64()
+                .unwrap_or(3600)
+                .saturating_sub(60);
+            // TikTok may issue a new refresh token on each renewal: the
+            // next renewal (here or after a restart) sends that one.
+            let newest = data["refresh_token"]
+                .as_str()
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && t.chars().all(|c| c.is_ascii_graphic()))
+                .unwrap_or(&sent)
+                .to_string();
+            {
+                let mut issued = super::lock(&self.issued);
+                issued.access = Some(token.clone());
+                issued.refresh = Some(newest.clone());
+            }
+            if newest != current {
+                if newest != sent {
+                    log::info!(
+                        "{SERVICE}: the business account's refresh token was renewed; the new \
+                         one is kept for the next renewals"
+                    );
+                }
+                if let Err(e) = persist_refresh_token(&self.config.secrets_dir, &newest) {
+                    log::warn!(
+                        "{SERVICE}: the business account's new refresh token could not be \
+                         saved ({}); it is used until the server restarts",
+                        e.kind()
+                    );
+                }
+            }
+            *cached = Some(CachedToken {
+                token: token.clone(),
+                renew_at: now + lifetime,
+            });
+            return Ok(token);
+        }
+        Err(self.redact(&format!(
+            "{SERVICE} refused the refresh token of the business account ({refused})"
+        )))
     }
 
     /// The token of `kind`'s calls.
