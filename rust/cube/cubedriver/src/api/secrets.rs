@@ -4,7 +4,9 @@
 //! inside one, so no model SQL of any connection can read them. The
 //! directories are 0700 and the files 0600.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 /// `<cache root>/.secrets/<the connection's directory name>`: outside every
 /// directory a connection's DuckDB may read.
@@ -60,4 +62,16 @@ pub fn persist(dir: &Path, file: &str, contents: &str) -> std::io::Result<()> {
 /// What `dir`/`file` holds, when it can be read.
 pub fn read(dir: &Path, file: &str) -> Option<String> {
     std::fs::read_to_string(dir.join(file)).ok()
+}
+
+/// One token renewal at a time per connection (its secrets directory) in
+/// the process: a second driver of the same settings waits, then reads
+/// what the first one kept.
+static RENEWALS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>> =
+    std::sync::LazyLock::new(Default::default);
+
+/// The renewal lock of the connection whose secrets are in `dir`.
+pub fn renewal_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
+    let key = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    super::lock(&RENEWALS).entry(key).or_default().clone()
 }

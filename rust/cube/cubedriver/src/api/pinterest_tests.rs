@@ -181,6 +181,11 @@ struct Fake {
     failing: Mutex<Option<String>>,
     phase: AtomicI64,
     calls: Mutex<Vec<Call>>,
+    /// Run once when the token endpoint refuses a refresh token (another
+    /// process renewing at the same time).
+    on_refused: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
+    /// The token endpoint answers this status (an outage).
+    token_down: Mutex<Option<u16>>,
 }
 
 impl Fake {
@@ -197,6 +202,8 @@ impl Fake {
             failing: Mutex::new(None),
             phase: AtomicI64::new(0),
             calls: Mutex::new(Vec::new()),
+            on_refused: Mutex::new(None),
+            token_down: Mutex::new(None),
         })
     }
 
@@ -248,6 +255,9 @@ impl Fake {
     }
 
     fn token(&self, request: &MockRequest) -> MockResponse {
+        if let Some(status) = *self.token_down.lock().unwrap() {
+            return pin_error(status, 8, "Service unavailable, try again later.");
+        }
         let form: HashMap<String, String> = url::form_urlencoded::parse(&request.body)
             .into_owned()
             .collect();
@@ -262,6 +272,9 @@ impl Fake {
         }
         let sent = form.get("refresh_token").cloned().unwrap_or_default();
         if !self.refreshable.lock().unwrap().contains(&sent) {
+            if let Some(hook) = self.on_refused.lock().unwrap().take() {
+                hook();
+            }
             // Pinterest's message may echo what it was sent.
             return pin_error(400, 1, &format!("Invalid refresh token: {sent}"));
         }
@@ -1266,4 +1279,162 @@ async fn the_factory_builds_pinterest() {
         crate::factory::DriverFactory::create_with_env("pinterest", driver_config, &env).unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+/// Two drivers of the same settings (the running one and a
+/// `test_connection` one): once one renews, Pinterest has spent the
+/// refresh token the other holds in memory, so the other reads the kept
+/// tokens before it renews and never sends the spent one.
+#[tokio::test]
+async fn pinterest_two_instances_do_not_strand_each_other() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let env = env_for(&server.endpoint, &cache);
+    let running = driver_at(&env, T0);
+    running.source().probe().await.unwrap();
+    let checker = driver_at(&env, T0);
+    checker.source().probe().await.unwrap();
+    assert_eq!(fake.refreshes(), [REFRESH]);
+    let rt1 = format!("{ISSUED_RT}1");
+
+    // The running one renews (the refresh token rotates, the old one is
+    // spent)...
+    let t1 = T0 + EXPIRES_IN / 2;
+    running.source().set_now(Some(t1));
+    running.source().probe().await.unwrap();
+    assert_eq!(fake.refreshes(), [REFRESH.to_string(), rt1.clone()]);
+    // ...then the other, whose memory holds the spent refresh token: it
+    // reads the kept tokens first and renews with the rotated one.
+    let t2 = t1 + EXPIRES_IN / 2;
+    checker.source().set_now(Some(t2));
+    fake.clear();
+    checker.source().probe().await.unwrap();
+    assert!(!fake.refreshes().contains(&rt1), "{:?}", fake.refreshes());
+    assert_eq!(fake.refreshes(), [format!("{ISSUED_RT}2")]);
+    assert_eq!(fake.bearers(), [format!("{ISSUED_AT}3")]);
+    assert!(checker.source().last_renewal_error().is_none());
+    // And the first one, in turn, takes the newest kept tokens.
+    fake.clear();
+    running.source().set_now(Some(t2 + 1));
+    running.source().probe().await.unwrap();
+    assert!(fake.refreshes().is_empty(), "{:?}", fake.refreshes());
+    assert_eq!(fake.bearers(), [format!("{ISSUED_AT}3")]);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// A renewal refused while another process renewed: that process's kept
+/// tokens are read again and used, as a success.
+#[tokio::test]
+async fn pinterest_a_refused_renewal_reads_the_kept_tokens_again() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let env = env_for(&server.endpoint, &cache);
+    let driver = driver_at(&env, T0);
+    driver.source().probe().await.unwrap();
+    let path = driver.source().pinterest_config().secrets_dir.join(TOKEN_FILE);
+
+    let (other_at, other_rt) = ("pina.issued-access-secret-other", "pinr.rotated-refresh-secret-other");
+    fake.valid.lock().unwrap().insert(other_at.to_string());
+    fake.refreshable.lock().unwrap().clear();
+    fake.refreshable.lock().unwrap().insert(other_rt.to_string());
+    let t1 = T0 + EXPIRES_IN / 2;
+    let record = json!({
+        "access_token": other_at,
+        "refresh_token": other_rt,
+        "renew_at": t1 + 100,
+        "expires_at": t1 + 1000,
+    });
+    let file = path.clone();
+    *fake.on_refused.lock().unwrap() = Some(Box::new(move || {
+        std::fs::write(&file, record.to_string()).unwrap();
+    }));
+    fake.clear();
+    driver.source().set_now(Some(t1));
+    driver.source().probe().await.unwrap();
+    assert_eq!(fake.refreshes(), [format!("{ISSUED_RT}1")]);
+    assert_eq!(fake.bearers(), [other_at.to_string()]);
+    assert!(driver.source().last_renewal_error().is_none());
+
+    // Due again: the other process's refresh token is the one sent.
+    fake.clear();
+    driver.source().set_now(Some(t1 + 100));
+    driver.source().probe().await.unwrap();
+    assert_eq!(fake.refreshes(), [other_rt.to_string()]);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+/// An access token past its expiry while the token endpoint is down (or
+/// rate limited): never sent; the renewal's error is the answer, no
+/// refusal, so the rows stay visible and the check is not forgotten.
+#[tokio::test]
+async fn pinterest_a_token_endpoint_outage_is_no_refusal() {
+    for (status, limited) in [(503u16, false), (429, true)] {
+        let fake = Fake::new();
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let env = env_for(&server.endpoint, &cache);
+        let driver = driver_at(&env, T0);
+        driver.refresh_now().await.unwrap();
+        let path = driver.source().pinterest_config().secrets_dir.join(TOKEN_FILE);
+        let kept_record: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(kept_record["expires_at"], json!(T0 + EXPIRES_IN));
+        let n = "SELECT count(*) FROM pinterest.campaign_daily";
+        let before = count(&driver, n).await;
+        assert!(before > 0);
+        let file = driver.entity_store(&ad(0)).parquet("campaign_daily");
+        let raw = format!("SELECT count(*) FROM read_parquet('{}')", file.display());
+        let raw_before = count(&driver, &raw).await;
+        assert_eq!(raw_before, 2 * 90);
+
+        // The access token has expired (Pinterest answers it 401) and the
+        // token endpoint is down.
+        fake.valid.lock().unwrap().clear();
+        *fake.token_down.lock().unwrap() = Some(status);
+        fake.phase.store(1, Ordering::SeqCst);
+        fake.clear();
+        let later = T0 + EXPIRES_IN + 10;
+        driver.source().set_now(Some(later));
+        let err = driver.refresh_now().await.unwrap_err();
+        let text = err.to_string();
+        assert!(!driver.source().denies_access(&err), "{text}");
+        assert!(text.contains(&format!("({status})")), "{text}");
+        assert_eq!(text.contains(crate::api::http::LIMITED_MARK), limited, "{text}");
+        assert_no_secret(&text);
+        // The expired token is not sent.
+        assert!(fake.bearers().is_empty(), "{:?}", fake.bearers());
+        let err = driver.source().verify_entity(&ad(0)).await.unwrap_err();
+        assert!(!driver.source().denies_access(&err), "{err}");
+        assert!(err.to_string().contains(&format!("({status})")), "{err}");
+        // The engine's check (the user is discovered, so it fails the same
+        // way) forgets nothing: the rows stay visible.
+        if let Err(err) = driver.verify_now().await {
+            assert!(!driver.source().denies_access(&err), "{err}");
+        }
+        assert_eq!(count(&driver, n).await, before);
+        assert_eq!(count(&driver, &raw).await, raw_before);
+        let again = driver_at(&env, later);
+        assert_eq!(count(&again, n).await, before);
+        assert_eq!(count(&again, &raw).await, raw_before);
+
+        // Back: renewed with the kept refresh token, filled.
+        *fake.token_down.lock().unwrap() = None;
+        driver.refresh_now().await.unwrap();
+        assert_eq!(fake.refreshes().last().unwrap(), &format!("{ISSUED_RT}1"));
+        assert_eq!(
+            count(
+                &driver,
+                &format!(
+                    "SELECT impressions FROM pinterest.campaign_daily WHERE campaign_id = '6870021' \
+                     AND date = DATE '{}'",
+                    ymd(day(2))
+                ),
+            )
+            .await,
+            fake.ad_impressions("6870021", day(2))
+        );
+        let _ = std::fs::remove_dir_all(&cache);
+    }
 }

@@ -93,7 +93,6 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -735,18 +734,6 @@ struct TokenState {
     tried: bool,
 }
 
-/// One renewal at a time per connection (its secrets directory) in the
-/// process: a second driver of the same settings waits, then reads what
-/// the first one kept.
-static RENEWALS: std::sync::LazyLock<
-    std::sync::Mutex<HashMap<PathBuf, Arc<tokio::sync::Mutex<()>>>>,
-> = std::sync::LazyLock::new(Default::default);
-
-fn renewal_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
-    let key = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    super::lock(&RENEWALS).entry(key).or_default().clone()
-}
-
 /// A failed call: a message safe to show.
 #[derive(Debug)]
 struct Fail {
@@ -1025,7 +1012,7 @@ impl MicrosoftAdsSource {
         if state.tried {
             return false;
         }
-        let lock = renewal_lock(&self.config.secrets_dir);
+        let lock = super::secrets::renewal_lock(&self.config.secrets_dir);
         let _one_at_a_time = lock.lock().await;
         let before = state.access.clone();
         if self.adopt_kept(state)

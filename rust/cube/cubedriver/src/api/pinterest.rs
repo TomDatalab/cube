@@ -67,10 +67,16 @@
 //! is refused with 401. A renewal that fails keeps the access token in use
 //! (if there is one), is logged redacted, is exposed as
 //! [`PinterestSource::last_renewal_error`] and is tried again on the next
-//! refresh. The access token, the refresh token and when to renew are kept
-//! in `<cache root>/.secrets/<this connection>/` ([`super::secrets`],
-//! 0600), outside every directory DuckDB may read, and read back after a
-//! restart. The cache identity and the credential fingerprint stay the
+//! refresh; past its expiry the access token is never sent while its
+//! renewal fails, the renewal's error is the answer (an outage of the
+//! token endpoint is no refusal). The access token, the refresh token,
+//! when to renew and when the access token expires are kept in
+//! `<cache root>/.secrets/<this connection>/` ([`super::secrets`], 0600),
+//! outside every directory DuckDB may read, and read back after a restart.
+//! One renewal at a time per connection in the process; the kept tokens
+//! are read again before a renewal and after a refused one (another driver
+//! of the connection may have spent the refresh token in memory), and a
+//! fresher kept token is taken as the renewal. The cache identity and the credential fingerprint stay the
 //! configured refresh token's, so a rotated token is never a new
 //! credential. An access token alone is used as it is.
 //!
@@ -541,10 +547,18 @@ struct TokenState {
     /// Unix seconds; 0 (at once) for a refresh token seen for the first
     /// time.
     renew_at: u64,
+    /// Unix seconds when the access token expires: past it, it is never
+    /// sent while its renewal fails (Pinterest would refuse it with 401,
+    /// which reads as a refusal of the credential).
+    expires_at: u64,
     /// A renewal was tried and failed in this refresh: not tried again
     /// until the next.
     tried: bool,
 }
+
+/// A renewal's answer: the access token and its lifetime, the refresh
+/// token and its lifetime when given.
+type Renewed = (String, u64, Option<String>, Option<u64>);
 
 /// A failed call: its HTTP status, when there was an answer, and a message
 /// safe to show.
@@ -676,44 +690,69 @@ impl PinterestSource {
         }
     }
 
+    /// The kept tokens, when the file holds a sound record: access token,
+    /// refresh token, when to renew and when the access token expires
+    /// (without `expires_at`, an older record: when to renew).
+    fn read_kept(&self) -> Option<(String, String, u64, u64)> {
+        if !self.config.uses_refresh_token() {
+            return None;
+        }
+        let kept = super::secrets::read(&self.config.secrets_dir, TOKEN_FILE)
+            .and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
+        let field = |name: &str| {
+            kept[name]
+                .as_str()
+                .filter(|t| token_like(t))
+                .map(str::to_string)
+        };
+        let renew_at = kept["renew_at"].as_u64()?;
+        let expires_at = kept["expires_at"].as_u64().unwrap_or(renew_at);
+        Some((field("access_token")?, field("refresh_token")?, renew_at, expires_at))
+    }
+
+    /// Takes the kept tokens when they are newer than `state`'s (another
+    /// driver or process of this connection renewed): whether it did.
+    fn adopt_kept(&self, state: &mut TokenState) -> bool {
+        let Some((access, refresh, renew_at, expires_at)) = self.read_kept() else {
+            return false;
+        };
+        let newer = !state.loaded
+            || renew_at > state.renew_at
+            || state.refresh.as_deref() != Some(refresh.as_str()) && renew_at >= state.renew_at;
+        if !newer {
+            return false;
+        }
+        self.remember(&access);
+        self.remember(&refresh);
+        state.access = Some(access);
+        state.refresh = Some(refresh);
+        state.renew_at = renew_at;
+        state.expires_at = expires_at;
+        true
+    }
+
     /// Reads the kept tokens once; without them, the configured refresh
     /// token, due at once.
     fn load(&self, state: &mut TokenState) {
         if state.loaded {
             return;
         }
-        state.loaded = true;
-        let configured = match &self.config.credential {
+        match &self.config.credential {
             Credential::Token(token) => {
                 state.access = Some(token.clone());
                 state.renew_at = u64::MAX;
-                return;
+                state.expires_at = u64::MAX;
             }
-            Credential::Refresh { refresh_token, .. } => refresh_token.clone(),
-        };
-        let kept = super::secrets::read(&self.config.secrets_dir, TOKEN_FILE)
-            .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        let field = |name: &str| {
-            kept.as_ref()
-                .and_then(|k| k[name].as_str())
-                .filter(|t| token_like(t))
-                .map(str::to_string)
-        };
-        let renew_at = kept.as_ref().and_then(|k| k["renew_at"].as_u64());
-        match (field("access_token"), field("refresh_token"), renew_at) {
-            (Some(access), Some(refresh), Some(renew_at)) => {
-                self.remember(&access);
-                self.remember(&refresh);
-                state.access = Some(access);
-                state.refresh = Some(refresh);
-                state.renew_at = renew_at;
-            }
-            _ => {
-                state.access = None;
-                state.refresh = Some(configured);
-                state.renew_at = 0;
+            Credential::Refresh { refresh_token, .. } => {
+                if !self.adopt_kept(state) {
+                    state.access = None;
+                    state.refresh = Some(refresh_token.clone());
+                    state.renew_at = 0;
+                    state.expires_at = 0;
+                }
             }
         }
+        state.loaded = true;
     }
 
     fn keep(&self, state: &TokenState) {
@@ -721,6 +760,7 @@ impl PinterestSource {
             "access_token": state.access,
             "refresh_token": state.refresh,
             "renew_at": state.renew_at,
+            "expires_at": state.expires_at,
         });
         if let Err(e) =
             super::secrets::persist(&self.config.secrets_dir, TOKEN_FILE, &record.to_string())
@@ -734,10 +774,7 @@ impl PinterestSource {
 
     /// `POST /v5/oauth/token` with `sent`: the access token, its lifetime,
     /// and the new refresh token with its lifetime, when given.
-    async fn renew(
-        &self,
-        sent: &str,
-    ) -> std::result::Result<(String, u64, Option<String>, Option<u64>), String> {
+    async fn renew(&self, sent: &str) -> std::result::Result<Renewed, String> {
         let Credential::Refresh {
             client_id,
             client_secret,
@@ -781,50 +818,92 @@ impl PinterestSource {
         Ok((access, lifetime, refresh, refresh_lifetime))
     }
 
-    /// Renews `state`'s tokens (tried once per refresh when it fails); the
-    /// new ones are used from now on and kept.
-    async fn renew_state(&self, state: &mut TokenState, now: u64) -> bool {
+    /// Uses and keeps a renewal's tokens.
+    fn apply(&self, state: &mut TokenState, now: u64, sent: &str, renewed: Renewed) {
+        let (access, lifetime, refresh, refresh_lifetime) = renewed;
+        self.remember(&access);
+        if let Some(refresh) = &refresh {
+            self.remember(refresh);
+            if refresh != sent {
+                log::info!(
+                    "{SERVICE}: the refresh token was rotated; the new one is kept for the next \
+                     renewals"
+                );
+            }
+        }
+        let shortest = refresh_lifetime.map_or(lifetime, |r| r.min(lifetime));
+        state.access = Some(access);
+        state.refresh = Some(refresh.unwrap_or_else(|| sent.to_string()));
+        state.renew_at = now.saturating_add(shortest / 2);
+        state.expires_at = now.saturating_add(lifetime);
+        *super::lock(&self.renewal_error) = None;
+        self.keep(state);
+    }
+
+    /// Renews `state`'s tokens (tried once per refresh when it fails),
+    /// under the connection's renewal lock: the kept tokens are read first
+    /// (another driver may have renewed, and Pinterest has then spent the
+    /// refresh token it sent) and again after a refusal. `force`: the
+    /// access token in use was refused, only another one will do. Whether
+    /// `state` has a usable access token renewed or read.
+    async fn renew_state(&self, state: &mut TokenState, now: u64, force: bool) -> bool {
         if state.tried {
             return false;
+        }
+        let lock = super::secrets::renewal_lock(&self.config.secrets_dir);
+        let _one_at_a_time = lock.lock().await;
+        let before = state.access.clone();
+        if self.adopt_kept(state)
+            && state.access.is_some()
+            && (now < state.renew_at && (!force || state.access != before))
+        {
+            return true;
         }
         let Some(sent) = state.refresh.clone() else {
             return false;
         };
-        match self.renew(&sent).await {
-            Ok((access, lifetime, refresh, refresh_lifetime)) => {
-                self.remember(&access);
-                if let Some(refresh) = &refresh {
-                    self.remember(refresh);
-                    if *refresh != sent {
-                        log::info!(
-                            "{SERVICE}: the refresh token was rotated; the new one is kept for \
-                             the next renewals"
-                        );
-                    }
-                }
-                let shortest = refresh_lifetime.map_or(lifetime, |r| r.min(lifetime));
-                state.access = Some(access);
-                state.refresh = Some(refresh.unwrap_or(sent));
-                state.renew_at = now.saturating_add(shortest / 2);
-                *super::lock(&self.renewal_error) = None;
-                self.keep(state);
-                true
+        let error = match self.renew(&sent).await {
+            Ok(renewed) => {
+                self.apply(state, now, &sent, renewed);
+                return true;
             }
-            Err(e) => {
-                state.tried = true;
-                log::warn!(
-                    "{SERVICE}: the access token could not be renewed{}: {e}",
-                    if state.access.is_some() {
-                        ", the one in use is kept and the renewal is tried again on the next \
-                         refresh"
-                    } else {
-                        ""
-                    }
-                );
-                *super::lock(&self.renewal_error) = Some(e);
-                false
-            }
+            Err(e) => e,
+        };
+        // Another process may have renewed meanwhile: its tokens are read
+        // again. A fresher access token is used; a rotated refresh token is
+        // renewed from when due.
+        let adopted = self.adopt_kept(state);
+        if adopted
+            && state.access.is_some()
+            && now < state.renew_at
+            && (!force || state.access != before)
+        {
+            *super::lock(&self.renewal_error) = None;
+            return true;
         }
+        let error = if adopted && state.refresh.as_deref() != Some(sent.as_str()) {
+            let again = state.refresh.clone().unwrap_or_default();
+            match self.renew(&again).await {
+                Ok(renewed) => {
+                    self.apply(state, now, &again, renewed);
+                    return true;
+                }
+                Err(e) => e,
+            }
+        } else {
+            error
+        };
+        state.tried = true;
+        log::warn!(
+            "{SERVICE}: the access token could not be renewed{}: {error}",
+            if state.access.is_some() {
+                ", the one in use is kept and the renewal is tried again on the next refresh"
+            } else {
+                ""
+            }
+        );
+        *super::lock(&self.renewal_error) = Some(error);
+        false
     }
 
     /// The access token to send: renewed first when it is due.
@@ -833,7 +912,19 @@ impl PinterestSource {
         let mut state = self.token.lock().await;
         self.load(&mut state);
         if now >= state.renew_at || state.access.is_none() {
-            self.renew_state(&mut state, now).await;
+            self.renew_state(&mut state, now, false).await;
+        }
+        // An access token past its expiry is never sent while its renewal
+        // fails: the renewal's error is the answer (an outage of the token
+        // endpoint is no refusal of the credential; a refused refresh token
+        // is).
+        if now >= state.expires_at {
+            if let Some(error) = self.last_renewal_error() {
+                return Err(Fail {
+                    status: None,
+                    message: error,
+                });
+            }
         }
         state.access.clone().ok_or_else(|| Fail {
             status: None,
@@ -855,7 +946,7 @@ impl PinterestSource {
         if state.access.as_deref() != Some(sent) {
             return state.access.clone();
         }
-        if self.renew_state(&mut state, now).await {
+        if self.renew_state(&mut state, now, true).await {
             state.access.clone()
         } else {
             None
@@ -874,7 +965,15 @@ impl PinterestSource {
                     .get_json(&url, query, Auth::Bearer(&new))
                     .await
                     .map_err(|e| self.fail(e)),
-                _ => Err(self.fail(e)),
+                // Refused and not renewed: why the renewal failed is the
+                // answer (an outage of the token endpoint is no refusal).
+                _ => Err(match self.last_renewal_error() {
+                    Some(error) if self.config.uses_refresh_token() => Fail {
+                        status: None,
+                        message: error,
+                    },
+                    _ => self.fail(e),
+                }),
             },
             answer => answer.map_err(|e| self.fail(e)),
         }
