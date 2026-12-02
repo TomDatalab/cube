@@ -398,9 +398,9 @@ Data refreshes every 6 hours.
         logo: logoThreads,
         instructions: `
 Create a Meta app with the Threads use case and the <code>threads_basic</code> and <code>threads_manage_insights</code> permissions,
-have the Threads account authorize it and exchange its token for a long-lived one (it lasts 60 days). Paste that token: it is
-renewed automatically (<code>th_refresh_token</code>) once it is 30 days old and kept on the server, so it never expires while the
-connection refreshes. The user ID is optional (empty: the token's own user, from <code>/me</code>). Tables: profile (username,
+have the Threads account authorize it and exchange its token for a long-lived one (it lasts 60 days). Paste that token while it is
+valid: it is renewed automatically (<code>th_refresh_token</code>) on the first refresh (a token less than a day old is renewed on a
+later one) and again when half of its lifetime has passed, and the renewed token is kept on the server. The user ID is optional (empty: the token's own user, from <code>/me</code>). Tables: profile (username,
 followers), user_daily (views, likes, replies, reposts, quotes) and posts (with each post's views, likes, replies, reposts, quotes
 and shares). The last 7 days are read again on each refresh. History: up to 730 days, never before 2024-04-13 (when Threads
 insights start). Data refreshes every 6 hours.

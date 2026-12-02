@@ -37,13 +37,17 @@
 //!
 //! A long-lived token lives 60 days and is renewed by
 //! `GET /refresh_access_token?grant_type=th_refresh_token` (it must be at
-//! least a day old and not expired). It is renewed once it is
-//! [`REFRESH_AFTER`] old (from when this connection first saw it, or from
-//! its last renewal), and when a call refuses it as invalid or expired
-//! (code 190). The renewed token is kept in `<cache root>/.secrets/<this
-//! connection>/` ([`super::secrets`], 0600), outside every directory
-//! DuckDB may read, and read back after a restart; the cache identity (and
-//! so the secrets directory) stays the configured token's.
+//! least a day old and not expired). Its age is not known when it is
+//! pasted, so a token seen for the first time is renewed at once; then
+//! again once half of the lifetime the renewal gave (`expires_in`) has
+//! passed, and whenever a call refuses it as invalid or expired (code
+//! 190). A renewal that fails (a token less than a day old, an outage)
+//! keeps the token in use, is logged, and is tried again on the next
+//! refresh. The renewed token and when to renew it next are kept in
+//! `<cache root>/.secrets/<this connection>/` ([`super::secrets`], 0600),
+//! outside every directory DuckDB may read, and read back after a restart;
+//! the cache identity (and so the secrets directory) stays the configured
+//! token's.
 //!
 //! # Configuration
 //!
@@ -91,12 +95,13 @@ pub const DEFAULT_PAGE_SIZE: usize = 100;
 const MAX_PAGES: usize = 10_000;
 /// Time between two refreshes.
 pub const REFRESH_TTL: Duration = Duration::from_secs(6 * 3600);
-/// The age at which the token is renewed (it lives 60 days).
-pub const REFRESH_AFTER: Duration = Duration::from_secs(30 * 86_400);
+/// A renewed token's lifetime when the renewal does not say (60 days); it
+/// is renewed again when half of its lifetime has passed.
+pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(60 * 86_400);
 /// The first instant Threads serves insights for (2024-04-13).
 pub const EARLIEST_INSIGHTS: i64 = 1_712_991_600;
 /// The file in [`ThreadsConfig::secrets_dir`] holding the newest token and
-/// since when it is held.
+/// when to renew it (`{"access_token": …, "renew_at": <Unix seconds>}`).
 pub const TOKEN_FILE: &str = "threads_access_token";
 
 const SERVICE: &str = "Threads";
@@ -274,12 +279,13 @@ impl ThreadsConfig {
     }
 }
 
-/// The token in use and since when (Unix seconds).
+/// The token in use and when to renew it.
 #[derive(Default)]
 struct TokenState {
     /// `None` until first read (the kept one, else the configured one).
     current: Option<String>,
-    since: u64,
+    /// Unix seconds; 0 (at once) for a token seen for the first time.
+    renew_at: u64,
     /// A renewal was tried and failed in this refresh: not tried again
     /// until the next.
     tried: bool,
@@ -296,6 +302,8 @@ pub struct ThreadsSource {
     issued: std::sync::Mutex<Vec<String>>,
     /// The metrics refused in this refresh (each warned once).
     warned: std::sync::Mutex<HashSet<&'static str>>,
+    /// Why the last renewal failed (redacted).
+    renewal_error: std::sync::Mutex<Option<String>>,
     today: std::sync::Mutex<Option<NaiveDate>>,
     now: std::sync::Mutex<Option<u64>>,
 }
@@ -343,6 +351,7 @@ impl ThreadsSource {
             token: tokio::sync::Mutex::new(TokenState::default()),
             issued: std::sync::Mutex::new(Vec::new()),
             warned: std::sync::Mutex::new(HashSet::new()),
+            renewal_error: std::sync::Mutex::new(None),
             today: std::sync::Mutex::new(None),
             now: std::sync::Mutex::new(None),
         }
@@ -369,6 +378,12 @@ impl ThreadsSource {
         out
     }
 
+    /// Why the last renewal failed, redacted (`None` after one that
+    /// passed).
+    pub fn last_renewal_error(&self) -> Option<String> {
+        super::lock(&self.renewal_error).clone()
+    }
+
     fn today(&self) -> NaiveDate {
         super::lock(&self.today).unwrap_or_else(|| chrono::Utc::now().date_naive())
     }
@@ -390,31 +405,31 @@ impl ThreadsSource {
         e
     }
 
-    /// Reads the kept token (or notes when the configured one was first
-    /// seen), once.
-    fn load(&self, state: &mut TokenState, now: u64) {
+    /// Reads the kept token and when to renew it, once; without one, the
+    /// configured token, due at once (its age is not known).
+    fn load(&self, state: &mut TokenState) {
         if state.current.is_some() {
             return;
         }
         let kept = super::secrets::read(&self.config.secrets_dir, TOKEN_FILE)
             .and_then(|t| serde_json::from_str::<Value>(&t).ok());
-        let since = kept.as_ref().and_then(|k| k["since"].as_u64());
         let token = kept
             .as_ref()
             .and_then(|k| k["access_token"].as_str())
             .filter(|t| token_like(t))
             .map(str::to_string);
-        if let Some(token) = &token {
-            super::lock(&self.issued).push(token.clone());
-        }
-        state.since = match since {
-            Some(since) => since,
-            None => {
-                self.keep(&json!({ "since": now }));
-                now
+        let renew_at = kept.as_ref().and_then(|k| k["renew_at"].as_u64());
+        match (token, renew_at) {
+            (Some(token), Some(renew_at)) => {
+                super::lock(&self.issued).push(token.clone());
+                state.current = Some(token);
+                state.renew_at = renew_at;
             }
-        };
-        state.current = Some(token.unwrap_or_else(|| self.config.access_token.clone()));
+            _ => {
+                state.current = Some(self.config.access_token.clone());
+                state.renew_at = 0;
+            }
+        }
     }
 
     fn keep(&self, record: &Value) {
@@ -429,8 +444,9 @@ impl ThreadsSource {
         }
     }
 
-    /// `GET /refresh_access_token` of `sent`: the new token.
-    async fn renew(&self, sent: &str) -> std::result::Result<String, String> {
+    /// `GET /refresh_access_token` of `sent`: the new token and its
+    /// lifetime in seconds, when given.
+    async fn renew(&self, sent: &str) -> std::result::Result<(String, Option<u64>), String> {
         let answer = self
             .http
             .get_json(
@@ -440,12 +456,19 @@ impl ThreadsSource {
             )
             .await
             .map_err(|e| self.redact(&e.message))?;
-        answer["access_token"]
+        let token = answer["access_token"]
             .as_str()
             .map(str::trim)
             .filter(|t| token_like(t))
             .map(str::to_string)
-            .ok_or_else(|| format!("{SERVICE}: an unexpected answer to the token renewal"))
+            .ok_or_else(|| format!("{SERVICE}: an unexpected answer to the token renewal"))?;
+        let lifetime = match &answer["expires_in"] {
+            Value::Number(n) => n.as_u64(),
+            Value::String(s) => s.trim().parse().ok(),
+            _ => None,
+        }
+        .filter(|l| *l > 0);
+        Ok((token, lifetime))
     }
 
     /// Renews `state`'s token (tried once per refresh when it fails); the
@@ -458,28 +481,34 @@ impl ThreadsSource {
             return false;
         };
         match self.renew(&sent).await {
-            Ok(token) => {
+            Ok((token, lifetime)) => {
                 super::lock(&self.issued).push(token.clone());
+                let lifetime = lifetime.unwrap_or(DEFAULT_LIFETIME.as_secs());
                 state.current = Some(token.clone());
-                state.since = now;
-                self.keep(&json!({ "access_token": token, "since": now }));
+                state.renew_at = now.saturating_add(lifetime / 2);
+                *super::lock(&self.renewal_error) = None;
+                self.keep(&json!({ "access_token": token, "renew_at": state.renew_at }));
                 log::info!("{SERVICE}: the access token was renewed; the new one is kept");
                 true
             }
             Err(e) => {
                 state.tried = true;
-                log::warn!("{SERVICE}: the access token could not be renewed: {e}");
+                log::warn!(
+                    "{SERVICE}: the access token could not be renewed, it is used as it is and \
+                     the renewal is tried again on the next refresh: {e}"
+                );
+                *super::lock(&self.renewal_error) = Some(e);
                 false
             }
         }
     }
 
-    /// The token to send: renewed first when it is [`REFRESH_AFTER`] old.
+    /// The token to send: renewed first when it is due.
     async fn token(&self) -> String {
         let now = self.now();
         let mut state = self.token.lock().await;
-        self.load(&mut state, now);
-        if now.saturating_sub(state.since) >= REFRESH_AFTER.as_secs() {
+        self.load(&mut state);
+        if now >= state.renew_at {
             self.renew_state(&mut state, now).await;
         }
         state.current.clone().unwrap_or_default()
@@ -490,7 +519,7 @@ impl ThreadsSource {
     async fn renew_refused(&self, sent: &str) -> Option<String> {
         let now = self.now();
         let mut state = self.token.lock().await;
-        self.load(&mut state, now);
+        self.load(&mut state);
         if state.current.as_deref() != Some(sent) {
             return state.current.clone();
         }

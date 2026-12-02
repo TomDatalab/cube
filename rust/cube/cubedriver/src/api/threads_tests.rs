@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use chrono::{Datelike, NaiveDate};
@@ -24,6 +24,8 @@ const POSTS: [&str; 5] = ["180001", "180002", "180003", "180004", "180005"];
 /// A Unix time of the tests' clock.
 const T0: u64 = 1_780_000_000;
 const DAY_SECS: u64 = 86_400;
+/// The `expires_in` of a renewed token by default (about 60 days).
+const LIFETIME: u64 = 5_183_944;
 
 fn today() -> NaiveDate {
     NaiveDate::from_ymd_opt(2026, 6, 15).unwrap()
@@ -134,6 +136,8 @@ struct Fake {
     /// The id `/me` and `/{USER}` answer.
     me: Mutex<String>,
     rotated: AtomicUsize,
+    /// The `expires_in` of the tokens the refresh issues.
+    expires_in: AtomicU64,
     phase: AtomicI64,
     calls: Mutex<Vec<Call>>,
 }
@@ -146,6 +150,7 @@ impl Fake {
             refused_metric: Mutex::new(None),
             me: Mutex::new(USER.to_string()),
             rotated: AtomicUsize::new(0),
+            expires_in: AtomicU64::new(LIFETIME),
             phase: AtomicI64::new(0),
             calls: Mutex::new(Vec::new()),
         })
@@ -209,7 +214,12 @@ impl Fake {
             assert_eq!(query["grant_type"], "th_refresh_token");
             let sent = query.get("access_token").cloned().unwrap_or_default();
             if !self.refreshable.lock().unwrap().contains(&sent) {
-                return expired();
+                // Echoes the token, as an error may: it must be redacted.
+                return graph_error(
+                    400,
+                    190,
+                    &format!("Error validating access token {sent}: Session has expired"),
+                );
             }
             let n = self.rotated.fetch_add(1, Ordering::SeqCst) + 1;
             let new = format!("{ROTATED}{n}");
@@ -218,7 +228,8 @@ impl Fake {
             return MockResponse::json(
                 200,
                 "application/json",
-                json!({"access_token": new, "token_type": "bearer", "expires_in": 5_183_944}),
+                json!({"access_token": new, "token_type": "bearer",
+                    "expires_in": self.expires_in.load(Ordering::SeqCst)}),
             );
         }
         if !bearer
@@ -459,12 +470,17 @@ async fn threads_fetches_profile_daily_and_paged_posts() {
         assert_eq!(c.query["since"], ymd(day(90)));
     }
 
-    // The token only in the header.
+    // A token seen for the first time is renewed first (its age is not
+    // known); the data calls carry the renewed token, in the header only.
+    assert_eq!(fake.refreshes(), [TOKEN]);
+    let renewed = format!("{ROTATED}1");
     for c in fake.calls() {
+        if c.path == "/refresh_access_token" {
+            continue;
+        }
         assert!(!c.target.contains("access_token"), "{}", c.target);
-        assert_eq!(c.bearer.as_deref(), Some(TOKEN), "{}", c.target);
+        assert_eq!(c.bearer.as_deref(), Some(renewed.as_str()), "{}", c.target);
     }
-    assert!(fake.refreshes().is_empty());
     let _ = std::fs::remove_dir_all(&cache);
 }
 
@@ -533,32 +549,33 @@ async fn threads_drops_a_refused_metric_once() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// What the token file says: the token kept and when it is renewed next.
+fn kept(path: &Path) -> (Option<String>, u64) {
+    let v: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    (
+        v["access_token"].as_str().map(str::to_string),
+        v["renew_at"].as_u64().unwrap(),
+    )
+}
+
 #[tokio::test]
-async fn threads_refreshes_an_old_token_and_keeps_it_after_a_restart() {
+async fn threads_renews_a_new_token_and_keeps_it_after_a_restart() {
     let fake = Fake::new();
     let server = serve(fake.clone()).await;
     let cache = scratch_dir();
     let env = env_for(&server.endpoint, &cache);
 
-    // A fresh token: used as it is; when it was first seen is noted.
+    // First sight: its age is unknown, so it is renewed at once, and the
+    // next renewal is when half of the new token's lifetime has passed.
     let driver = driver_at(&env, T0);
-    driver.refresh_now().await.unwrap();
-    assert!(fake.refreshes().is_empty());
-    let config = driver.source().threads_config().clone();
-    let path = config.secrets_dir.join(TOKEN_FILE);
-    assert!(path.is_file());
-    assert_no_secret(&std::fs::read_to_string(&path).unwrap());
-
-    // 31 days later: refreshed once, the new token used and kept.
-    fake.clear();
-    let driver = driver_at(&env, T0 + 31 * DAY_SECS);
     driver.refresh_now().await.unwrap();
     assert_eq!(fake.refreshes(), [TOKEN]);
     let first = format!("{ROTATED}1");
-    assert_eq!(fake.bearers().last(), Some(&first));
-    let kept = std::fs::read_to_string(&path).unwrap();
-    assert!(kept.contains(&first), "{kept}");
-    // The refresh call's URL carries the token; no message does.
+    assert_eq!(fake.bearers(), [first.clone()]);
+    let config = driver.source().threads_config().clone();
+    let path = config.secrets_dir.join(TOKEN_FILE);
+    assert_eq!(kept(&path), (Some(first.clone()), T0 + LIFETIME / 2));
+    // The renewal's URL carries the token; no message does.
     if let Some(e) = driver.last_refresh_error() {
         assert_no_secret(&e);
     }
@@ -594,38 +611,93 @@ async fn threads_refreshes_an_old_token_and_keeps_it_after_a_restart() {
         .to_string();
     assert_no_secret(&err);
 
-    // A restart: the kept token is read back (the configured one no longer
-    // works) and, being fresh, not refreshed.
+    // A restart before the renewal is due: the kept token is read back (the
+    // configured one no longer works) and not renewed.
     fake.valid.lock().unwrap().remove(TOKEN);
     fake.refreshable.lock().unwrap().remove(TOKEN);
     fake.clear();
-    let driver = driver_at(&env, T0 + 32 * DAY_SECS);
+    let driver = driver_at(&env, T0 + LIFETIME / 2 - 1);
     driver.refresh_now().await.unwrap();
     assert!(fake.refreshes().is_empty());
     assert_eq!(fake.bearers(), [first.clone()]);
     assert_eq!(count(&driver, "SELECT count(*) FROM threads.posts").await, 5);
 
-    // 30 days after its refresh: the kept token is the one refreshed.
+    // Due: the kept token is the one renewed. The new one lives 1000 s.
+    fake.expires_in.store(1000, Ordering::SeqCst);
     fake.clear();
-    let driver = driver_at(&env, T0 + 62 * DAY_SECS);
+    let t1 = T0 + LIFETIME / 2;
+    let driver = driver_at(&env, t1);
     driver.refresh_now().await.unwrap();
     assert_eq!(fake.refreshes(), [first]);
-    assert_eq!(fake.bearers().last(), Some(&format!("{ROTATED}2")));
+    let second = format!("{ROTATED}2");
+    assert_eq!(fake.bearers(), [second.clone()]);
+    assert_eq!(kept(&path), (Some(second.clone()), t1 + 500));
+
+    // The schedule follows that lifetime: not before half of it, then yes.
+    fake.clear();
+    driver_at(&env, t1 + 499).refresh_now().await.unwrap();
+    assert!(fake.refreshes().is_empty());
+    fake.clear();
+    driver_at(&env, t1 + 500).refresh_now().await.unwrap();
+    assert_eq!(fake.refreshes(), [second]);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[tokio::test]
+async fn threads_a_failed_renewal_keeps_the_working_token() {
+    let fake = Fake::new();
+    // Too young (or otherwise refused) to renew; the token still works.
+    fake.refreshable.lock().unwrap().clear();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver_for(&server.endpoint, &cache);
+    driver.refresh_now().await.unwrap();
+    // Tried once in the refresh, the data read with the configured token.
+    assert_eq!(fake.refreshes(), [TOKEN]);
+    assert_eq!(fake.bearers(), [TOKEN.to_string()]);
+    assert_eq!(count(&driver, "SELECT count(*) FROM threads.posts").await, 5);
+    // Its error, which echoed the token, is redacted.
+    let e = driver.source().last_renewal_error().expect("the renewal's error");
+    assert!(e.contains("[redacted]"), "{e}");
+    assert!(e.contains("code 190"), "{e}");
+    assert_no_secret(&e);
+    assert!(driver.last_refresh_error().is_none());
+    // Nothing kept: tried again on the next refresh.
+    let config = driver.source().threads_config().clone();
+    assert!(!config.secrets_dir.join(TOKEN_FILE).exists());
+    fake.clear();
+    driver.refresh_now().await.unwrap();
+    assert_eq!(fake.refreshes(), [TOKEN]);
+    // Once it is accepted, the renewed token is used.
+    fake.refreshable.lock().unwrap().insert(TOKEN.to_string());
+    fake.clear();
+    driver.refresh_now().await.unwrap();
+    assert_eq!(fake.refreshes(), [TOKEN]);
+    assert_eq!(fake.bearers(), [format!("{ROTATED}1")]);
     let _ = std::fs::remove_dir_all(&cache);
 }
 
 #[tokio::test]
 async fn threads_refreshes_a_token_refused_as_expired() {
     let fake = Fake::new();
-    // Data calls refuse the configured token (code 190); the refresh
-    // endpoint still takes it.
-    fake.valid.lock().unwrap().remove(TOKEN);
-    let server = serve(fake.clone()).await;
     let cache = scratch_dir();
-    let driver = driver_for(&server.endpoint, &cache);
+    // A kept token, not due for renewal, that data calls refuse (code 190)
+    // while the refresh endpoint still takes it.
+    let kept_token = "THAArotated-threads-secret-kept";
+    fake.refreshable.lock().unwrap().insert(kept_token.to_string());
+    let server = serve(fake.clone()).await;
+    let env = env_for(&server.endpoint, &cache);
+    let config = config(&env).unwrap();
+    crate::api::secrets::persist(
+        &config.secrets_dir,
+        TOKEN_FILE,
+        &json!({"access_token": kept_token, "renew_at": T0 + 10 * DAY_SECS}).to_string(),
+    )
+    .unwrap();
+    let driver = driver_at(&env, T0);
     driver.refresh_now().await.unwrap();
-    assert_eq!(fake.refreshes(), [TOKEN]);
-    assert_eq!(fake.bearers(), [TOKEN.to_string(), format!("{ROTATED}1")]);
+    assert_eq!(fake.refreshes(), [kept_token]);
+    assert_eq!(fake.bearers(), [kept_token.to_string(), format!("{ROTATED}1")]);
     assert_eq!(count(&driver, "SELECT count(*) FROM threads.posts").await, 5);
     let _ = std::fs::remove_dir_all(&cache);
 }
@@ -644,6 +716,8 @@ async fn threads_auth_error_reaches_test_connection() {
     assert!(text.contains("code 190"), "{text}");
     assert_no_secret(&text);
     assert!(driver.source().denies_access(&err));
+    // The renewal was tried once only (not again on the 190).
+    assert_eq!(fake.refreshes(), [TOKEN]);
     let _ = std::fs::remove_dir_all(&cache);
 }
 
@@ -654,7 +728,11 @@ async fn threads_test_connection_succeeds() {
     let cache = scratch_dir();
     let driver = driver_for(&server.endpoint, &cache);
     driver.test_connection().await.unwrap();
-    let first = &fake.calls()[0];
+    let calls = fake.calls();
+    let first = calls
+        .iter()
+        .find(|c| c.path != "/refresh_access_token")
+        .unwrap();
     assert_eq!(first.path, "/v1.0/me");
     assert_eq!(first.query["fields"], "id");
     let _ = std::fs::remove_dir_all(&cache);
