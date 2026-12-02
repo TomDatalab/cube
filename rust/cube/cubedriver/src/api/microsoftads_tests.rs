@@ -219,6 +219,8 @@ struct Fake {
     never_ready: AtomicBool,
     /// Every poll answers Error.
     report_error: AtomicBool,
+    /// The token endpoint answers this status (an outage), when set.
+    token_down: Mutex<Option<u16>>,
     phase: AtomicI64,
     reports: Mutex<Vec<Report>>,
     calls: Mutex<Vec<Call>>,
@@ -238,6 +240,7 @@ impl Fake {
             pending_polls: AtomicUsize::new(2),
             never_ready: AtomicBool::new(false),
             report_error: AtomicBool::new(false),
+            token_down: Mutex::new(None),
             phase: AtomicI64::new(0),
             reports: Mutex::new(Vec::new()),
             calls: Mutex::new(Vec::new()),
@@ -285,6 +288,14 @@ impl Fake {
     }
 
     fn token(&self, request: &MockRequest) -> MockResponse {
+        if let Some(status) = *self.token_down.lock().unwrap() {
+            return MockResponse::json(
+                status,
+                "application/json",
+                json!({"error": "temporarily_unavailable",
+                    "error_description": "AADSTS90033: A transient error has occurred. Please try again."}),
+            );
+        }
         let form: HashMap<String, String> = url::form_urlencoded::parse(&request.body)
             .into_owned()
             .collect();
@@ -1581,4 +1592,135 @@ async fn the_factory_builds_microsoftads() {
             .unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+/// The old access token has expired and the token endpoint is down (503,
+/// then 429 after its retries): the fetch fails without any refusal, the
+/// rows stay visible (views and the files), the check is not forgotten;
+/// with the endpoint back, the next refresh renews and fills.
+#[tokio::test]
+async fn microsoftads_a_token_endpoint_outage_is_no_refusal() {
+    for (status, limited) in [(503u16, false), (429, true)] {
+        let fake = Fake::new();
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let env = env_for(&server.endpoint, &cache);
+        let driver = driver_at(&env, T0);
+        driver.refresh_now().await.unwrap();
+        let n = "SELECT count(*) FROM microsoftads.campaign_daily";
+        assert_eq!(count(&driver, n).await, 3 * 91);
+        let file = driver
+            .entity_store(ACCOUNTS[0])
+            .parquet("campaign_daily");
+        let raw = format!("SELECT count(*) FROM read_parquet('{}')", file.display());
+        assert_eq!(count(&driver, &raw).await, 2 * 91);
+
+        // An hour later: the access token has expired (Microsoft answers it
+        // 109) and the token endpoint is down.
+        fake.valid.lock().unwrap().clear();
+        *fake.token_down.lock().unwrap() = Some(status);
+        fake.phase.store(1, Ordering::SeqCst);
+        fake.clear();
+        let later = T0 + EXPIRES_IN + 10;
+        driver.source().set_now(Some(later));
+        let err = driver.refresh_now().await.unwrap_err();
+        let text = err.to_string();
+        assert!(!driver.source().denies_access(&err), "{text}");
+        assert!(text.contains(&format!("({status})")), "{text}");
+        assert_eq!(text.contains(crate::api::http::LIMITED_MARK), limited, "{text}");
+        assert_no_secret(&text);
+        // The expired token is not sent.
+        assert!(fake.bearers().is_empty(), "{:?}", fake.bearers());
+        // The live check fails the same way, as no refusal; the engine's
+        // check is not forgotten.
+        let err = driver.source().verify_entity(ACCOUNTS[0]).await.unwrap_err();
+        assert!(!driver.source().denies_access(&err), "{err}");
+        assert!(err.to_string().contains(&format!("({status})")), "{err}");
+        driver.verify_now().await.unwrap();
+        // Still visible: this driver, a new one, and the raw files.
+        assert_eq!(count(&driver, n).await, 3 * 91);
+        assert_eq!(count(&driver, &raw).await, 2 * 91);
+        let again = driver_at(&env, later);
+        assert_eq!(count(&again, n).await, 3 * 91);
+        assert_eq!(count(&again, &raw).await, 2 * 91);
+
+        // Back: renewed with the kept refresh token, filled.
+        *fake.token_down.lock().unwrap() = None;
+        driver.refresh_now().await.unwrap();
+        assert_eq!(fake.refreshes().last().unwrap(), &format!("{ISSUED_RT}1"));
+        assert_eq!(
+            impressions_on(&driver, "campaign_daily", "campaign_id", "7100011", day(2)).await,
+            fake.impressions("7100011", day(2))
+        );
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+}
+
+/// A refused renewal while another process kept a fresher access token
+/// with the same refresh token (one that does not rotate): that token is
+/// used, no error is recorded, and a renewal is not barred for the rest of
+/// the refresh, both when it was due and when a call was refused as
+/// expired.
+#[tokio::test]
+async fn microsoftads_a_refused_renewal_takes_a_fresher_kept_access_token() {
+    let fake = Fake::new();
+    fake.rotate.store(false, Ordering::SeqCst);
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let env = env_for(&server.endpoint, &cache);
+    let driver = driver_at(&env, T0);
+    probe(&driver).await.unwrap();
+    let path = driver.source().microsoftads_config().secrets_dir.join(TOKEN_FILE);
+    let (at1, rt, _) = kept(&path);
+    assert_eq!(rt, REFRESH);
+
+    // Due: the endpoint refuses this renewal (a transient refusal of the
+    // same refresh token) while the other process's token lands.
+    let write = |access: &'static str, renew_at: u64| {
+        let file = path.clone();
+        let record = json!({"access_token": access, "refresh_token": REFRESH, "renew_at": renew_at});
+        Box::new(move || std::fs::write(&file, record.to_string()).unwrap())
+            as Box<dyn Fn() + Send + Sync>
+    };
+    let t1 = T0 + RENEW_AFTER;
+    fake.refreshable.lock().unwrap().clear();
+    fake.valid.lock().unwrap().insert("EwB-other-a".to_string());
+    *fake.on_refused.lock().unwrap() = Some(write("EwB-other-a", t1 + 100));
+    fake.clear();
+    driver.source().set_now(Some(t1));
+    probe(&driver).await.unwrap();
+    assert_eq!(fake.refreshes(), [REFRESH]);
+    assert_eq!(fake.bearers(), ["EwB-other-a"]);
+    assert!(driver.source().last_renewal_error().is_none());
+
+    // A call refused as expired: the renewal is refused again, the other
+    // process's newer token is taken and the call made again with it.
+    fake.valid.lock().unwrap().remove("EwB-other-a");
+    fake.valid.lock().unwrap().insert("EwB-other-b".to_string());
+    *fake.on_refused.lock().unwrap() = Some(write("EwB-other-b", t1 + 200));
+    fake.clear();
+    probe(&driver).await.unwrap();
+    assert_eq!(fake.bearers(), ["EwB-other-a", "EwB-other-b"]);
+    assert!(driver.source().last_renewal_error().is_none());
+    let _ = at1;
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[test]
+fn microsoftads_a_fault_without_message_still_names_its_code() {
+    let cache = scratch_dir();
+    let source = MicrosoftAdsSource::new(config(&env_for("http://127.0.0.1:1", &cache)).unwrap());
+    for (body, rendered) in [
+        (r#"{"Type":"AdApiFaultDetail","Errors":[{"Code":105}]}"#, "(code 105)"),
+        (r#"{"Type":"AdApiFaultDetail","Errors":[{"Code":106,"ErrorCode":"UserIsNotAuthorized"}]}"#, "UserIsNotAuthorized (code 106)"),
+        (r#"{"Type":"AdApiFaultDetail","Errors":[{"Code":109,"Message":"expired"}]}"#, "expired (code 109)"),
+    ] {
+        let message = microsoftads_message(body);
+        assert_eq!(message, rendered);
+        let err = DriverError::Connection {
+            pool_name: "microsoftads".into(),
+            message: format!("Microsoft Advertising (400): {message}"),
+        };
+        assert!(source.denies_access(&err), "{message}");
+    }
 }

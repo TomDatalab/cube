@@ -60,9 +60,12 @@
 //! drivers of the same settings (the running one and a `test_connection`
 //! one) never strand each other when the refresh token rotates; renewals
 //! of one connection are one at a time in the process. A renewal that
-//! fails keeps the access token in use (if there is one), is logged
+//! fails keeps the access token in use while it has not expired, is logged
 //! redacted, is exposed as [`MicrosoftAdsSource::last_renewal_error`] and is
-//! tried again on the next refresh. The cache identity and the credential
+//! tried again on the next refresh; past its expiry the token is not sent
+//! and the renewal's own error is the answer, so an outage of the token
+//! endpoint (5xx, a network error, 429) fails the refresh without reading
+//! as a refusal, while a refused refresh token (`invalid_grant`) does. The cache identity and the credential
 //! fingerprint stay the configured credential's.
 //!
 //! # Configuration
@@ -132,7 +135,8 @@ pub const DEFAULT_LIFETIME: u64 = 3600;
 /// A token is renewed this long before it expires (at most half its life).
 pub const RENEW_MARGIN: u64 = 300;
 /// The file in [`MicrosoftAdsConfig::secrets_dir`] holding the tokens:
-/// `{"access_token", "refresh_token", "renew_at": <Unix seconds>}`.
+/// `{"access_token", "refresh_token", "renew_at", "expires_at"}` (Unix
+/// seconds; without `expires_at`, [`RENEW_MARGIN`] after `renew_at`).
 pub const TOKEN_FILE: &str = "microsoftads_tokens";
 /// The campaign types asked for one by one.
 pub const CAMPAIGN_TYPES: &[&str] = &["Search", "Shopping", "Audience", "PerformanceMax", "Hotel", "App"];
@@ -282,7 +286,7 @@ pub fn microsoftads_message(body: &str) -> String {
                 (false, false) => format!("{message} ({symbol}, code {code})"),
                 (true, false) => format!("{symbol} (code {code})"),
                 (false, true) => format!("{message} (code {code})"),
-                (true, true) => format!("code {code}"),
+                (true, true) => format!("(code {code})"),
             };
         }
         if let Some(error) = v["error"].as_str().filter(|e| !e.trim().is_empty()) {
@@ -722,6 +726,10 @@ struct TokenState {
     /// Unix seconds; 0 (at once) for a refresh token seen for the first
     /// time.
     renew_at: u64,
+    /// Unix seconds when the access token expires: past it, it is never
+    /// sent (a call with it would be refused as expired, which reads as a
+    /// refusal of the credential).
+    expires_at: u64,
     /// A renewal was tried and failed in this refresh: not tried again
     /// until the next.
     tried: bool,
@@ -877,8 +885,9 @@ impl MicrosoftAdsSource {
         }
     }
 
-    /// The kept tokens, when the file holds a sound record.
-    fn read_kept(&self) -> Option<(String, String, u64)> {
+    /// The kept tokens, when the file holds a sound record: access token,
+    /// refresh token, when to renew and when the access token expires.
+    fn read_kept(&self) -> Option<(String, String, u64, u64)> {
         let kept = super::secrets::read(&self.config.secrets_dir, TOKEN_FILE)
             .and_then(|t| serde_json::from_str::<Value>(&t).ok())?;
         let field = |name: &str| {
@@ -887,13 +896,17 @@ impl MicrosoftAdsSource {
                 .filter(|t| token_like(t))
                 .map(str::to_string)
         };
-        Some((field("access_token")?, field("refresh_token")?, kept["renew_at"].as_u64()?))
+        let renew_at = kept["renew_at"].as_u64()?;
+        let expires_at = kept["expires_at"]
+            .as_u64()
+            .unwrap_or_else(|| renew_at.saturating_add(RENEW_MARGIN));
+        Some((field("access_token")?, field("refresh_token")?, renew_at, expires_at))
     }
 
     /// Takes the kept tokens when they are newer than `state`'s (another
     /// driver or process of this connection renewed): whether it did.
     fn adopt_kept(&self, state: &mut TokenState) -> bool {
-        let Some((access, refresh, renew_at)) = self.read_kept() else {
+        let Some((access, refresh, renew_at, expires_at)) = self.read_kept() else {
             return false;
         };
         let newer = !state.loaded
@@ -907,6 +920,7 @@ impl MicrosoftAdsSource {
         state.access = Some(access);
         state.refresh = Some(refresh);
         state.renew_at = renew_at;
+        state.expires_at = expires_at;
         true
     }
 
@@ -920,6 +934,7 @@ impl MicrosoftAdsSource {
             state.access = None;
             state.refresh = Some(self.config.refresh_token.clone());
             state.renew_at = 0;
+            state.expires_at = 0;
         }
         state.loaded = true;
     }
@@ -929,6 +944,7 @@ impl MicrosoftAdsSource {
             "access_token": state.access,
             "refresh_token": state.refresh,
             "renew_at": state.renew_at,
+            "expires_at": state.expires_at,
         });
         if let Err(e) =
             super::secrets::persist(&self.config.secrets_dir, TOKEN_FILE, &record.to_string())
@@ -995,6 +1011,7 @@ impl MicrosoftAdsSource {
         state.access = Some(access);
         state.refresh = Some(refresh.unwrap_or_else(|| sent.to_string()));
         state.renew_at = now.saturating_add(lifetime.saturating_sub(RENEW_MARGIN).max(lifetime / 2));
+        state.expires_at = now.saturating_add(lifetime);
         *super::lock(&self.renewal_error) = None;
         self.keep(state);
     }
@@ -1028,12 +1045,18 @@ impl MicrosoftAdsSource {
             Err(e) => e,
         };
         // Another process may have renewed meanwhile: its tokens are read
-        // again, and renewed from when due.
-        let error = if self.adopt_kept(state) && state.refresh.as_deref() != Some(sent.as_str()) {
-            if state.access.is_some() && now < state.renew_at {
-                *super::lock(&self.renewal_error) = None;
-                return true;
-            }
+        // again. A fresher access token is used (whether or not the refresh
+        // token rotated); a rotated refresh token is renewed from when due.
+        let adopted = self.adopt_kept(state);
+        if adopted
+            && state.access.is_some()
+            && now < state.renew_at
+            && (!force || state.access != before)
+        {
+            *super::lock(&self.renewal_error) = None;
+            return true;
+        }
+        let error = if adopted && state.refresh.as_deref() != Some(sent.as_str()) {
             let again = state.refresh.clone().unwrap_or_default();
             match self.renew(&again).await {
                 Ok(renewed) => {
@@ -1065,6 +1088,15 @@ impl MicrosoftAdsSource {
         self.load(&mut state);
         if now >= state.renew_at || state.access.is_none() {
             self.renew_state(&mut state, now, false).await;
+        }
+        // An access token past its expiry is never sent while its renewal
+        // fails: the renewal's error is the answer (an outage of the token
+        // endpoint is no refusal of the credential; a refused refresh token
+        // is).
+        if now >= state.expires_at {
+            if let Some(error) = self.last_renewal_error() {
+                return Err(Fail { message: error });
+            }
         }
         state.access.clone().ok_or_else(|| Fail {
             message: self
@@ -1100,7 +1132,13 @@ impl MicrosoftAdsSource {
                     .post(url, account, body, &new)
                     .await
                     .map_err(|e| self.fail(e)),
-                _ => Err(self.fail(e)),
+                // The token was refused as expired and could not be
+                // renewed: why it could not is the answer, not the refusal
+                // of a token known to be spent.
+                _ => Err(match self.last_renewal_error() {
+                    Some(error) => Fail { message: error },
+                    None => self.fail(e),
+                }),
             },
             answer => answer.map_err(|e| self.fail(e)),
         }
