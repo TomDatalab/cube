@@ -29,6 +29,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -571,6 +572,126 @@ async fn adoption<S: ApiSource>(case: Case, make: fn(&HashMap<String, String>) -
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// A check older than [`gate::VERIFIED_TTL`] is made again before the rows
+/// show; a credential the platform stops accepting is refused at the next
+/// refresh (its fetch fails, its check is refused) and sees nothing from
+/// then on, whatever other connections keep fetching into the entity.
+async fn revocation<S: ApiSource>(case: Case, make: fn(&HashMap<String, String>) -> ApiDriver<S>) {
+    capture_logs();
+    let [e1, _, _] = case.ids;
+    let access = Access::default();
+    access.grant('A', &case.ids);
+    let server = fake(
+        access.clone(),
+        case.ids.iter().map(|s| s.to_string()).collect(),
+        case.ok,
+    )
+    .await;
+    let ep = server.endpoint.clone();
+    let root = scratch_dir();
+    let conn = |cred: &str| make(&(case.env)(&ep, &root, cred, &[e1]));
+
+    let a1 = conn("A1");
+    a1.verify_now().await.unwrap();
+    seed(&case, &a1, e1, 2).await;
+    assert_eq!(visible(&case, &a1, &[e1]).await, 2);
+    let file = file_of(&case, &a1, e1);
+    let entity = entity_of(&a1, e1);
+    let dir = a1.entity_dir(&entity);
+    let cache_root = a1.connection_dir().parent().unwrap().to_path_buf();
+
+    // The check ran out: hidden until it is made again.
+    gate::age_checks(
+        &cache_root,
+        &dir,
+        gate::VERIFIED_TTL + Duration::from_secs(3600),
+    );
+    access.revoke('A');
+    let again = conn("A1");
+    assert_eq!(visible(&case, &again, &[e1]).await, 0, "an expired check still shows rows");
+    unreadable(&case, &again, &file).await;
+    access.grant('A', &case.ids);
+    let asked = server.requests().len();
+    again.verify_now().await.unwrap();
+    assert!(server.requests().len() > asked, "no new live check");
+    assert_eq!(visible(&case, &again, &[e1]).await, 2);
+
+    // Access taken away at the platform: the next refresh hides the rows.
+    access.revoke('A');
+    assert!(again.refresh_now().await.is_err());
+    assert_eq!(visible(&case, &again, &[e1]).await, 0, "a refused credential still sees rows");
+    unreadable(&case, &again, &file).await;
+    let later = conn("A1");
+    assert_eq!(visible(&case, &later, &[e1]).await, 0);
+    unreadable(&case, &later, &file).await;
+    assert!(
+        logs_mentioning(&entity)
+            .iter()
+            .any(|l| l.starts_with("WARN") && l.contains("refused")),
+        "the refusal is not logged: {:?}",
+        logs_mentioning(&entity)
+    );
+    for line in all_logs() {
+        assert_no_secret(&line);
+    }
+    drop(server);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Two connections taking over their caches of before into one shared
+/// entity at once: one of them wins whole, the file is sound, no
+/// temporary file is left.
+async fn concurrent_adoption<S: ApiSource>(
+    case: Case,
+    make: fn(&HashMap<String, String>) -> ApiDriver<S>,
+) {
+    let [e1, _, _] = case.ids;
+    let access = Access::default();
+    access.grant('A', &case.ids);
+    let server = fake(
+        access.clone(),
+        case.ids.iter().map(|s| s.to_string()).collect(),
+        case.ok,
+    )
+    .await;
+    let ep = server.endpoint.clone();
+    let root = scratch_dir();
+    let a1 = make(&(case.env)(&ep, &root, "A1", &[e1]));
+    let a2 = make(&(case.env)(&ep, &root, "A2", &[e1]));
+    write_legacy(&case, &a1, &[(e1, 2)]).await;
+    write_legacy(&case, &a2, &[(e1, 5)]).await;
+    let (r1, r2) = tokio::join!(a1.verify_now(), a2.verify_now());
+    r1.unwrap();
+    r2.unwrap();
+    let n = visible(&case, &a1, &[e1]).await;
+    assert!(n == 2 || n == 5, "{n} rows: not one cache whole");
+    assert_eq!(visible(&case, &a2, &[e1]).await, n);
+    let dir = a1.entity_dir(&entity_of(&a1, e1));
+    let leftovers: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.contains(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+    drop(server);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An empty credential fingerprint is never noted nor accepted (its hash
+/// would be shared by every connection without that credential).
+#[test]
+fn an_empty_credential_is_never_verified() {
+    let root = scratch_dir();
+    let dir = gate::entity_dir(&root, "s", "scope", "e");
+    assert!(gate::record_verified(&root, &dir, "").is_err());
+    assert!(!gate::is_verified(&root, &dir, ""));
+    gate::record_verified(&root, &dir, "abc").unwrap();
+    assert!(gate::is_verified(&root, &dir, "abc"));
+    gate::forget_verified(&root, &dir, "abc").unwrap();
+    assert!(!gate::is_verified(&root, &dir, "abc"));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// `DriverConfig` of `env`.
 fn driver_config(env: &HashMap<String, String>) -> crate::config::DriverConfig {
     crate::config::DriverConfig::from_env_source(env, None, false).unwrap()
@@ -618,6 +739,16 @@ mod ga4 {
     async fn ga4_adopts_the_old_cache_once() {
         adoption(case(), make).await;
     }
+
+    #[tokio::test]
+    async fn ga4_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn ga4_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
+    }
 }
 
 #[cfg(feature = "searchconsole")]
@@ -659,6 +790,16 @@ mod searchconsole {
     #[tokio::test]
     async fn searchconsole_adopts_the_old_cache_once() {
         adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn searchconsole_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn searchconsole_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
     }
 }
 
@@ -706,6 +847,16 @@ mod youtube {
     #[tokio::test]
     async fn youtube_adopts_the_old_cache_once() {
         adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn youtube_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn youtube_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
     }
 
     /// The Analytics tables (the owner's data) are an entity of their own:
@@ -808,6 +959,16 @@ mod meta {
     async fn meta_adopts_the_old_cache_once() {
         adoption(case(), make).await;
     }
+
+    #[tokio::test]
+    async fn meta_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn meta_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
+    }
 }
 
 #[cfg(feature = "metaads")]
@@ -851,6 +1012,16 @@ mod metaads {
     #[tokio::test]
     async fn metaads_adopts_the_old_cache_once() {
         adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn metaads_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn metaads_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
     }
 }
 
@@ -897,6 +1068,16 @@ mod googleads {
     #[tokio::test]
     async fn googleads_adopts_the_old_cache_once() {
         adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn googleads_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn googleads_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
     }
 }
 
@@ -949,6 +1130,16 @@ mod linkedin {
     #[tokio::test]
     async fn linkedin_adopts_the_old_cache_once() {
         adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn linkedin_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn linkedin_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
     }
 }
 
@@ -1008,5 +1199,15 @@ mod tiktok {
     #[tokio::test]
     async fn tiktok_adopts_the_old_cache_once() {
         adoption(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn tiktok_hides_rows_from_a_refused_or_expired_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn tiktok_adoptions_of_one_entity_do_not_race() {
+        concurrent_adoption(case(), make).await;
     }
 }

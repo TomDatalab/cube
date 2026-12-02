@@ -1069,18 +1069,19 @@ async fn linkedin_one_failing_entity_keeps_the_others() {
         5
     );
 
-    // Both recover, then O1 and A1 fail: their rows stay, the others update.
+    // Both recover, then O1 and A1 fail (LinkedIn cannot answer; a
+    // refusal, 401/403, would hide their rows from this credential, see
+    // `gate_tests`): their rows stay, the others update.
     fake.heal(O2);
     fake.heal(A2);
     driver.refresh_now().await.unwrap();
     fake.phase.store(1, Ordering::SeqCst);
-    let denied = json!({"status": 403, "serviceErrorCode": 100, "code": "ACCESS_DENIED",
-        "message": "Not enough permissions to access: organizationalEntityShareStatistics"});
-    fake.fail(O1, 403, denied.clone());
-    fake.fail(A1, 403, denied);
+    let unavailable = json!({"status": 503, "code": "SERVICE_UNAVAILABLE",
+        "message": "Service temporarily unavailable"});
+    fake.fail(O1, 503, unavailable.clone());
+    fake.fail(A1, 503, unavailable);
     let err = driver.refresh_now().await.unwrap_err().to_string();
-    assert!(err.contains("LinkedIn (403)"), "{err}");
-    assert!(err.contains("ACCESS_DENIED"), "{err}");
+    assert!(err.contains("LinkedIn (503)"), "{err}");
     let value = |sql: String| {
         let driver = &driver;
         async move { as_i64(&rows(driver, &sql).await[0][0]) }

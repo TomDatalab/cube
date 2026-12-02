@@ -975,6 +975,10 @@ impl ApiSource for MetaSource {
         }
     }
 
+    fn denies_access(&self, error: &DriverError) -> bool {
+        super::meta_denied(&error.to_string())
+    }
+
     fn credential_fingerprint(&self, _page_id: &str) -> String {
         token_fingerprint(&self.config.access_token)
     }

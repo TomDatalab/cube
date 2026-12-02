@@ -739,12 +739,14 @@ async fn googleads_one_failing_customer_keeps_the_others() {
         vec![(A.to_string(), 3), (B.to_string(), 1)]
     );
 
-    // A fails now: its rows (daily and snapshot) stay, B's are updated.
+    // A fails now (Google cannot answer; a refusal, 401/403, would hide
+    // A's rows from this credential, see `gate_tests`): its rows (daily
+    // and snapshot) stay, B's are updated.
     fake.phase.store(1, Ordering::SeqCst);
     fake.fail(
         A,
-        403,
-        json!([{"error": {"code": 403, "status": "PERMISSION_DENIED", "message": "The caller does not have permission"}}]),
+        500,
+        json!([{"error": {"code": 500, "status": "INTERNAL", "message": "Internal error encountered."}}]),
     );
     let err = driver.refresh_now().await.unwrap_err().to_string();
     assert!(err.contains(A), "{err}");

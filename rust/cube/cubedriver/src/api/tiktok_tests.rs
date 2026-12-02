@@ -937,11 +937,14 @@ async fn tiktok_one_failing_advertiser_keeps_the_others() {
         60
     );
 
-    // A2 recovers, then A1 fails: A1 keeps its rows, A2 updates.
+    // A2 recovers, then A1 fails (TikTok cannot answer; a refusal such as
+    // 40001 would hide A1's rows from this token, see `gate_tests`): A1
+    // keeps its rows, A2 updates.
+    let _ = denied;
     fake.heal(A2);
     driver.refresh_now().await.unwrap();
     fake.phase.store(1, Ordering::SeqCst);
-    fake.fail(A1, 200, denied);
+    fake.fail(A1, 200, json!({"code": 50000, "message": "System error", "data": {}}));
     driver.refresh_now().await.unwrap_err();
     let spend = |adv: &'static str| {
         let driver = &driver;

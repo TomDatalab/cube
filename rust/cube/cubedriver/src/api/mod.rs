@@ -204,6 +204,19 @@ pub trait ApiSource: Send + Sync + 'static {
     /// Called before each refresh (a source drops what it remembered of the
     /// last one).
     fn begin_refresh(&self) {}
+    /// Whether `error` (of [`Self::verify_entity`]) says the credential may
+    /// not read the entity (HTTP 401 or 403 by default), rather than that
+    /// the platform could not answer: only then is the entity hidden from it
+    /// before the check's [`gate::VERIFIED_TTL`] runs out.
+    fn denies_access(&self, error: &DriverError) -> bool {
+        http_denied(&error.to_string())
+    }
+}
+
+/// Whether a message is of an answer with HTTP status 401 or 403
+/// (`Service (403): …`).
+pub fn http_denied(message: &str) -> bool {
+    message.contains("(401)") || message.contains("(403)")
 }
 
 fn store_error(e: impl std::fmt::Display) -> DriverError {
@@ -282,7 +295,7 @@ impl TableStore {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| store_error(format!("{}: {e}", self.dir.display())))?;
         let parquet = self.parquet(table);
-        let parquet_tmp = tmp_of(&parquet, ".tmp");
+        let parquet_tmp = tmp_of(&parquet, ".adopt.tmp");
         let sql = format!(
             "COPY (SELECT o.* FROM read_parquet({}) o WHERE {condition}) TO {} (FORMAT parquet)",
             literal(&legacy.to_string_lossy()),
@@ -725,8 +738,16 @@ impl<'a, S: ApiSource> Layout<'a, S> {
     }
 
     /// The SHA-256 of the credential that reads `entity`.
+    /// Empty when the connection has no credential for `entity` (an empty
+    /// fingerprint is never a credential: its hash would be every such
+    /// connection's).
     fn credential_hash(&self, entity: &str) -> String {
-        gate::hex_sha256(&self.source.credential_fingerprint(entity))
+        let fingerprint = self.source.credential_fingerprint(entity);
+        if fingerprint.is_empty() {
+            String::new()
+        } else {
+            gate::hex_sha256(&fingerprint)
+        }
     }
 
     fn is_verified(&self, entity: &str) -> bool {
@@ -856,10 +877,17 @@ impl<'a, S: ApiSource> Layout<'a, S> {
         }
         for entity in &entities {
             let dir = self.entity_dir(entity);
+            let hash = self.credential_hash(entity);
+            if hash.is_empty() {
+                log::warn!("{service}: {entity}: its data stays hidden, this connection has no credential for it");
+                first.get_or_insert(DriverError::Config(format!(
+                    "{service}: no credential for {entity}"
+                )));
+                continue;
+            }
             if !self.is_verified(entity) {
                 match source.verify_entity(entity).await {
                     Ok(()) => {
-                        let hash = self.credential_hash(entity);
                         if let Err(e) = gate::record_verified(&self.root, &dir, &hash) {
                             log::warn!("{service}: {entity}: the check is not noted: {e}");
                             first.get_or_insert(store_error(e));
@@ -876,19 +904,23 @@ impl<'a, S: ApiSource> Layout<'a, S> {
                     }
                 }
             }
-            if let Err(e) = self.adopt(entity, &dir).await {
-                log::warn!("{service}: {entity}: the cache of before is not taken over: {e}");
-            }
+            // The entity's directory is shared with every connection that
+            // reads it: taking over and fetching hold its claim.
             let claim = match pass {
-                Pass::Verify => continue,
-                Pass::Due if !self.stale(&dir) => continue,
                 Pass::Due => match claim_refresh(&dir) {
                     Some(claim) => claim,
                     None => continue,
                 },
-                Pass::All => claim_refresh_waiting(&dir).await,
+                Pass::Verify | Pass::All => claim_refresh_waiting(&dir).await,
             };
+            if let Err(e) = self.adopt(entity, &dir).await {
+                log::warn!("{service}: {entity}: the cache of before is not taken over: {e}");
+            }
+            if pass == Pass::Verify || (pass == Pass::Due && !self.stale(&dir)) {
+                continue;
+            }
             let store = TableStore::for_entity(&dir, entity);
+            let mut failed = false;
             for table in source.tables() {
                 if let Err(e) = source.fetch(table, &store).await {
                     log::warn!(
@@ -896,9 +928,25 @@ impl<'a, S: ApiSource> Layout<'a, S> {
                         source.schema()
                     );
                     first.get_or_insert(e);
+                    failed = true;
                 }
             }
             drop(claim);
+            // A fetch that failed: checked again; refused (access taken
+            // away), the entity is hidden from this credential at once.
+            if failed {
+                if let Err(e) = source.verify_entity(entity).await {
+                    if source.denies_access(&e) {
+                        log::warn!(
+                            "{service}: {entity}: its data is hidden now, this connection's credential \
+                             was refused: {e}"
+                        );
+                        if let Err(e) = gate::forget_verified(&self.root, &dir, &hash) {
+                            log::warn!("{service}: {entity}: the refusal is not noted: {e}");
+                        }
+                    }
+                }
+            }
         }
         match first {
             None => {

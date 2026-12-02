@@ -108,24 +108,90 @@ fn verified_path(root: &Path, entity_dir: &Path) -> PathBuf {
     gate_dir(root).join(format!("verified-{}", name_of(entity_dir)))
 }
 
-/// Whether a credential of SHA-256 `hash` has been shown to read the
-/// entity of `entity_dir`.
+/// How long a check of a credential holds: after it, the credential is
+/// checked again (a credential that lost access stops seeing the rows
+/// other connections keep fetching into the entity).
+pub const VERIFIED_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
+/// The record's (hash, seconds since the epoch of its check), as
+/// `<hash>:<seconds>`; an entry of another form is no check.
+fn checks(path: &Path) -> Vec<(String, u64)> {
+    read_list(path)
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|e| {
+            let (hash, at) = e.split_once(':')?;
+            Some((hash.to_string(), at.parse().ok()?))
+        })
+        .collect()
+}
+
+fn write_checks(path: &Path, checks: &[(String, u64)]) -> std::io::Result<()> {
+    let list: Vec<String> = checks.iter().map(|(h, at)| format!("{h}:{at}")).collect();
+    write_list(path, &list)
+}
+
+/// Whether a credential of SHA-256 `hash` was shown to read the entity of
+/// `entity_dir` less than [`VERIFIED_TTL`] ago. An empty hash never is.
 pub fn is_verified(root: &Path, entity_dir: &Path, hash: &str) -> bool {
-    read_list(&verified_path(root, entity_dir)).is_some_and(|l| l.iter().any(|h| h == hash))
+    if hash.is_empty() {
+        return false;
+    }
+    let now = now_secs();
+    checks(&verified_path(root, entity_dir))
+        .iter()
+        .any(|(h, at)| h == hash && now.saturating_sub(*at) < VERIFIED_TTL.as_secs())
 }
 
 /// Notes that a credential of SHA-256 `hash` can read the entity of
-/// `entity_dir`.
+/// `entity_dir`, now. An empty hash is refused.
 pub fn record_verified(root: &Path, entity_dir: &Path, hash: &str) -> std::io::Result<()> {
+    if hash.is_empty() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no credential to note",
+        ));
+    }
     let _one = super::lock(&WRITING);
     let path = verified_path(root, entity_dir);
-    let mut list = read_list(&path).unwrap_or_default();
-    list.retain(|h| h != hash);
-    list.push(hash.to_string());
+    let mut list = checks(&path);
+    list.retain(|(h, _)| h != hash);
+    list.push((hash.to_string(), now_secs()));
     if list.len() > KEPT_HASHES {
         list.drain(..list.len() - KEPT_HASHES);
     }
-    write_list(&path, &list)
+    write_checks(&path, &list)
+}
+
+/// Forgets that a credential of SHA-256 `hash` can read the entity of
+/// `entity_dir` (it was refused): its rows are hidden from it at once.
+pub fn forget_verified(root: &Path, entity_dir: &Path, hash: &str) -> std::io::Result<()> {
+    let _one = super::lock(&WRITING);
+    let path = verified_path(root, entity_dir);
+    let mut list = checks(&path);
+    let before = list.len();
+    list.retain(|(h, _)| h != hash);
+    if list.len() == before {
+        return Ok(());
+    }
+    write_checks(&path, &list)
+}
+
+/// Makes every check of the entity of `entity_dir` `by` older (tests).
+#[cfg(test)]
+pub fn age_checks(root: &Path, entity_dir: &Path, by: std::time::Duration) {
+    let path = verified_path(root, entity_dir);
+    let list: Vec<(String, u64)> = checks(&path)
+        .into_iter()
+        .map(|(h, at)| (h, at.saturating_sub(by.as_secs())))
+        .collect();
+    write_checks(&path, &list).unwrap();
 }
 
 fn discovered_path(root: &Path, connection: &Path) -> PathBuf {

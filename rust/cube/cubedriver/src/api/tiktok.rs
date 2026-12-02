@@ -1390,6 +1390,18 @@ impl ApiSource for TikTokSource {
         }
     }
 
+    /// HTTP 401/403, TikTok's codes of a refused or invalid token
+    /// (40001, 40002, 40102, 40104, 40105), or an advertiser left out of
+    /// `advertiser/info/`.
+    fn denies_access(&self, error: &DriverError) -> bool {
+        let message = error.to_string();
+        super::http_denied(&message)
+            || message.contains("may not read")
+            || ["40001:", "40002:", "40102:", "40104:", "40105:"]
+                .iter()
+                .any(|code| message.contains(code))
+    }
+
     /// The Marketing API token of an advertiser; the account's token, or
     /// its app and first refresh token, of the account (all as SHA-256).
     fn credential_fingerprint(&self, entity: &str) -> String {

@@ -715,6 +715,10 @@ impl ApiSource for MetaAdsSource {
         }
     }
 
+    fn denies_access(&self, error: &DriverError) -> bool {
+        super::meta_denied(&error.to_string())
+    }
+
     fn credential_fingerprint(&self, _account: &str) -> String {
         token_fingerprint(&self.config.access_token)
     }
