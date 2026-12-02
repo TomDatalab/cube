@@ -326,8 +326,10 @@ impl ApiHttp {
     ) -> Result<Value, ApiError> {
         let service = self.policy.service;
         let (status, limited, body) = self.exchange(request, auth).await?;
-        let text = String::from_utf8_lossy(&body);
-        let parsed: Option<Value> = serde_json::from_str(&text).ok();
+        let lossy = String::from_utf8_lossy(&body);
+        // A leading byte order mark is no part of the JSON.
+        let text = lossy.strip_prefix('\u{feff}').unwrap_or(&lossy);
+        let parsed: Option<Value> = serde_json::from_str(text).ok();
         let failed = |message: String| self.failed(status, limited, parsed.clone(), message);
         if !(200..300).contains(&status) {
             return Err(failed(format!(
@@ -494,6 +496,40 @@ mod tests {
             requests[2].header("authorization"),
             Some("Bearer tok-secret")
         );
+    }
+
+    /// An answer that starts with a UTF-8 byte order mark (as
+    /// `reqwest::Response::text` used to drop) is still JSON, a success as
+    /// well as an error.
+    #[tokio::test]
+    async fn json_with_bom_is_parsed() {
+        let server = MockServer::start(|request| {
+            let (status, body) = if request.target.starts_with("/bad") {
+                (400, serde_json::json!({"error": {"message": "bad thing"}}))
+            } else {
+                (200, serde_json::json!({"ok": 1}))
+            };
+            let mut bytes = "\u{feff}".as_bytes().to_vec();
+            bytes.extend(body.to_string().into_bytes());
+            MockResponse {
+                status,
+                headers: vec![("Content-Type".to_string(), "application/json".to_string())],
+                body: bytes,
+            }
+        })
+        .await;
+        let http = ApiHttp::new(HttpPolicy::new("Thing", "thing"), &dir("bom"));
+        let value = http
+            .get_json(&format!("{}/ok", server.endpoint), &[], Auth::None)
+            .await
+            .unwrap();
+        assert_eq!(value["ok"], 1);
+        let err = http
+            .get_json(&format!("{}/bad", server.endpoint), &[], Auth::None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.body.as_ref().unwrap()["error"]["message"], "bad thing");
+        assert_eq!(err.message, "Thing (400): bad thing");
     }
 
     #[tokio::test]
