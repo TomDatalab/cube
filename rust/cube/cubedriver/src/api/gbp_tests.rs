@@ -1104,3 +1104,25 @@ async fn the_factory_builds_gbp() {
     assert!(driver.read_only());
     driver.release().await.unwrap();
 }
+
+/// A refresh token Google refuses (`invalid_grant`, HTTP 400) is a refusal
+/// of the credential; an outage of the token endpoint is not.
+#[tokio::test]
+async fn gbp_a_refused_refresh_token_denies_access() {
+    let cache = scratch_dir();
+    for (status, body, denied) in [
+        (400u16, json!({"error": "invalid_grant", "error_description": "Token has been expired or revoked."}), true),
+        (503, json!({"error": "backend_error"}), false),
+    ] {
+        let token = MockServer::start(move |_| MockResponse::json(status, "application/json", body.clone())).await;
+        let mut env = env_for("http://127.0.0.1:1", &cache);
+        env.insert("CUBEJS_DB_GOOGLE_TOKEN_URL".into(), format!("{}/token", token.endpoint));
+        let driver = driver_of(&env);
+        let err = driver.source().verify_entity(&format!("locations/{L1}")).await.unwrap_err();
+        assert_eq!(driver.source().denies_access(&err), denied, "{err}");
+        assert!(err.to_string().contains(&format!("({status})")), "{err}");
+        assert_no_secret(&err.to_string());
+    }
+    let _ = std::fs::remove_dir_all(&cache);
+}
+

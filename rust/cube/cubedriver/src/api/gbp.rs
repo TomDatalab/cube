@@ -1083,6 +1083,16 @@ impl ApiSource for GbpSource {
         .map_err(|message| location_error(location, message))
     }
 
+    /// HTTP 401/403, or a refresh token Google refuses (`invalid_grant`,
+    /// answered 400); never a rate limit nor an outage.
+    fn denies_access(&self, error: &DriverError) -> bool {
+        let message = error.to_string();
+        super::http_denied(&message)
+            || message.contains("refused the refresh token")
+                && message.contains("invalid_grant")
+                && !super::says_limited(&message)
+    }
+
     /// The locations are listed again for each refresh.
     fn begin_refresh(&self) {
         if let Ok(mut cached) = self.listing.try_lock() {

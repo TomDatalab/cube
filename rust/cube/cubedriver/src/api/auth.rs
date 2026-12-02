@@ -189,8 +189,9 @@ impl RefreshTokenProvider {
         let body = response.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(DriverError::Config(format!(
-                "{} refused the refresh token ({status}): {}",
+                "{} refused the refresh token ({}): {}",
                 self.service,
+                status.as_u16(),
                 token_error(&body)
             )));
         }
@@ -322,6 +323,8 @@ mod tests {
             "{err}"
         );
         assert!(!err.contains("shh-client-secret") && !err.contains("1//refresh-secret"));
+        // The status as a number, as `(401)`/`(403)`/`(400)` patterns expect.
+        assert!(err.contains("refused the refresh token (400): invalid_grant"), "{err}");
     }
 
     #[test]
