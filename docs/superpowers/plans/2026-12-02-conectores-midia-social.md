@@ -74,3 +74,16 @@
 
 - [ ] Tests first: `campaign/get/` paging (`page_info.total_page`); `report/integrated/get/` with `report_type=BASIC`, `data_level=AUCTION_AD`, `dimensions=["ad_id","stat_time_day"]`, date chunks of at most 30 days; `code` 40001 (auth) reaches `test_connection`; organic tables empty when not configured; `business/get/` + `business/video/list/` when configured.
 - [ ] Implement; form entry "TikTok". Commit `feat(drivers): TikTok connector`.
+
+### Task 6: History survives a credential change (added after Task 4's review)
+
+**Why:** cache identity includes a hash of the token (meta, metaads, linkedin, tiktok, and similarly googleads/youtube/ga4/searchconsole keys), so a routine token rotation (Meta/LinkedIn ~60 days) or adding one page/account starts an empty cache and loses history that can't be re-fetched (LinkedIn organic > 12 months, YouTube `video_stats`, Instagram `follower_count` > 30 days).
+
+**Rule that must still hold:** a credential that cannot read an entity never sees that entity's stored rows (Task 2 C-1 of the previous plan).
+
+- [ ] Cache identity = connector type + a stable, non-secret principal where the platform has one (GA4/Search Console: property/site; YouTube: channel ids; Meta: the token's app-scoped user/system-user id from `/me`; Google Ads: customer ids; LinkedIn: organization/ad-account ids; TikTok: advertiser ids / business id). No token bytes in the identity.
+- [ ] Entities are stored per entity (rows carry the entity id): adding an entity keeps the others' history; views only expose rows of the currently configured entities.
+- [ ] Credential gate: the engine keeps, outside every DuckDB-allowed path, the SHA-256 of the last credential that was verified for each entity. When the configured credential's hash differs, that entity's rows are hidden (views filter it out) until a live check proves the new credential can read that entity (per platform: the entity's own lightweight read — e.g. GA4 1-day report, Meta `/{page-id}?fields=id` with the page token, LinkedIn `organizationAcls`/`adAccountUsers` or a 1-day stats read, Google Ads `customers/{id}` query, TikTok `advertiser/info`, YouTube `channels?id=`), which then records the new hash. A failed check keeps them hidden and logs why.
+- [ ] Migration: existing caches keyed the old way are adopted once (move into the new layout if the credential that created them verifies), never deleted silently.
+- [ ] Tests per connector type: rotate token → same history visible after verification; different credential without access → old rows never visible; add an entity → others' history kept; remove an entity → its rows hidden.
+- [ ] Commit `feat(api): history survives credential changes; per-entity verification`.
