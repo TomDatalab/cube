@@ -607,12 +607,15 @@ impl GbpSource {
             }
             let page = self.get(url.clone(), &q).await?;
             items.extend(page[key].as_array().into_iter().flatten().cloned());
+            // A token that comes back, or too many pages, is an error: a
+            // partial list would replace a snapshot with fewer rows.
             match page["nextPageToken"].as_str().filter(|t| !t.is_empty()) {
                 Some(next) if seen.insert(next.to_string()) => token = Some(next.to_string()),
-                _ => return Ok(items),
+                Some(_) => return Err(format!("{SERVICE}: the same page token came back twice")),
+                None => return Ok(items),
             }
         }
-        Ok(items)
+        Err(format!("{SERVICE}: more than {MAX_PAGES} pages"))
     }
 
     /// The accounts read: the configured ones, else every account listed.

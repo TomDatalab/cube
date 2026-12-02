@@ -143,6 +143,8 @@ struct Fake {
     fail: Mutex<HashMap<String, (u16, Value)>>,
     /// Paths (without query) of every call but the token's, with the query.
     calls: Mutex<Vec<(String, Vec<(String, String)>)>>,
+    /// The second page of reviews names itself as the next one.
+    looping_reviews: std::sync::atomic::AtomicBool,
 }
 
 const DENIED: fn() -> Value = || {
@@ -156,6 +158,7 @@ impl Fake {
             phase: AtomicUsize::new(0),
             fail: Mutex::new(HashMap::new()),
             calls: Mutex::new(Vec::new()),
+            looping_reviews: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -349,6 +352,9 @@ impl Fake {
                     })
                     .collect();
                 let mut page = paged("reviews", reviews, page_of(&query));
+                if self.looping_reviews.load(Ordering::SeqCst) && page_of(&query) == 1 {
+                    page["nextPageToken"] = json!("p1");
+                }
                 page["averageRating"] = json!(3.3);
                 page["totalReviewCount"] = json!(3);
                 ok(page)
@@ -1126,3 +1132,23 @@ async fn gbp_a_refused_refresh_token_denies_access() {
     let _ = std::fs::remove_dir_all(&cache);
 }
 
+/// A listing whose page token comes back again is an error, not the pages
+/// read so far: the reviews snapshot keeps its rows instead of being
+/// replaced by a truncated list.
+#[tokio::test]
+async fn gbp_a_repeated_page_token_keeps_the_reviews() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let mut env = env_for(&server.endpoint, &cache);
+    env.insert("CUBEJS_DB_GBP_LOCATION_IDS".into(), L1.into());
+    let driver = driver_of(&env);
+    driver.refresh_now().await.unwrap();
+    assert_eq!(by_location(&driver, "reviews").await, vec![(L1.into(), 3)]);
+
+    fake.looping_reviews.store(true, Ordering::SeqCst);
+    let err = driver.refresh_now().await.unwrap_err().to_string();
+    assert!(err.contains("page"), "{err}");
+    assert_eq!(by_location(&driver, "reviews").await, vec![(L1.into(), 3)]);
+    let _ = std::fs::remove_dir_all(&cache);
+}
