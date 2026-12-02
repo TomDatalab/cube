@@ -143,6 +143,10 @@ struct Fake {
     token_calls: AtomicUsize,
     calls: Mutex<Vec<Call>>,
     hidden: Mutex<Vec<Hidden>>,
+    /// Ad analytics of a window longer than this many days answer 15,000
+    /// elements, LinkedIn's most, the later days cut off (`usize::MAX`:
+    /// never; 0: always).
+    full_over_days: AtomicUsize,
 }
 
 /// The raw (still encoded) value of `name` in `query`.
@@ -235,6 +239,7 @@ impl Fake {
             token_calls: AtomicUsize::new(0),
             calls: Mutex::new(Vec::new()),
             hidden: Mutex::new(Vec::new()),
+            full_over_days: AtomicUsize::new(usize::MAX),
         })
     }
 
@@ -479,6 +484,15 @@ impl Fake {
                             "oneClickLeads": 1,
                         }));
                     }
+                }
+                let (start, end) = window.unwrap();
+                let over = self.full_over_days.load(Ordering::SeqCst);
+                if (end - start).num_days() as usize + 1 > over {
+                    // Cut: the first day only, then elements LinkedIn
+                    // counts toward its limit (of no day of the window).
+                    elements.retain(|e| e["dateRange"]["start"] == ymd_obj(start));
+                    let filler = json!({"dateRange": {"start": ymd_obj(day(400)), "end": ymd_obj(day(400))}});
+                    elements.resize(15_000, filler);
                 }
                 json!({"elements": elements, "paging": {"start": 0, "count": 10, "links": []}})
             }
@@ -1488,4 +1502,59 @@ async fn the_factory_builds_linkedin() {
         crate::factory::DriverFactory::create_with_env("linkedin", driver_config, &env).unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+/// adAnalytics answers at most 15,000 elements and cuts the rest without a
+/// word: a full answer is asked again in two halves (down to one day), so
+/// no day of the range is lost; a single day still full fails its chunk,
+/// whose stored rows stay (never replaced by a cut answer).
+#[tokio::test]
+async fn linkedin_a_full_ad_analytics_answer_never_drops_rows() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver_for(&server.endpoint, &cache);
+    driver.refresh_now().await.unwrap();
+    let all = "SELECT count(*) FROM linkedin.ad_daily";
+    let stored = count(&driver, all).await;
+    let cost_on = |d: NaiveDate| {
+        let driver = &driver;
+        async move {
+            as_f64(
+                &rows(
+                    driver,
+                    &format!(
+                        "SELECT cost FROM linkedin.ad_daily WHERE campaign_id = '{A1}1' AND date = DATE '{}'",
+                        ymd(d)
+                    ),
+                )
+                .await[0][0],
+            )
+        }
+    };
+
+    // Windows of over 3 days are full: split until they are not.
+    fake.clear();
+    fake.phase.store(1, Ordering::SeqCst);
+    fake.full_over_days.store(3, Ordering::SeqCst);
+    driver.refresh_now().await.unwrap();
+    assert_eq!(count(&driver, all).await, stored, "rows lost to a cut answer");
+    for d in [day(30), day(16), day(2), day(1), day(0)] {
+        assert!((cost_on(d).await - 13.5).abs() < 1e-9, "{d} not refreshed");
+    }
+    let asked = windows(&fake, A1, "analytics");
+    assert!(asked.contains(&(day(30), day(1))), "{asked:?}");
+    assert!(asked.iter().any(|(s, e)| (*e - *s).num_days() < 3), "{asked:?}");
+
+    // Even one day is full: that chunk fails, its rows stay as they were.
+    fake.phase.store(2, Ordering::SeqCst);
+    fake.full_over_days.store(0, Ordering::SeqCst);
+    let err = driver.refresh_now().await.unwrap_err().to_string();
+    assert!(err.contains("15000"), "{err}");
+    assert_no_secret(&err);
+    assert_eq!(count(&driver, all).await, stored, "a cut answer removed rows");
+    for d in [day(30), day(1), day(0)] {
+        assert!((cost_on(d).await - 13.5).abs() < 1e-9, "{d} replaced by a cut answer");
+    }
+    let _ = std::fs::remove_dir_all(&cache);
 }

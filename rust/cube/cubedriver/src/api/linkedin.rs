@@ -105,6 +105,10 @@ const SERVICE: &str = "LinkedIn";
 const POOL: &str = "linkedin";
 const POLICY: HttpPolicy = HttpPolicy::new(SERVICE, POOL).with_message(linkedin_message);
 
+/// The most elements adAnalytics answers: past it, LinkedIn cuts the
+/// answer without a word (and does not page it).
+pub const AD_ANALYTICS_MAX_ELEMENTS: usize = 15_000;
+
 /// The adAnalytics metrics asked for (besides the date and the campaign).
 const AD_FIELDS: &str = "dateRange,pivotValues,impressions,clicks,costInLocalCurrency,costInUsd,\
 externalWebsiteConversions,conversionValueInLocalCurrency,oneClickLeads";
@@ -705,6 +709,45 @@ impl LinkedInSource {
             })
     }
 
+    /// The adAnalytics elements of account `entity` for `start..=end`. An
+    /// answer of [`AD_ANALYTICS_MAX_ELEMENTS`] may be cut: the range is
+    /// asked again in two halves, down to one day; a single day still that
+    /// full is an error (its chunk keeps the rows stored before, rather
+    /// than being replaced by a cut answer).
+    fn ad_elements<'a>(
+        &'a self,
+        entity: &'a str,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> futures::future::BoxFuture<'a, std::result::Result<Vec<Value>, String>> {
+        Box::pin(async move {
+            let url = format!(
+                "{}/rest/adAnalytics?q=analytics&pivot=CAMPAIGN&timeGranularity=DAILY\
+                 &dateRange={}&accounts={}&fields={AD_FIELDS}",
+                self.config.api_url,
+                date_range(start, end),
+                rest_list(&[&format!("urn:li:sponsoredAccount:{entity}")])
+            );
+            let answer = self.get(url).await?;
+            let elements = answer["elements"].as_array().cloned().unwrap_or_default();
+            if elements.len() < AD_ANALYTICS_MAX_ELEMENTS {
+                return Ok(elements);
+            }
+            if start >= end {
+                return Err(format!(
+                    "{SERVICE}: ad account {entity}: adAnalytics answered {} elements, its most, \
+                     for {start}: the answer may be cut, so the day is not stored (its rows of \
+                     before stay)",
+                    elements.len()
+                ));
+            }
+            let middle = start + chrono::Duration::days((end - start).num_days() / 2);
+            let mut first = self.ad_elements(entity, start, middle).await?;
+            first.extend(self.ad_elements(entity, middle + chrono::Duration::days(1), end).await?);
+            Ok(first)
+        })
+    }
+
     /// Every element of a finder paged with `start`/`count`: pages are
     /// asked until one is short, or `paging.total` is reached.
     async fn offset_pages(&self, base: &str) -> std::result::Result<Vec<Value>, String> {
@@ -786,16 +829,7 @@ impl LinkedInSource {
                 );
                 self.offset_pages(&base).await?
             }
-            Daily::Ads => {
-                let url = format!(
-                    "{api}/rest/adAnalytics?q=analytics&pivot=CAMPAIGN&timeGranularity=DAILY\
-                     &dateRange={}&accounts={}&fields={AD_FIELDS}",
-                    date_range(start, end),
-                    rest_list(&[&format!("urn:li:sponsoredAccount:{entity}")])
-                );
-                let answer = self.get(url).await?;
-                answer["elements"].as_array().cloned().unwrap_or_default()
-            }
+            Daily::Ads => self.ad_elements(entity, start, end).await?,
         };
         let mut rows = Vec::with_capacity(elements.len());
         let mut seen = HashSet::new();
