@@ -984,7 +984,8 @@ impl ApiSource for MetaSource {
     }
 
     /// The API's URL: the metric lists are not part of it (a metric added
-    /// is a new column, null in the rows stored before).
+    /// is a new column, null in the rows stored before; one taken out keeps
+    /// its column in the files, for when it is listed again).
     fn entity_scope(&self, _page_id: &str) -> String {
         self.config.api_url.clone()
     }

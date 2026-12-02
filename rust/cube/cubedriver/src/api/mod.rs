@@ -553,10 +553,13 @@ impl TableStore {
             let new_rows = select_new(columns, &ndjson);
             let duck = DuckDbDriver::new(DuckDbConfig::default())?;
             // The old file's columns: one it lacks (a metric added since)
-            // is null in its rows, one it has that the table no longer
-            // lists is dropped.
-            let had: HashSet<String> = match &keep {
-                Keep::Nothing => HashSet::new(),
+            // is null in its rows; one it has that the table no longer
+            // lists (a metric taken out of the list, or listed only by
+            // another connection of the entity) is kept as it is, null in
+            // the new rows, so its history is there when listed again (the
+            // views read only the listed columns).
+            let had: Vec<(String, String)> = match &keep {
+                Keep::Nothing => Vec::new(),
                 _ => duck
                     .query(
                         &format!(
@@ -570,27 +573,43 @@ impl TableStore {
                     .map_err(store_error)?
                     .rows
                     .iter()
-                    .filter_map(|r| r.first().and_then(|v| v.as_str()).map(str::to_string))
+                    .filter_map(|r| {
+                        let name = r.first()?.as_str()?.to_string();
+                        let ty = r.get(1)?.as_str()?.to_string();
+                        Some((name, ty))
+                    })
                     .collect(),
             };
-            let kept: Vec<String> = columns
+            let extra: Vec<&(String, String)> = had
+                .iter()
+                .filter(|(name, _)| !columns.iter().any(|(c, _)| c == name))
+                .collect();
+            let mut kept: Vec<String> = columns
                 .iter()
                 .map(|(name, ty)| {
-                    if had.contains(*name) {
+                    if had.iter().any(|(h, _)| h == name) {
                         format!("TRY_CAST(o.{0} AS {ty}) AS {0}", ident(name))
                     } else {
                         format!("CAST(NULL AS {ty}) AS {}", ident(name))
                     }
                 })
                 .collect();
+            kept.extend(extra.iter().map(|(name, _)| format!("o.{0} AS {0}", ident(name))));
+            let mut fresh: Vec<String> = columns.iter().map(|(name, _)| format!("n.{}", ident(name))).collect();
+            fresh.extend(
+                extra
+                    .iter()
+                    .map(|(name, ty)| format!("CAST(NULL AS {ty}) AS {}", ident(name))),
+            );
             let old = |condition: String| {
                 format!(
                     "WITH n AS ({new_rows}) \
                      SELECT {} FROM read_parquet({}) o \
                      WHERE {condition} \
-                     UNION ALL SELECT * FROM n",
+                     UNION ALL SELECT {} FROM n",
                     kept.join(", "),
                     literal(&parquet.to_string_lossy()),
+                    fresh.join(", "),
                 )
             };
             let select = match &keep {

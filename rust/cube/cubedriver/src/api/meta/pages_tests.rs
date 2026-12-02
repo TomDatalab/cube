@@ -809,3 +809,60 @@ async fn the_factory_builds_meta() {
     assert!(driver.read_only());
     driver.release().await.unwrap();
 }
+
+/// A metric taken out of the list (or a connection on the same page with
+/// a shorter list): the merge keeps that column of the rows stored before,
+/// and when the metric is listed again its history is there.
+#[tokio::test]
+async fn a_metric_removed_from_the_list_keeps_its_history() {
+    let dir = scratch_dir();
+    let store = crate::api::TableStore::for_entity(&dir, "73011");
+    let both = [
+        ("date", "DATE"),
+        ("page_id", "VARCHAR"),
+        ("page_impressions", "BIGINT"),
+        ("page_fans", "BIGINT"),
+    ];
+    let one = [("date", "DATE"), ("page_id", "VARCHAR"), ("page_impressions", "BIGINT")];
+    let row = |d: i64, values: &[i64]| -> Vec<Value> {
+        let mut r = vec![json!(ymd(day(d))), json!("73011")];
+        r.extend(values.iter().map(|v| json!(v)));
+        r
+    };
+    store
+        .merge_by_keys("page_daily", &["page_id", "date"], &both, vec![row(3, &[10, 7]), row(2, &[11, 8])])
+        .await
+        .unwrap();
+    // page_fans no longer listed.
+    store
+        .merge_by_keys("page_daily", &["page_id", "date"], &one, vec![row(1, &[12])])
+        .await
+        .unwrap();
+    let fans = || async {
+        let duck = crate::duckdb::DuckDbDriver::new(crate::duckdb::DuckDbConfig::default()).unwrap();
+        let sql = format!(
+            "SELECT CAST(date AS VARCHAR), page_fans FROM read_parquet('{}') ORDER BY date",
+            store.parquet("page_daily").display()
+        );
+        let result = duck.query(&sql, &[], &QueryOptions::default()).await;
+        let _ = duck.release().await;
+        result.map(|r| r.rows).map_err(|e| e.to_string())
+    };
+    let rows = fans().await.expect("page_fans was dropped from the file");
+    assert_eq!(rows.len(), 3);
+    assert_eq!(as_i64(&rows[0][1]), 7);
+    assert_eq!(as_i64(&rows[1][1]), 8);
+    assert!(rows[2][1].is_null());
+    // Listed again: the history of before is there, the new rows add to it.
+    store
+        .merge_by_keys("page_daily", &["page_id", "date"], &both, vec![row(0, &[13, 9])])
+        .await
+        .unwrap();
+    let rows = fans().await.unwrap();
+    assert_eq!(rows.len(), 4);
+    assert_eq!(as_i64(&rows[0][1]), 7);
+    assert_eq!(as_i64(&rows[1][1]), 8);
+    assert!(rows[2][1].is_null());
+    assert_eq!(as_i64(&rows[3][1]), 9);
+    let _ = std::fs::remove_dir_all(&dir);
+}
