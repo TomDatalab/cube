@@ -109,7 +109,7 @@ impl Fake {
         );
         let path = url
             .path()
-            .strip_prefix("/v21.0/")
+            .strip_prefix("/v26.0/")
             .unwrap_or_else(|| panic!("no version: {}", url.path()))
             .to_string();
         let q: HashMap<String, String> = url.query_pairs().into_owned().collect();
@@ -168,7 +168,7 @@ impl Fake {
                     without_token(json!({
                         "data": [page("111", Some("900"))],
                         "paging": {"cursors": {"after": "c1"},
-                            "next": format!("https://graph.facebook.com/v21.0/me/accounts?access_token={USER_TOKEN}&limit=100&after=c1")}
+                            "next": format!("https://graph.facebook.com/v26.0/me/accounts?access_token={USER_TOKEN}&limit=100&after=c1")}
                     }))
                 }
             }
@@ -215,7 +215,7 @@ impl Fake {
                 let mut body = json!({"data": data});
                 if after + 2 < 5 {
                     body["paging"] = json!({"next": format!(
-                        "{base}/v21.0/{page}/posts?access_token={}&limit=2&after={}",
+                        "{base}/v26.0/{page}/posts?access_token={}&limit=2&after={}",
                         page_token(page), after + 2)});
                 }
                 ok(body)
@@ -244,13 +244,13 @@ impl Fake {
                 if q.get("after").map(String::as_str) == Some("m") {
                     ok(
                         json!({"data": [media("m1", 200, "IMAGE"), media("m0", 300, "IMAGE")],
-                        "paging": {"next": format!("{base}/v21.0/900/media?after=never")}}),
+                        "paging": {"next": format!("{base}/v26.0/900/media?after=never")}}),
                     )
                 } else {
                     assert_ne!(q.get("after").map(String::as_str), Some("never"));
                     ok(
                         json!({"data": [media("m3", 2, "IMAGE"), media("m2", 5, "CAROUSEL_ALBUM")],
-                        "paging": {"next": format!("{base}/v21.0/900/media?limit=100&after=m")}}),
+                        "paging": {"next": format!("{base}/v26.0/900/media?limit=100&after=m")}}),
                     )
                 }
             }
@@ -500,12 +500,12 @@ async fn meta_fetches_six_tables_with_page_tokens() {
         ],
         [7, 100, 500]
     );
-    assert!(!paths(&server).iter().any(|p| p == "/v21.0/m1/insights"));
+    assert!(!paths(&server).iter().any(|p| p == "/v26.0/m1/insights"));
 
     // Page insights: 4 chunks (91 days, 28 per call) per page.
     let insight_calls = paths(&server)
         .iter()
-        .filter(|p| *p == "/v21.0/111/insights")
+        .filter(|p| *p == "/v26.0/111/insights")
         .count();
     assert_eq!(insight_calls, 4);
     // Every request carried a token in its header only (the fake asserts
@@ -526,7 +526,7 @@ async fn meta_follows_paging_next_over_three_pages() {
     let posts_calls: Vec<String> = server
         .requests()
         .iter()
-        .filter(|r| r.target.starts_with("/v21.0/111/posts"))
+        .filter(|r| r.target.starts_with("/v26.0/111/posts"))
         .map(|r| r.target.clone())
         .collect();
     assert_eq!(posts_calls.len(), 3, "{posts_calls:?}");
@@ -637,7 +637,7 @@ async fn meta_window_per_page_and_a_failing_page_keeps_its_rows() {
     // asked from the day before (a day's value ends the next morning).
     let since: Vec<NaiveDate> = server.requests()[before..]
         .iter()
-        .filter(|r| r.target.starts_with("/v21.0/111/insights"))
+        .filter(|r| r.target.starts_with("/v26.0/111/insights"))
         .map(|r| {
             let url = url::Url::parse(&format!("http://x{}", r.target)).unwrap();
             let since = url
@@ -686,7 +686,7 @@ async fn meta_window_per_page_and_a_failing_page_keeps_its_rows() {
     driver.refresh_now().await.unwrap();
     let firsts: Vec<String> = server.requests()[before..]
         .iter()
-        .filter(|r| r.target.starts_with("/v21.0/111/insights"))
+        .filter(|r| r.target.starts_with("/v26.0/111/insights"))
         .map(|r| r.target.clone())
         .collect();
     assert!(
@@ -710,7 +710,7 @@ async fn meta_a_chunk_refused_whole_is_skipped_and_later_ones_stored() {
     let ig_calls = |from: usize| -> Vec<String> {
         server.requests()[from..]
             .iter()
-            .filter(|r| r.target.starts_with("/v21.0/900/insights"))
+            .filter(|r| r.target.starts_with("/v26.0/900/insights"))
             .map(|r| r.target.clone())
             .collect()
     };
@@ -760,9 +760,9 @@ async fn meta_configured_pages_use_their_own_tokens() {
     let driver = driver_for(&env);
     driver.refresh_now().await.unwrap();
     let p = paths(&server);
-    assert!(!p.iter().any(|p| p == "/v21.0/me/accounts"));
-    assert!(p.iter().any(|p| p == "/v21.0/222"));
-    assert!(!p.iter().any(|p| p.starts_with("/v21.0/111")));
+    assert!(!p.iter().any(|p| p == "/v26.0/me/accounts"));
+    assert!(p.iter().any(|p| p == "/v26.0/222"));
+    assert!(!p.iter().any(|p| p.starts_with("/v26.0/111")));
     assert_eq!(count(&driver, "pages").await, 1);
     assert_eq!(count(&driver, "page_daily").await, 10);
     let _ = std::fs::remove_dir_all(&cache);
@@ -774,7 +774,7 @@ fn meta_config_checks_its_settings() {
     let env = env_for("http://127.0.0.1:1", &cache);
     let c = config(&env).unwrap();
     assert_eq!(c.days, 90);
-    assert_eq!(c.api_version, "v21.0");
+    assert_eq!(c.api_version, "v26.0");
     assert!(c.page_ids.is_empty());
     assert_eq!(c.ig_metrics, ["reach", "follower_count"]);
 

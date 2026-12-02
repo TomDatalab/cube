@@ -239,7 +239,7 @@ Use a token of a Business Manager system user (Business Settings → Users → S
 <code>instagram_manage_insights</code> and <code>read_insights</code>, and assign the pages to that system user. Leave the page IDs
 empty to read every page the token manages; each page's Instagram Business account is read with it. The metric lists are
 optional (comma-separated); a metric Meta no longer accepts is skipped with a warning. History: up to 730 days. Data refreshes
-every 6 hours.
+every 6 hours. Graph API v26.0 is used (set <code>CUBEJS_DB_META_API_VERSION</code> to use another).
     `,
       },
     ],
@@ -263,7 +263,9 @@ Use a token of a Business Manager system user (Business Settings → Users → S
 <code>ads_read</code>, and assign the ad accounts to that system user. Ad account IDs look like <code>act_123456789</code>;
 leave them empty to read every account the token can see. Conversions add up the listed action types
 (default <code>offsite_conversion.fb_pixel_purchase,lead,complete_registration</code>). The last 28 days are read again on each
-refresh (attribution window). History: up to 1095 days. Data refreshes every 6 hours.
+refresh (attribution window). Changing the conversion action types starts a new history (what <code>conversions</code>
+means changes; the rows of the previous list are kept, but not shown). History: up to 1095 days. Data refreshes every 6 hours.
+Marketing API v26.0 is used (set <code>CUBEJS_DB_METAADS_API_VERSION</code> to use another).
     `,
       },
     ],

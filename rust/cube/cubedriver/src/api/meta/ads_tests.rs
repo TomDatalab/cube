@@ -126,7 +126,7 @@ impl Fake {
             Some(format!("Bearer {TOKEN}").as_str())
         );
         let url = url::Url::parse(&format!("{base}{}", request.target)).unwrap();
-        let path = url.path().strip_prefix("/v21.0/").unwrap().to_string();
+        let path = url.path().strip_prefix("/v26.0/").unwrap().to_string();
         let q: HashMap<String, String> = url.query_pairs().into_owned().collect();
         let ok = |body: Value| MockResponse::json(200, "application/json", body);
         for (prefix, status, body) in self.fail.lock().unwrap().iter() {
@@ -173,7 +173,7 @@ impl Fake {
                 let mut body = json!({"data": data});
                 if after + 2 < n {
                     body["paging"] = json!({"cursors": {"after": "x"}, "next": format!(
-                        "https://graph.facebook.com/v21.0/{act}/campaigns?access_token={TOKEN}&limit=2&after={}",
+                        "https://graph.facebook.com/v26.0/{act}/campaigns?access_token={TOKEN}&limit=2&after={}",
                         after + 2)});
                 }
                 ok(body)
@@ -251,7 +251,7 @@ impl Fake {
                     pairs.push(("access_token".into(), TOKEN.into()));
                     pairs.push(("after".into(), (after + 25).to_string()));
                     let mut next =
-                        url::Url::parse(&format!("https://graph.facebook.com/v21.0/{path}"))
+                        url::Url::parse(&format!("https://graph.facebook.com/v26.0/{path}"))
                             .unwrap();
                     next.query_pairs_mut().extend_pairs(pairs);
                     body["paging"] = json!({"next": next.to_string()});
@@ -305,7 +305,7 @@ async fn count(driver: &ApiDriver<MetaAdsSource>, table: &str) -> i64 {
 fn insight_sinces(server: &MockServer, act: &str, from: usize) -> Vec<NaiveDate> {
     server.requests()[from..]
         .iter()
-        .filter(|r| r.target.starts_with(&format!("/v21.0/{act}/insights")))
+        .filter(|r| r.target.starts_with(&format!("/v26.0/{act}/insights")))
         .filter(|r| !r.target.contains("after="))
         .map(|r| {
             let url = url::Url::parse(&format!("http://x{}", r.target)).unwrap();
@@ -419,7 +419,7 @@ async fn metaads_follows_paging_next_over_three_pages() {
     let calls: Vec<String> = server
         .requests()
         .iter()
-        .filter(|r| r.target.starts_with("/v21.0/act_1/campaigns"))
+        .filter(|r| r.target.starts_with("/v26.0/act_1/campaigns"))
         .map(|r| r.target.clone())
         .collect();
     assert_eq!(calls.len(), 3, "{calls:?}");
@@ -439,7 +439,7 @@ async fn metaads_follows_paging_next_over_three_pages() {
     assert!(server
         .requests()
         .iter()
-        .any(|r| r.target.starts_with("/v21.0/act_1/insights") && r.target.contains("after=25")));
+        .any(|r| r.target.starts_with("/v26.0/act_1/insights") && r.target.contains("after=25")));
     let _ = std::fs::remove_dir_all(&cache);
 }
 
@@ -599,7 +599,7 @@ fn metaads_config_checks_its_settings() {
     let c = config(&env).unwrap();
     assert_eq!(c.days, 90);
     assert_eq!(c.api_url, "http://127.0.0.1:1");
-    assert_eq!(c.api_version, "v21.0");
+    assert_eq!(c.api_version, "v26.0");
     assert_eq!(
         c.conversion_actions,
         [

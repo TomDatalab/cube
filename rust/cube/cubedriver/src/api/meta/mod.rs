@@ -32,7 +32,7 @@ use crate::config::{data_sources, env_key, DriverConfig, EnvSource};
 use crate::error::{DriverError, Result};
 
 pub const DEFAULT_API_URL: &str = "https://graph.facebook.com";
-pub const DEFAULT_API_VERSION: &str = "v21.0";
+pub const DEFAULT_API_VERSION: &str = "v26.0";
 /// Time between two refreshes.
 pub const REFRESH_TTL: Duration = Duration::from_secs(6 * 3600);
 /// Days fetched and stored at a time (the Marketing API's insights): a
@@ -284,7 +284,7 @@ pub fn parse_days(var: &str, raw: Option<&str>, default: u32, max: u32) -> Resul
     }
 }
 
-/// A Graph API version: `v` and a number (`v21.0`).
+/// A Graph API version: `v` and a number (`v26.0`).
 pub fn parse_version(var: &str, raw: Option<&str>) -> Result<String> {
     let version = raw.unwrap_or(DEFAULT_API_VERSION);
     let digits = version.strip_prefix('v').unwrap_or("");
@@ -295,7 +295,7 @@ pub fn parse_version(var: &str, raw: Option<&str>) -> Result<String> {
         Ok(version.to_string())
     } else {
         Err(DriverError::Config(format!(
-            "{var} must be a Graph API version such as v21.0, not {version}"
+            "{var} must be a Graph API version such as v26.0, not {version}"
         )))
     }
 }

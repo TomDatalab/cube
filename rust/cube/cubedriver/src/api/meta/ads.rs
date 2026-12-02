@@ -31,7 +31,7 @@
 //! | `CUBEJS_DB_METAADS_CONVERSION_ACTIONS` | [`DEFAULT_CONVERSION_ACTIONS`] |
 //! | `CUBEJS_DB_METAADS_DAYS` | `90` (1 to 1095) |
 //! | `CUBEJS_DB_METAADS_API_URL` (or `CUBEJS_DB_META_API_URL`) | `https://graph.facebook.com` |
-//! | `CUBEJS_DB_METAADS_API_VERSION` (or `CUBEJS_DB_META_API_VERSION`) | `v21.0` |
+//! | `CUBEJS_DB_METAADS_API_VERSION` (or `CUBEJS_DB_META_API_VERSION`) | `v26.0` |
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};

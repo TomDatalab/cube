@@ -35,7 +35,7 @@
 //! | `CUBEJS_DB_META_IG_MEDIA_METRICS` | [`DEFAULT_IG_MEDIA_METRICS`] |
 //! | `CUBEJS_DB_META_DAYS` | `90` (1 to 730) |
 //! | `CUBEJS_DB_META_API_URL` | `https://graph.facebook.com` |
-//! | `CUBEJS_DB_META_API_VERSION` | `v21.0` |
+//! | `CUBEJS_DB_META_API_VERSION` | `v26.0` |
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
