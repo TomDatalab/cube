@@ -1454,3 +1454,87 @@ async fn pinterest_test_connection_of_an_ads_only_token() {
     assert_eq!(listing[0].query["page_size"], "1");
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+/// A refresh token Pinterest refuses is a refusal of the credential: with
+/// the access token expired, and with the access token revoked too (the
+/// app's access taken away), the rows are hidden, views and raw files.
+#[tokio::test]
+async fn pinterest_a_refused_refresh_token_hides_the_rows() {
+    for expired in [true, false] {
+        let fake = Fake::new();
+        let server = serve(fake.clone()).await;
+        let cache = scratch_dir();
+        let env = env_for(&server.endpoint, &cache);
+        let driver = driver_at(&env, T0);
+        driver.refresh_now().await.unwrap();
+        let n = "SELECT count(*) FROM pinterest.campaign_daily";
+        assert!(count(&driver, n).await > 0);
+        let file = driver.entity_store(&ad(0)).parquet("campaign_daily");
+        let raw = format!("SELECT count(*) FROM read_parquet('{}')", file.display());
+        assert_eq!(count(&driver, &raw).await, 2 * 90);
+
+        // Every token refused: data calls 401, the token endpoint 400.
+        fake.valid.lock().unwrap().clear();
+        fake.refreshable.lock().unwrap().clear();
+        let at = if expired { T0 + EXPIRES_IN + 10 } else { T0 + 10 };
+        driver.source().set_now(Some(at));
+        let err = driver.refresh_now().await.unwrap_err();
+        let text = err.to_string();
+        assert!(driver.source().denies_access(&err), "expired {expired}: {text}");
+        assert_no_secret(&text);
+        let err = driver.source().verify_entity(&ad(0)).await.unwrap_err();
+        assert!(driver.source().denies_access(&err), "expired {expired}: {err}");
+        assert_eq!(count(&driver, n).await, 0, "expired {expired}");
+        let raw_err = driver
+            .query(&raw, &[], &QueryOptions::default())
+            .await
+            .expect_err(&raw)
+            .to_string();
+        assert!(
+            raw_err.contains("Permission") || raw_err.contains("disabled"),
+            "{raw_err}"
+        );
+        let again = driver_at(&env, at);
+        assert_eq!(count(&again, n).await, 0, "expired {expired}");
+        let _ = std::fs::remove_dir_all(&cache);
+    }
+}
+
+/// A fresher kept token taken before renewing clears the last renewal's
+/// error, as one taken after a failed renewal does.
+#[tokio::test]
+async fn pinterest_a_kept_token_taken_before_renewing_clears_the_error() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let env = env_for(&server.endpoint, &cache);
+    let driver = driver_at(&env, T0);
+    driver.source().probe().await.unwrap();
+    let path = driver.source().pinterest_config().secrets_dir.join(TOKEN_FILE);
+
+    // Due, and the token endpoint is down: the renewal's error is kept.
+    let t1 = T0 + EXPIRES_IN / 2;
+    *fake.token_down.lock().unwrap() = Some(503);
+    driver.source().set_now(Some(t1));
+    driver.source().probe().await.unwrap();
+    assert!(driver.source().last_renewal_error().is_some());
+
+    // Another process renewed: its tokens are taken at the next refresh,
+    // before any renewal, and the error is gone.
+    let other = "pina.issued-access-secret-other";
+    fake.valid.lock().unwrap().insert(other.to_string());
+    let record = json!({
+        "access_token": other,
+        "refresh_token": "pinr.rotated-refresh-secret-other",
+        "renew_at": t1 + 100,
+        "expires_at": t1 + 1000,
+    });
+    std::fs::write(&path, record.to_string()).unwrap();
+    driver.source().begin_refresh();
+    fake.clear();
+    driver.source().probe().await.unwrap();
+    assert!(fake.refreshes().is_empty(), "{:?}", fake.refreshes());
+    assert_eq!(fake.bearers(), [other.to_string()]);
+    assert!(driver.source().last_renewal_error().is_none());
+    let _ = std::fs::remove_dir_all(&cache);
+}

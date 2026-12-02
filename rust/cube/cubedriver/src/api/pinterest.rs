@@ -68,8 +68,9 @@
 //! (if there is one), is logged redacted, is exposed as
 //! [`PinterestSource::last_renewal_error`] and is tried again on the next
 //! refresh; past its expiry the access token is never sent while its
-//! renewal fails, the renewal's error is the answer (an outage of the
-//! token endpoint is no refusal). The access token, the refresh token,
+//! renewal fails, the renewal's error is the answer (an outage or rate
+//! limit of the token endpoint is no refusal; a refresh token it refuses
+//! with 400/401 is, marked `[refresh token refused]`). The access token, the refresh token,
 //! when to renew and when the access token expires are kept in
 //! `<cache root>/.secrets/<this connection>/` ([`super::secrets`], 0600),
 //! outside every directory DuckDB may read, and read back after a restart.
@@ -136,6 +137,9 @@ pub const DEFAULT_LIFETIME: Duration = Duration::from_secs(86_400);
 pub const TOKEN_FILE: &str = "pinterest_tokens";
 
 const SERVICE: &str = "Pinterest";
+/// The mark of a renewal the token endpoint refused (400/401, not a rate
+/// limit): a refusal of the credential.
+const REFRESH_REFUSED: &str = "[refresh token refused]";
 const POOL: &str = "pinterest";
 const POLICY: HttpPolicy = HttpPolicy::new(SERVICE, POOL)
     .rate_limited(pinterest_rate_limited)
@@ -793,7 +797,16 @@ impl PinterestSource {
             .http
             .send_json(request, Auth::None)
             .await
-            .map_err(|e| self.redact(&e.message))?;
+            .map_err(|e| {
+                let message = self.redact(&e.message);
+                // Refused (400/401, not a rate limit): the credential is,
+                // unlike an outage of the endpoint.
+                if !e.rate_limited && matches!(e.status, Some(400 | 401)) {
+                    format!("{message} {REFRESH_REFUSED}")
+                } else {
+                    message
+                }
+            })?;
         let seconds = |v: &Value| {
             match v {
                 Value::Number(n) => n.as_u64(),
@@ -857,6 +870,7 @@ impl PinterestSource {
             && state.access.is_some()
             && (now < state.renew_at && (!force || state.access != before))
         {
+            *super::lock(&self.renewal_error) = None;
             return true;
         }
         let Some(sent) = state.refresh.clone() else {
@@ -1505,14 +1519,16 @@ impl ApiSource for PinterestSource {
         }
     }
 
-    /// HTTP 401/403, an ad account the token cannot see, a token of
-    /// another user; never a rate limit.
+    /// HTTP 401/403, a refresh token the token endpoint refused, an ad
+    /// account the token cannot see, a token of another user; never a rate
+    /// limit nor an outage of the token endpoint.
     fn denies_access(&self, error: &DriverError) -> bool {
         let message = error.to_string();
         if super::says_limited(&message) {
             return false;
         }
         super::http_denied(&message)
+            || message.contains(REFRESH_REFUSED)
             || message.contains("may not read ad account")
             || message.contains("is not of user account")
     }
