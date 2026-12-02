@@ -51,6 +51,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "meta",
     // Meta ad accounts (Marketing API) as tables (`api::meta::ads`).
     "metaads",
+    // Google Ads campaigns and daily performance as tables (`api::googleads`).
+    "googleads",
     "cubestore",
     "ksql",
     "questdb",
@@ -121,6 +123,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "meta",
     #[cfg(feature = "metaads")]
     "metaads",
+    #[cfg(feature = "googleads")]
+    "googleads",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -355,6 +359,12 @@ impl DriverFactory {
                     config, env,
                 )?),
             )?)),
+            #[cfg(feature = "googleads")]
+            "googleads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::GoogleAdsSource::new(crate::api::GoogleAdsConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -463,6 +473,7 @@ mod tests {
         ("searchconsole", "CUBEJS_DB_SEARCHCONSOLE_SITE_URL"),
         ("meta", "CUBEJS_DB_META_ACCESS_TOKEN"),
         ("metaads", "CUBEJS_DB_METAADS_ACCESS_TOKEN"),
+        ("googleads", "CUBEJS_DB_GOOGLEADS_DEVELOPER_TOKEN"),
     ];
 
     #[test]

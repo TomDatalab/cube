@@ -84,6 +84,8 @@ pub use api::{SearchConsoleConfig, SearchConsoleSource};
 pub use api::{MetaConfig, MetaSource};
 #[cfg(feature = "metaads")]
 pub use api::{MetaAdsConfig, MetaAdsSource};
+#[cfg(feature = "googleads")]
+pub use api::{GoogleAdsConfig, GoogleAdsSource};
 #[cfg(feature = "api")]
 pub use api::{ApiDriver, ApiSource, TableStore};
 

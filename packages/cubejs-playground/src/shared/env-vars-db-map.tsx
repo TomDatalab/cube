@@ -21,6 +21,7 @@ import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
 import logoMeta from '../img/db/meta.svg';
 import logoMetaads from '../img/db/metaads.svg';
+import logoGoogleads from '../img/db/googleads.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -269,6 +270,32 @@ refresh (attribution window). History: up to 1095 days. Data refreshes every 6 h
       { env: 'CUBEJS_DB_METAADS_ACCOUNT_IDS', title: 'Ad account IDs (act_…, comma-separated, empty = all)' },
       { env: 'CUBEJS_DB_METAADS_CONVERSION_ACTIONS', title: 'Conversion action types (optional)' },
       { env: 'CUBEJS_DB_METAADS_DAYS', title: 'Days of history (90, max 1095)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Ads',
+        driver: 'googleads',
+        logo: logoGoogleads,
+        instructions: `
+Needs a developer token (Google Ads API Center, in a manager account; Basic access or higher), an OAuth client of a Google Cloud
+project with the Google Ads API enabled, and a refresh token of a user with access to the accounts, granted the
+<code>https://www.googleapis.com/auth/adwords</code> scope (e.g. with the OAuth Playground using your own client). Customer IDs are
+the client accounts to read (<code>123-456-7890</code>, comma-separated; not manager accounts). When they are reached through a
+manager account, put its ID as the login customer ID. Cost is in the account's currency. The last 14 days are read again on each
+refresh. History: up to 1095 days. Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GOOGLEADS_DEVELOPER_TOKEN', title: 'Developer token' },
+      { env: 'CUBEJS_DB_GOOGLEADS_CLIENT_ID', title: 'OAuth client ID' },
+      { env: 'CUBEJS_DB_GOOGLEADS_CLIENT_SECRET', title: 'OAuth client secret' },
+      { env: 'CUBEJS_DB_GOOGLEADS_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_GOOGLEADS_CUSTOMER_IDS', title: 'Customer IDs (123-456-7890, comma-separated)' },
+      { env: 'CUBEJS_DB_GOOGLEADS_LOGIN_CUSTOMER_ID', title: 'Login customer ID (manager account, optional)' },
+      { env: 'CUBEJS_DB_GOOGLEADS_DAYS', title: 'Days of history (90, max 1095)' },
     ],
   },
   {
