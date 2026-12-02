@@ -46,6 +46,7 @@
 pub mod auth;
 pub mod gate;
 pub mod http;
+pub mod readonly;
 #[cfg(feature = "ga4")]
 pub mod ga4;
 #[cfg(feature = "googleads")]
@@ -1034,6 +1035,8 @@ impl<'a, S: ApiSource> Layout<'a, S> {
 /// directories), with a view per table over the files in `views`.
 struct Duck {
     db: Arc<DuckDbDriver>,
+    /// What a model's SQL may run there.
+    checker: Arc<readonly::SelectChecker>,
     allowed: Vec<PathBuf>,
     views: std::collections::HashMap<&'static str, Vec<PathBuf>>,
 }
@@ -1268,13 +1271,65 @@ impl<S: ApiSource> ApiDriver<S> {
         Ok(())
     }
 
+    /// [`Self::ensure_views`], and `Ok` when `sql` is one statement DuckDB
+    /// takes for a `SELECT` ([`readonly`]): the entities' directories are
+    /// open to the DuckDB for reading and writing alike, and shared with
+    /// every connection that reads them, so a model's SQL may only read.
+    async fn checked_views(&self, sql: &str) -> Result<Arc<DuckDbDriver>> {
+        let (db, checker) = self.ensure_duck(true).await?;
+        let sql = sql.to_string();
+        tokio::task::spawn_blocking(move || checker.check(&sql))
+            .await
+            .map_err(store_error)??;
+        Ok(db)
+    }
+
+    /// The statement check of a DuckDB confined to `dirs`: the
+    /// connection's schema as typed, empty views, and of the files only
+    /// the tables' files in `dirs` readable (by exact path: no directory
+    /// is open to it, so binding a statement creates nothing).
+    async fn checker(&self, dirs: &[PathBuf]) -> Result<Arc<readonly::SelectChecker>> {
+        let schema = self.source.schema();
+        let mut setup = vec![format!("CREATE SCHEMA IF NOT EXISTS {}", ident(schema))];
+        for table in self.source.tables() {
+            let columns = self.source.columns(table);
+            if !columns.is_empty() {
+                setup.push(view_sql(schema, table, &columns, &[]));
+            }
+        }
+        let files: Vec<String> = dirs
+            .iter()
+            .flat_map(|d| {
+                self.source
+                    .tables()
+                    .iter()
+                    .map(move |t| literal(&d.join(format!("{t}.parquet")).to_string_lossy()))
+            })
+            .collect();
+        if !files.is_empty() {
+            setup.push(format!("SET allowed_paths = [{}]", files.join(", ")));
+        }
+        tokio::task::spawn_blocking(move || readonly::SelectChecker::new(&setup).map(Arc::new))
+            .await
+            .map_err(store_error)?
+    }
+
+    /// [`Self::ensure_duck`]'s DuckDB.
+    async fn ensure_views(&self, refresh: bool) -> Result<Arc<DuckDbDriver>> {
+        Ok(self.ensure_duck(refresh).await?.0)
+    }
+
     /// The DuckDB to answer with: confined to the directories of the
     /// entities the connection shows now (made again when they change),
     /// with a view per table over their files (an empty one, with the
     /// table's columns, while none has a file). A view reads its files at
     /// each query, so a file replaced by a refresh needs no new view.
-    /// With `refresh`, first starts a refresh when one is due.
-    async fn ensure_views(&self, refresh: bool) -> Result<Arc<DuckDbDriver>> {
+    /// With `refresh`, first starts a refresh when one is due. With it,
+    /// the statement check of the same confinement.
+    async fn ensure_duck(
+        &self,
+        refresh: bool,
+    ) -> Result<(Arc<DuckDbDriver>, Arc<readonly::SelectChecker>)> {
         if refresh {
             self.maybe_refresh();
         }
@@ -1292,8 +1347,10 @@ impl<S: ApiSource> ApiDriver<S> {
                 &QueryOptions::default(),
             )
             .await?;
+            let checker = self.checker(&visible).await?;
             *guard = Some(Duck {
                 db: Arc::new(db),
+                checker,
                 allowed: visible.clone(),
                 views: Default::default(),
             });
@@ -1346,7 +1403,7 @@ impl<S: ApiSource> ApiDriver<S> {
                 }
             }
         }
-        Ok(duck.db.clone())
+        Ok((duck.db.clone(), duck.checker.clone()))
     }
 }
 
@@ -1399,7 +1456,7 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
         params: &[Value],
         options: &QueryOptions,
     ) -> Result<QueryResult> {
-        let db = self.ensure_views(true).await?;
+        let db = self.checked_views(sql).await?;
         db.query(sql, params, options).await
     }
 
@@ -1409,7 +1466,7 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
         params: &[Value],
         options: &StreamOptions,
     ) -> Result<StreamTableData> {
-        let db = self.ensure_views(true).await?;
+        let db = self.checked_views(sql).await?;
         db.stream(sql, params, options).await
     }
 

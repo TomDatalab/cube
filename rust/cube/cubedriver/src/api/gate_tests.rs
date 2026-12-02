@@ -971,6 +971,67 @@ mod ga4 {
         concurrent_adoption(case(), make).await;
     }
 
+    /// A model's SQL reads the entities' directories (the views), and may
+    /// write nowhere: not into a file another connection is served from,
+    /// not into a new file there, not by a statement run ahead of a SELECT.
+    /// Cube's own SELECT / WITH queries, with parameters and streamed,
+    /// still answer.
+    #[tokio::test]
+    async fn a_model_cannot_write_into_an_entity_dir() {
+        use futures::StreamExt;
+        let case = case();
+        let [e1, _, _] = case.ids;
+        let access = Access::default();
+        access.grant('A', &case.ids);
+        let server = fake(access.clone(), case.ids.iter().map(|s| s.to_string()).collect(), case.ok).await;
+        let root = scratch_dir();
+        let a1 = make(&(case.env)(&server.endpoint, &root, "A1", &[e1]));
+        a1.verify_now().await.unwrap();
+        seed(&case, &a1, e1, 2).await;
+        let file = file_of(&case, &a1, e1);
+        let dir = file.parent().unwrap().to_path_buf();
+        let before = std::fs::read(&file).unwrap();
+        let f = file.display();
+        let d = dir.display();
+        let writes = [
+            format!("COPY (SELECT 1 AS x) TO '{f}' (FORMAT parquet)"),
+            format!("COPY (SELECT 1 AS x) TO '{d}/other.parquet' (FORMAT parquet)"),
+            format!("COPY (SELECT 1 AS x) TO '{f}' (FORMAT parquet); SELECT 1"),
+            format!("SELECT 1; COPY (SELECT 1 AS x) TO '{f}' (FORMAT parquet)"),
+            format!("EXPORT DATABASE '{d}/exported'"),
+            format!("EXPLAIN ANALYZE COPY (SELECT 1 AS x) TO '{f}' (FORMAT parquet)"),
+            "CREATE TABLE t AS SELECT 1 AS x".to_string(),
+        ];
+        for sql in &writes {
+            let queried = a1.query(sql, &[], &QueryOptions::default()).await;
+            assert!(queried.is_err(), "ran: {sql}");
+            let streamed = a1.stream(sql, &[], &StreamOptions::default()).await;
+            assert!(streamed.is_err(), "streamed: {sql}");
+        }
+        assert_eq!(std::fs::read(&file).unwrap(), before, "the entity's file was written");
+        assert!(!dir.join("other.parquet").exists());
+        assert!(!dir.join("exported").exists());
+        assert_eq!(visible(&case, &a1, &[e1]).await, 2);
+
+        // Cube's queries.
+        let with = "WITH t AS (SELECT * FROM ga4.daily) SELECT count(*) FROM t WHERE 1 = ?";
+        let n = a1.query(with, &[json!(1)], &QueryOptions::default()).await.unwrap();
+        assert_eq!(n.rows[0][0].as_i64().or_else(|| n.rows[0][0].as_str().and_then(|s| s.parse().ok())), Some(2));
+        let mut rows = a1
+            .stream("SELECT * FROM ga4.daily ORDER BY 1", &[], &StreamOptions::default())
+            .await
+            .unwrap()
+            .rows;
+        let mut seen = 0;
+        while let Some(row) = rows.next().await {
+            row.unwrap();
+            seen += 1;
+        }
+        assert_eq!(seen, 2);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[tokio::test]
     async fn ga4_a_spent_quota_is_no_refusal() {
         quota_keeps_rows(case(), make, quota).await;

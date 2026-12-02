@@ -1179,9 +1179,13 @@ async fn ga4_duckdb_reads_only_its_own_cache_dir() {
             Err(e) => e.to_string(),
             Ok(r) => panic!("not refused: {sql}: {r:?}"),
         };
-        // Refused by the confinement, not for want of an extension.
+        // Refused by the confinement (or, for a statement other than a
+        // SELECT, before it runs), not for want of an extension.
         assert!(
-            err.contains("Permission") || err.contains("lock") || err.contains("disabled"),
+            err.contains("Permission")
+                || err.contains("lock")
+                || err.contains("disabled")
+                || err.contains("read-only"),
             "{sql}: {err}"
         );
     }
