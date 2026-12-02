@@ -385,7 +385,28 @@ impl std::fmt::Debug for LinkedInConfig {
     }
 }
 
+/// What identifies a credential: its secrets only as SHA-256.
+fn fingerprint_of(credential: &Credential) -> String {
+    match credential {
+        Credential::Token(token) => format!("token\0{}", sha256_hex(token)),
+        Credential::Refresh {
+            client_id,
+            refresh_token,
+            ..
+        } => format!(
+            "refresh\0{}\0{}",
+            sha256_hex(client_id),
+            sha256_hex(refresh_token)
+        ),
+    }
+}
+
 impl LinkedInConfig {
+    /// What identifies the credential (secrets only as SHA-256).
+    pub fn credential_fingerprint(&self) -> String {
+        fingerprint_of(&self.credential)
+    }
+
     pub fn uses_refresh_token(&self) -> bool {
         matches!(self.credential, Credential::Refresh { .. })
     }
@@ -494,18 +515,7 @@ impl LinkedInConfig {
         }
         let token_url =
             read("CUBEJS_DB_LINKEDIN_TOKEN_URL")?.unwrap_or_else(|| DEFAULT_TOKEN_URL.to_string());
-        let fingerprint = match &credential {
-            Credential::Token(token) => format!("token\0{}", sha256_hex(token)),
-            Credential::Refresh {
-                client_id,
-                refresh_token,
-                ..
-            } => format!(
-                "refresh\0{}\0{}",
-                sha256_hex(client_id),
-                sha256_hex(refresh_token)
-            ),
-        };
+        let fingerprint = fingerprint_of(&credential);
         let sorted = |ids: &[String]| {
             let mut ids = ids.to_vec();
             ids.sort();
@@ -995,12 +1005,17 @@ impl LinkedInSource {
     /// A snapshot of every entity: replaced whole when every entity
     /// answered; else the rows read are merged by `keys` (an entity that
     /// failed keeps its last rows) and the first failure is the error.
-    async fn fetch_snapshot(&self, table: &str, store: &TableStore) -> Result<()> {
+    async fn fetch_snapshot(
+        &self,
+        table: &str,
+        entities: &[String],
+        store: &TableStore,
+    ) -> Result<()> {
         let columns = columns_of(table);
         let mut rows = Vec::new();
         let mut failed = Vec::new();
         let keys: &[&str] = if table == "organizations" {
-            for org in &self.config.organization_ids {
+            for org in entities {
                 match self.organization_row(org).await {
                     Ok(row) => rows.push(row),
                     Err(e) => failed.push((format!("organization {org}"), e)),
@@ -1008,7 +1023,7 @@ impl LinkedInSource {
             }
             &["organization_id"]
         } else {
-            for account in &self.config.ad_account_ids {
+            for account in entities {
                 match self.campaign_rows(account).await {
                     Ok(mine) => rows.extend(mine),
                     Err(e) => failed.push((format!("ad account {account}"), e)),
@@ -1069,15 +1084,24 @@ impl ApiSource for LinkedInSource {
     }
 
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()> {
-        let entities = match table {
-            "organizations" | "page_daily" | "follower_daily" => &self.config.organization_ids,
-            "ad_campaigns" | "ad_daily" => &self.config.ad_account_ids,
+        let (kind, ids) = match table {
+            "organizations" | "page_daily" | "follower_daily" => {
+                (ORGANIZATION, &self.config.organization_ids)
+            }
+            "ad_campaigns" | "ad_daily" => (AD_ACCOUNT, &self.config.ad_account_ids),
             _ => {
                 return Err(DriverError::Config(format!(
                     "LinkedIn has no table {table}"
                 )))
             }
         };
+        // The entities of the store.
+        let entities: Vec<String> = ids
+            .iter()
+            .filter(|id| store.is_for(&format!("{kind}:{id}")))
+            .cloned()
+            .collect();
+        let entities = &entities;
         // A kind that is not configured: its tables stay empty.
         if entities.is_empty() {
             return Ok(());
@@ -1093,7 +1117,7 @@ impl ApiSource for LinkedInSource {
             "page_daily" => self.fetch_daily(Daily::Shares, entities, store).await,
             "follower_daily" => self.fetch_daily(Daily::Followers, entities, store).await,
             "ad_daily" => self.fetch_daily(Daily::Ads, entities, store).await,
-            _ => self.fetch_snapshot(table, store).await,
+            _ => self.fetch_snapshot(table, entities, store).await,
         }
     }
 
@@ -1132,7 +1156,71 @@ impl ApiSource for LinkedInSource {
     fn cache_dir(&self) -> &Path {
         &self.config.cache_dir
     }
+
+    /// `organization:<id>` and `account:<id>`.
+    fn entities(&self) -> Vec<String> {
+        self.config
+            .organization_ids
+            .iter()
+            .map(|id| format!("{ORGANIZATION}:{id}"))
+            .chain(
+                self.config
+                    .ad_account_ids
+                    .iter()
+                    .map(|id| format!("{AD_ACCOUNT}:{id}")),
+            )
+            .collect()
+    }
+
+    /// A one-day statistics read of the entity's own data: the share
+    /// statistics of an organization (only its administrators get them; a
+    /// lookup of `organizations/{id}` may answer anyone) or the analytics of
+    /// an ad account.
+    async fn verify_entity(&self, entity: &str) -> Result<()> {
+        let (kind, label, id) = match entity.split_once(':') {
+            Some((ORGANIZATION, id)) => (Daily::Shares, "organization", id),
+            Some((AD_ACCOUNT, id)) => (Daily::Ads, "ad account", id),
+            _ => {
+                return Err(DriverError::Config(format!(
+                    "LinkedIn has no entity {entity}"
+                )))
+            }
+        };
+        let day = self.today() - chrono::Duration::days(2);
+        self.chunk_rows(kind, id, day, day)
+            .await
+            .map(drop)
+            .map_err(|message| DriverError::Connection {
+                pool_name: POOL.to_string(),
+                message: format!("{label} {id}: {message}"),
+            })
+    }
+
+    fn credential_fingerprint(&self, _entity: &str) -> String {
+        self.config.credential_fingerprint()
+    }
+
+    fn entity_scope(&self, _entity: &str) -> String {
+        self.config.api_url.clone()
+    }
+
+    fn legacy_rows(&self, entity: &str, table: &str, _legacy: &Path) -> Option<String> {
+        let (kind, id) = entity.split_once(':')?;
+        let column = match (kind, table) {
+            (ORGANIZATION, "organizations" | "page_daily" | "follower_daily") => "organization_id",
+            (AD_ACCOUNT, "ad_campaigns" | "ad_daily") => "account_id",
+            _ => return None,
+        };
+        Some(format!(
+            "CAST(o.{column} AS VARCHAR) = {}",
+            super::literal(id)
+        ))
+    }
 }
+
+/// The kinds of entity, as their ids start.
+const ORGANIZATION: &str = "organization";
+const AD_ACCOUNT: &str = "account";
 
 #[cfg(test)]
 #[path = "linkedin_tests.rs"]

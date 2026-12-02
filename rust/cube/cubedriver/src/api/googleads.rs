@@ -780,7 +780,7 @@ impl GoogleAdsSource {
         let columns = report.columns();
         let mut rows = Vec::new();
         let mut failed = Vec::new();
-        for customer in &self.config.customer_ids {
+        for customer in self.config.customer_ids.iter().filter(|c| store.is_for(c)) {
             match self.rows(report, customer, None).await {
                 Ok(mine) => rows.extend(mine),
                 Err(e) => failed.push((customer.clone(), e)),
@@ -810,7 +810,7 @@ impl GoogleAdsSource {
         let today = self.today();
         let floor = today - chrono::Duration::days(i64::from(self.config.days.max(1)));
         let mut failed = Vec::new();
-        'customers: for customer in &self.config.customer_ids {
+        'customers: for customer in self.config.customer_ids.iter().filter(|c| store.is_for(c)) {
             let mut start = match newest.get(customer) {
                 None => floor,
                 Some(newest) => (*newest - chrono::Duration::days(REFETCH_DAYS)).max(floor),
@@ -907,9 +907,7 @@ impl ApiSource for GoogleAdsSource {
     /// One small query per customer: the first that fails is the error.
     async fn probe(&self) -> Result<()> {
         for customer in &self.config.customer_ids {
-            self.search(customer, "SELECT customer.id FROM customer LIMIT 1")
-                .await
-                .map_err(|message| failure(vec![(customer.clone(), message)]))?;
+            self.verify_entity(customer).await?;
         }
         Ok(())
     }
@@ -920,6 +918,52 @@ impl ApiSource for GoogleAdsSource {
 
     fn cache_dir(&self) -> &Path {
         &self.config.cache_dir
+    }
+
+    /// The customers.
+    fn entities(&self) -> Vec<String> {
+        self.config.customer_ids.clone()
+    }
+
+    /// `customer`'s own row (`SELECT customer.id FROM customer`): only a
+    /// user with access to the account gets it.
+    async fn verify_entity(&self, customer: &str) -> Result<()> {
+        self.search(customer, "SELECT customer.id FROM customer LIMIT 1")
+            .await
+            .map(drop)
+            .map_err(|message| failure_quiet(customer, message))
+    }
+
+    /// The OAuth client, developer token and refresh token (as SHA-256),
+    /// and the manager account the customers are reached through.
+    fn credential_fingerprint(&self, _customer: &str) -> String {
+        format!(
+            "{}\0{}\0{}\0{}",
+            sha256_hex(&self.config.client_id),
+            sha256_hex(&self.config.developer_token),
+            sha256_hex(&self.config.refresh_token),
+            self.config.login_customer_id.as_deref().unwrap_or("")
+        )
+    }
+
+    fn entity_scope(&self, _customer: &str) -> String {
+        self.config.api_url.clone()
+    }
+
+    fn legacy_rows(&self, customer: &str, table: &str, _legacy: &Path) -> Option<String> {
+        report(table)?;
+        Some(format!(
+            "CAST(o.customer_id AS VARCHAR) = {}",
+            super::literal(customer)
+        ))
+    }
+}
+
+/// The error of `customer`, not logged (the caller says what it means).
+fn failure_quiet(customer: &str, message: String) -> DriverError {
+    DriverError::Connection {
+        pool_name: POOL.to_string(),
+        message: format!("customer {customer}: {message}"),
     }
 }
 

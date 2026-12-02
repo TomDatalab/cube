@@ -22,10 +22,29 @@
 //!
 //! The cache is `CUBEJS_API_CACHE_DIR` (or the older
 //! `CUBEJS_GOOGLE_CACHE_DIR`; default `api-cache` in the server's
-//! directory), one subdirectory per connection, named by a hash of the
-//! connection's settings and credential.
+//! directory). Data is kept per *entity* (a property, site, channel, page,
+//! ad account, organization...), each in its own directory named by the
+//! connector type, a non-secret scope (the API's URL) and the entity's id
+//! ([`gate`]): a new token, or another entity added, finds the same
+//! history. A connection's views read only its configured entities, and of
+//! those only the ones its credential has been shown to read:
+//!
+//! * the engine keeps, outside every directory DuckDB may read, the
+//!   SHA-256 of each credential a live check ([`ApiSource::verify_entity`])
+//!   proved can read an entity;
+//! * when the configured credential's hash is not among them (a rotated
+//!   token, another account's), that entity's rows are hidden, and its
+//!   directory is not among those the connection's DuckDB may read, until
+//!   the next refresh's check passes; a failed check keeps them hidden and
+//!   is logged;
+//! * a cache of the layout of before (one directory per connection, named
+//!   by a hash of its settings and credential, [`ApiSource::cache_dir`]) is
+//!   taken over once per entity when that credential passes the check, and
+//!   is never deleted.
+
 
 pub mod auth;
+pub mod gate;
 pub mod http;
 #[cfg(feature = "ga4")]
 pub mod ga4;
@@ -45,7 +64,7 @@ pub mod youtube;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, Instant, SystemTime};
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use serde_json::Value;
@@ -136,14 +155,55 @@ pub trait ApiSource: Send + Sync + 'static {
     /// `table`'s columns, (name, DuckDB type), as its file has them: the
     /// view of a table not fetched yet is empty with these columns.
     fn columns(&self, table: &str) -> Vec<(&'static str, &'static str)>;
-    /// Fetches `table` into `store` (writing or merging its file).
+    /// Fetches `table` into `store` (writing or merging its file): the rows
+    /// of the entities [`TableStore::is_for`] says the store holds.
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()>;
     /// One small request that says whether the settings work.
     async fn probe(&self) -> Result<()>;
     /// The data source's generic settings.
     fn driver_config(&self) -> &DriverConfig;
-    /// This connection's cache directory.
+    /// This connection's own directory: named by a hash of its settings and
+    /// credential, as every cache was before data was kept per entity. It
+    /// holds no data of the new layout (DuckDB never reads it); a cache
+    /// found there is taken over per entity once ([`Self::legacy_rows`]).
+    /// Its parent is the cache root, and it keys what is the connection's
+    /// alone (its HTTP permits, a refresh token TikTok rotated).
     fn cache_dir(&self) -> &Path;
+
+    /// The entities the settings name (non-secret ids, such as `123` or
+    /// `organization:123`): each is stored, checked and shown on its own.
+    fn entities(&self) -> Vec<String>;
+    /// Whether more entities are found through the API at each refresh
+    /// ([`Self::discover_entities`]): the pages of the token when none are
+    /// configured.
+    fn discovers_entities(&self) -> bool {
+        false
+    }
+    /// The entities found through the API besides [`Self::entities`].
+    async fn discover_entities(&self) -> Result<Vec<String>> {
+        Ok(Vec::new())
+    }
+    /// One light live read of `entity`'s own data that succeeds only when
+    /// the configured credential can read it.
+    async fn verify_entity(&self, entity: &str) -> Result<()>;
+    /// What identifies the credential that reads `entity` (secret parts only
+    /// as SHA-256): the engine keeps only its SHA-256, and a different
+    /// value hides the entity's rows until [`Self::verify_entity`] passes.
+    fn credential_fingerprint(&self, entity: &str) -> String;
+    /// What, besides the schema and the entity id, names `entity`'s
+    /// directory: non-secret settings that change what is stored (the API's
+    /// URL; Meta Ads' conversion actions).
+    fn entity_scope(&self, entity: &str) -> String;
+    /// The SQL condition over `o`, a row of `table`'s file in `legacy` (the
+    /// connection's directory of before, [`Self::cache_dir`]), that selects
+    /// `entity`'s rows; `None`: that table is not taken over for `entity`.
+    fn legacy_rows(&self, entity: &str, table: &str, legacy: &Path) -> Option<String> {
+        let _ = (entity, table, legacy);
+        None
+    }
+    /// Called before each refresh (a source drops what it remembered of the
+    /// last one).
+    fn begin_refresh(&self) {}
 }
 
 fn store_error(e: impl std::fmt::Display) -> DriverError {
@@ -151,7 +211,7 @@ fn store_error(e: impl std::fmt::Display) -> DriverError {
 }
 
 /// Text in single quotes for DuckDB.
-fn literal(text: &str) -> String {
+pub fn literal(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
@@ -176,19 +236,68 @@ enum Keep<'a> {
     Where(String),
 }
 
-/// A directory of `<table>.parquet` files.
+/// A directory of `<table>.parquet` files: one entity's, or (tests, the
+/// layout of before) every entity's.
 #[derive(Debug, Clone)]
 pub struct TableStore {
     dir: PathBuf,
+    entity: Option<String>,
 }
 
 impl TableStore {
+    /// A store of every entity's rows.
     pub fn new(dir: impl Into<PathBuf>) -> Self {
-        Self { dir: dir.into() }
+        Self {
+            dir: dir.into(),
+            entity: None,
+        }
+    }
+
+    /// The store of `entity`'s rows alone.
+    pub fn for_entity(dir: impl Into<PathBuf>, entity: &str) -> Self {
+        Self {
+            dir: dir.into(),
+            entity: Some(entity.to_string()),
+        }
     }
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The entity whose rows the store holds; `None`: every entity's.
+    pub fn entity(&self) -> Option<&str> {
+        self.entity.as_deref()
+    }
+
+    /// Whether the store holds `entity`'s rows: a fetch skips the entities
+    /// it does not.
+    pub fn is_for(&self, entity: &str) -> bool {
+        self.entity.as_deref().is_none_or(|e| e == entity)
+    }
+
+    /// Writes the rows of `legacy` (a file of the layout of before) that
+    /// satisfy `condition` over `o` as `table`'s file.
+    pub async fn adopt(&self, table: &str, legacy: &Path, condition: &str) -> Result<()> {
+        std::fs::create_dir_all(&self.dir)
+            .map_err(|e| store_error(format!("{}: {e}", self.dir.display())))?;
+        let parquet = self.parquet(table);
+        let parquet_tmp = tmp_of(&parquet, ".tmp");
+        let sql = format!(
+            "COPY (SELECT o.* FROM read_parquet({}) o WHERE {condition}) TO {} (FORMAT parquet)",
+            literal(&legacy.to_string_lossy()),
+            literal(&parquet_tmp.to_string_lossy())
+        );
+        let duck = DuckDbDriver::new(DuckDbConfig::default())?;
+        let copied = duck.query(&sql, &[], &QueryOptions::default()).await;
+        let _ = duck.release().await;
+        let result = copied
+            .map_err(store_error)
+            .and_then(|_| std::fs::rename(&parquet_tmp, &parquet).map_err(store_error));
+        if result.is_err() {
+            let _ = std::fs::remove_file(&parquet_tmp);
+        }
+        result
     }
 
     /// Where `table`'s file is.
@@ -409,9 +518,37 @@ impl TableStore {
                 .await
                 .map_err(store_error)??;
             let new_rows = select_new(columns, &ndjson);
+            let duck = DuckDbDriver::new(DuckDbConfig::default())?;
+            // The old file's columns: one it lacks (a metric added since)
+            // is null in its rows, one it has that the table no longer
+            // lists is dropped.
+            let had: HashSet<String> = match &keep {
+                Keep::Nothing => HashSet::new(),
+                _ => duck
+                    .query(
+                        &format!(
+                            "DESCRIBE SELECT * FROM read_parquet({})",
+                            literal(&parquet.to_string_lossy())
+                        ),
+                        &[],
+                        &QueryOptions::default(),
+                    )
+                    .await
+                    .map_err(store_error)?
+                    .rows
+                    .iter()
+                    .filter_map(|r| r.first().and_then(|v| v.as_str()).map(str::to_string))
+                    .collect(),
+            };
             let kept: Vec<String> = columns
                 .iter()
-                .map(|(name, ty)| format!("TRY_CAST(o.{0} AS {ty}) AS {0}", ident(name)))
+                .map(|(name, ty)| {
+                    if had.contains(*name) {
+                        format!("TRY_CAST(o.{0} AS {ty}) AS {0}", ident(name))
+                    } else {
+                        format!("CAST(NULL AS {ty}) AS {}", ident(name))
+                    }
+                })
                 .collect();
             let old = |condition: String| {
                 format!(
@@ -441,7 +578,6 @@ impl TableStore {
                 "COPY ({select}) TO {} (FORMAT parquet)",
                 literal(&parquet_tmp.to_string_lossy())
             );
-            let duck = DuckDbDriver::new(DuckDbConfig::default())?;
             let copied = duck.query(&sql, &[], &QueryOptions::default()).await;
             let _ = duck.release().await;
             copied.map_err(store_error)?;
@@ -512,12 +648,13 @@ fn lock<T>(m: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// The cache directories being refreshed in this process.
+/// The directories (a connection's, or an entity's) being refreshed in
+/// this process.
 static REFRESHING: std::sync::LazyLock<std::sync::Mutex<HashSet<PathBuf>>> =
     std::sync::LazyLock::new(Default::default);
 
-/// When each cache directory's last refresh that failed ended, and its
-/// first error (secret-free, as every error here is).
+/// When each connection's last refresh that failed ended, and its first
+/// error (secret-free, as every error here is).
 static FAILED_AT: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashMap<PathBuf, (Instant, String)>>,
 > = std::sync::LazyLock::new(Default::default);
@@ -538,44 +675,296 @@ fn claim_refresh(dir: &Path) -> Option<RefreshClaim> {
         .then(|| RefreshClaim(dir.to_path_buf()))
 }
 
-/// Fetches every table of `source`. A table that fails keeps its previous
-/// file and is logged; the others go on. The error is the first failure.
-async fn refresh_tables<S: ApiSource>(source: &S, store: &TableStore) -> Result<()> {
-    let mut first: Option<DriverError> = None;
-    for table in source.tables() {
-        if let Err(e) = source.fetch(table, store).await {
-            log::warn!(
-                "{}: {}.{table} not refreshed, the previous data stays: {e}",
-                source.service_name(),
-                source.schema()
-            );
-            first.get_or_insert(e);
+/// Waits for `dir`'s claim.
+async fn claim_refresh_waiting(dir: &Path) -> RefreshClaim {
+    loop {
+        if let Some(claim) = claim_refresh(dir) {
+            return claim;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// What a refresh does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Pass {
+    /// Checks the credential of each entity not yet shown to read it (and
+    /// takes over its rows of before); fetches nothing.
+    Verify,
+    /// That, then fetches the entities whose newest file is older than the
+    /// refresh TTL; one another connection is refreshing is left to it.
+    Due,
+    /// That, then fetches every entity (waiting for one being refreshed).
+    All,
+}
+
+/// Where a connection's entities live and what is noted about them.
+struct Layout<'a, S: ApiSource> {
+    source: &'a S,
+    /// The connection's own directory ([`ApiSource::cache_dir`], absolute).
+    connection: PathBuf,
+    root: PathBuf,
+}
+
+impl<'a, S: ApiSource> Layout<'a, S> {
+    fn new(source: &'a S, connection: &Path) -> Self {
+        Self {
+            source,
+            connection: connection.to_path_buf(),
+            root: gate::root_of(connection),
         }
     }
-    match first {
-        None => {
-            lock(&FAILED_AT).remove(store.dir());
-            Ok(())
+
+    fn entity_dir(&self, entity: &str) -> PathBuf {
+        gate::entity_dir(
+            &self.root,
+            self.source.schema(),
+            &self.source.entity_scope(entity),
+            entity,
+        )
+    }
+
+    /// The SHA-256 of the credential that reads `entity`.
+    fn credential_hash(&self, entity: &str) -> String {
+        gate::hex_sha256(&self.source.credential_fingerprint(entity))
+    }
+
+    fn is_verified(&self, entity: &str) -> bool {
+        gate::is_verified(
+            &self.root,
+            &self.entity_dir(entity),
+            &self.credential_hash(entity),
+        )
+    }
+
+    /// The configured entities, and those found through the API last time.
+    fn entities(&self) -> Vec<String> {
+        let mut list = self.source.entities();
+        if self.source.discovers_entities() {
+            for e in gate::discovered(&self.root, &self.connection) {
+                if !list.contains(&e) {
+                    list.push(e);
+                }
+            }
         }
-        Some(e) => {
-            lock(&FAILED_AT).insert(store.dir().to_path_buf(), (Instant::now(), e.to_string()));
-            Err(e)
+        list
+    }
+
+    /// The directories of the entities the connection shows: configured
+    /// (or found) and read by a credential shown to read them.
+    fn visible_dirs(&self) -> Vec<PathBuf> {
+        let mut dirs: Vec<PathBuf> = self
+            .entities()
+            .iter()
+            .filter(|e| self.is_verified(e))
+            .map(|e| self.entity_dir(e))
+            .collect();
+        dirs.sort();
+        dirs.dedup();
+        dirs
+    }
+
+    /// Whether `dir`'s newest table file is older than the refresh TTL (or
+    /// there is none).
+    fn stale(&self, dir: &Path) -> bool {
+        let ttl = self.source.refresh_ttl();
+        self.source
+            .tables()
+            .iter()
+            .filter_map(|t| std::fs::metadata(dir.join(format!("{t}.parquet"))).ok())
+            .filter_map(|m| m.modified().ok())
+            .max()
+            .is_none_or(|t| t.elapsed().map_or(true, |age| age >= ttl))
+    }
+
+    /// Whether a refresh has something to do: an entity to check or to
+    /// fetch, or the entities to find again.
+    fn due(&self) -> bool {
+        let ttl = self.source.refresh_ttl();
+        let find = self.source.discovers_entities()
+            && gate::discovered_at(&self.root, &self.connection)
+                .is_none_or(|t| t.elapsed().map_or(true, |age| age >= ttl));
+        find || self
+            .entities()
+            .iter()
+            .any(|e| !self.is_verified(e) || self.stale(&self.entity_dir(e)))
+    }
+
+    /// Takes over `entity`'s rows of the connection's directory of before,
+    /// once: per table its store does not have yet.
+    async fn adopt(&self, entity: &str, dir: &Path) -> Result<()> {
+        let legacy = &self.connection;
+        if !legacy.is_dir() || gate::adopted(&self.root, legacy).contains(entity) {
+            return Ok(());
+        }
+        let store = TableStore::for_entity(dir, entity);
+        let mut tables = Vec::new();
+        for table in self.source.tables() {
+            let old = legacy.join(format!("{table}.parquet"));
+            if !old.is_file() || store.has(table) {
+                continue;
+            }
+            let Some(condition) = self.source.legacy_rows(entity, table, legacy) else {
+                continue;
+            };
+            store.adopt(table, &old, &condition).await?;
+            tables.push(*table);
+        }
+        gate::record_adopted(&self.root, legacy, entity).map_err(store_error)?;
+        if !tables.is_empty() {
+            log::info!(
+                "{}: {entity}: {} taken over from the cache of before ({}, kept: delete it once every entity is taken over)",
+                self.source.service_name(),
+                tables.join(", "),
+                legacy.display()
+            );
+        }
+        Ok(())
+    }
+
+    /// Checks, takes over and fetches as `pass` says. A table or entity
+    /// that fails keeps its previous files and is logged; the others go
+    /// on. The error is the first failure.
+    async fn refresh(&self, pass: Pass) -> Result<()> {
+        let source = self.source;
+        let service = source.service_name();
+        source.begin_refresh();
+        let mut first: Option<DriverError> = None;
+        let mut entities = source.entities();
+        if source.discovers_entities() {
+            match source.discover_entities().await {
+                Ok(found) => {
+                    if let Err(e) = gate::record_discovered(&self.root, &self.connection, &found) {
+                        log::warn!("{service}: the entities found are not noted: {e}");
+                    }
+                    for e in found {
+                        if !entities.contains(&e) {
+                            entities.push(e);
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::warn!("{service}: the entities could not be listed, the last ones found stay: {e}");
+                    for e in gate::discovered(&self.root, &self.connection) {
+                        if !entities.contains(&e) {
+                            entities.push(e);
+                        }
+                    }
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        for entity in &entities {
+            let dir = self.entity_dir(entity);
+            if !self.is_verified(entity) {
+                match source.verify_entity(entity).await {
+                    Ok(()) => {
+                        let hash = self.credential_hash(entity);
+                        if let Err(e) = gate::record_verified(&self.root, &dir, &hash) {
+                            log::warn!("{service}: {entity}: the check is not noted: {e}");
+                            first.get_or_insert(store_error(e));
+                            continue;
+                        }
+                    }
+                    Err(e) => {
+                        log::warn!(
+                            "{service}: {entity}: its data stays hidden, this connection's credential \
+                             was not shown to read it: {e}"
+                        );
+                        first.get_or_insert(e);
+                        continue;
+                    }
+                }
+            }
+            if let Err(e) = self.adopt(entity, &dir).await {
+                log::warn!("{service}: {entity}: the cache of before is not taken over: {e}");
+            }
+            let claim = match pass {
+                Pass::Verify => continue,
+                Pass::Due if !self.stale(&dir) => continue,
+                Pass::Due => match claim_refresh(&dir) {
+                    Some(claim) => claim,
+                    None => continue,
+                },
+                Pass::All => claim_refresh_waiting(&dir).await,
+            };
+            let store = TableStore::for_entity(&dir, entity);
+            for table in source.tables() {
+                if let Err(e) = source.fetch(table, &store).await {
+                    log::warn!(
+                        "{service}: {}.{table} of {entity} not refreshed, the previous data stays: {e}",
+                        source.schema()
+                    );
+                    first.get_or_insert(e);
+                }
+            }
+            drop(claim);
+        }
+        match first {
+            None => {
+                lock(&FAILED_AT).remove(&self.connection);
+                Ok(())
+            }
+            Some(e) => {
+                lock(&FAILED_AT).insert(self.connection.clone(), (Instant::now(), e.to_string()));
+                Err(e)
+            }
         }
     }
 }
 
-/// An [`ApiSource`] served by DuckDB views over its Parquet files.
+/// The DuckDB of a driver: confined to `allowed` (the visible entities'
+/// directories), with a view per table over the files in `views`.
+struct Duck {
+    db: Arc<DuckDbDriver>,
+    allowed: Vec<PathBuf>,
+    views: std::collections::HashMap<&'static str, Vec<PathBuf>>,
+}
+
+/// `CREATE OR REPLACE VIEW` of `table` over `files`: each column as the
+/// table has it (null in a file without it, so a file written before a
+/// metric was added still reads); with no file, empty.
+fn view_sql(schema: &str, table: &str, columns: &[(&str, &str)], files: &[PathBuf]) -> String {
+    let typed: Vec<String> = columns
+        .iter()
+        .map(|(name, ty)| format!("CAST(NULL AS {ty}) AS {}", ident(name)))
+        .collect();
+    let empty = format!("SELECT {} WHERE false", typed.join(", "));
+    let body = if files.is_empty() {
+        empty
+    } else {
+        let cast: Vec<String> = columns
+            .iter()
+            .map(|(name, ty)| format!("TRY_CAST({0} AS {ty}) AS {0}", ident(name)))
+            .collect();
+        let list: Vec<String> = files
+            .iter()
+            .map(|f| literal(&f.to_string_lossy()))
+            .collect();
+        format!(
+            "SELECT {} FROM ({empty} UNION ALL BY NAME \
+             SELECT * FROM read_parquet([{}], union_by_name = true))",
+            cast.join(", "),
+            list.join(", ")
+        )
+    };
+    format!(
+        "CREATE OR REPLACE VIEW {}.{} AS {body}",
+        ident(schema),
+        ident(table)
+    )
+}
+
+/// An [`ApiSource`] served by DuckDB views over its entities' Parquet files.
 pub struct ApiDriver<S: ApiSource> {
     source: Arc<S>,
-    store: TableStore,
-    duck: DuckDbDriver,
-    /// The tables whose view reads their file; the others' views, once
-    /// made (`empty_views`), are empty.
-    views: tokio::sync::Mutex<HashSet<String>>,
-    empty_views: std::sync::atomic::AtomicBool,
-    /// Whether the DuckDB reads only this connection's cache directory
-    /// ([`Self::confine`]).
-    confined: std::sync::atomic::AtomicBool,
+    /// [`ApiSource::cache_dir`], absolute.
+    connection: PathBuf,
+    /// Made at the first query, and made again when the visible entities
+    /// change (its file access is locked once set).
+    duck: tokio::sync::Mutex<Option<Duck>>,
+    /// For [`Driver::to_generic_type`] (never opened).
+    types: DuckDbDriver,
     /// How long [`Driver::test_connection`] waits for the platform.
     probe_timeout: Duration,
 }
@@ -584,7 +973,7 @@ impl<S: ApiSource> std::fmt::Debug for ApiDriver<S> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiDriver")
             .field("schema", &self.source.schema())
-            .field("cache_dir", &self.store.dir())
+            .field("connection", &self.connection)
             .finish_non_exhaustive()
     }
 }
@@ -602,18 +991,16 @@ impl<S: ApiSource> ApiDriver<S> {
 
     /// The driver, with no refresh started until it is queried.
     pub fn idle(source: S) -> Result<Self> {
-        let duck = DuckDbDriver::new(DuckDbConfig::from_driver_config(
+        let types = DuckDbDriver::new(DuckDbConfig::from_driver_config(
             source.driver_config().clone(),
         ))?;
         let dir = source.cache_dir();
-        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        let connection = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         Ok(Self {
-            store: TableStore::new(dir),
+            connection,
             source: Arc::new(source),
-            duck,
-            views: tokio::sync::Mutex::new(HashSet::new()),
-            empty_views: std::sync::atomic::AtomicBool::new(false),
-            confined: std::sync::atomic::AtomicBool::new(false),
+            duck: tokio::sync::Mutex::new(None),
+            types,
             probe_timeout: API_PROBE_TIMEOUT,
         })
     }
@@ -624,11 +1011,15 @@ impl<S: ApiSource> ApiDriver<S> {
         self
     }
 
+    fn layout(&self) -> Layout<'_, S> {
+        Layout::new(&*self.source, &self.connection)
+    }
+
     /// The first error of the last refresh, when it failed (in this
     /// process, since the last refresh that succeeded).
     pub fn last_refresh_error(&self) -> Option<String> {
         lock(&FAILED_AT)
-            .get(self.store.dir())
+            .get(&self.connection)
             .map(|(_, error)| error.clone())
     }
 
@@ -636,32 +1027,41 @@ impl<S: ApiSource> ApiDriver<S> {
         &self.source
     }
 
-    pub fn store(&self) -> &TableStore {
-        &self.store
+    /// The connection's own directory ([`ApiSource::cache_dir`]): the
+    /// cache of before, if any.
+    pub fn connection_dir(&self) -> &Path {
+        &self.connection
     }
 
-    /// The modification time of the newest table file.
-    fn newest_file(&self) -> Option<SystemTime> {
-        self.source
-            .tables()
-            .iter()
-            .filter_map(|t| std::fs::metadata(self.store.parquet(t)).ok())
-            .filter_map(|m| m.modified().ok())
-            .max()
+    /// `entity`'s directory.
+    pub fn entity_dir(&self, entity: &str) -> PathBuf {
+        self.layout().entity_dir(entity)
     }
 
-    /// Whether the tables are due a refresh: the newest file is older than
-    /// the source's [`ApiSource::refresh_ttl`] (or there is none), and no refresh failed in
-    /// the last [`API_RETRY_AFTER`].
+    /// The store of `entity`'s rows.
+    pub fn entity_store(&self, entity: &str) -> TableStore {
+        TableStore::for_entity(self.entity_dir(entity), entity)
+    }
+
+    /// The entities whose rows the connection shows now.
+    pub fn visible_entities(&self) -> Vec<String> {
+        let layout = self.layout();
+        layout
+            .entities()
+            .into_iter()
+            .filter(|e| layout.is_verified(e))
+            .collect()
+    }
+
+    /// Whether a refresh is due: there is an entity to check, or one whose
+    /// newest file is older than the source's [`ApiSource::refresh_ttl`]
+    /// (or that has none), and no refresh failed in the last
+    /// [`API_RETRY_AFTER`].
     fn refresh_due(&self) -> bool {
-        let ttl = self.source.refresh_ttl();
-        let stale = self
-            .newest_file()
-            .is_none_or(|t| t.elapsed().map_or(true, |age| age >= ttl));
         let failed_recently = lock(&FAILED_AT)
-            .get(self.store.dir())
+            .get(&self.connection)
             .is_some_and(|(at, _)| at.elapsed() < API_RETRY_AFTER);
-        stale && !failed_recently
+        !failed_recently && self.layout().due()
     }
 
     /// Starts a background refresh when one is due and none is running.
@@ -669,138 +1069,167 @@ impl<S: ApiSource> ApiDriver<S> {
         if !self.refresh_due() {
             return;
         }
-        let Some(claim) = claim_refresh(self.store.dir()) else {
+        let Some(claim) = claim_refresh(&self.connection) else {
             return;
         };
         let source = self.source.clone();
-        let store = self.store.clone();
+        let connection = self.connection.clone();
         tokio::spawn(async move {
             let _claim = claim;
             // A task of its own, so a panic is logged like a failure.
-            let run = tokio::spawn(async move { refresh_tables(&*source, &store).await });
+            let run = tokio::spawn(async move {
+                Layout::new(&*source, &connection).refresh(Pass::Due).await
+            });
             if let Err(e) = run.await {
                 log::warn!("API refresh failed: {e}");
             }
         });
     }
 
-    /// Refreshes every table now, waiting for a refresh already running to
-    /// end first. The error is the first table's that failed; the tables
-    /// that did not fail are refreshed all the same.
+    /// Refreshes every entity's tables now (checking each credential not
+    /// yet shown to read its entity), waiting for a refresh already running
+    /// to end first. The error is the first failure; what did not fail is
+    /// refreshed all the same.
     pub async fn refresh_now(&self) -> Result<()> {
-        let claim = loop {
-            if let Some(claim) = claim_refresh(self.store.dir()) {
-                break claim;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        };
-        let result = refresh_tables(&*self.source, &self.store).await;
+        let claim = claim_refresh_waiting(&self.connection).await;
+        let result = self.layout().refresh(Pass::All).await;
         drop(claim);
         result
     }
 
-    async fn run(&self, sql: &str) -> Result<QueryResult> {
-        self.duck.query(sql, &[], &QueryOptions::default()).await
+    /// Checks now the credential of each entity it was not yet shown to
+    /// read (and takes over its rows of before), fetching nothing.
+    pub async fn verify_now(&self) -> Result<()> {
+        let claim = claim_refresh_waiting(&self.connection).await;
+        let result = self.layout().refresh(Pass::Verify).await;
+        drop(claim);
+        result
     }
 
-    /// Confines the DuckDB to this connection's cache directory before any
-    /// SQL of a model runs: `read_parquet`, `read_csv`, `ATTACH`, `COPY` and
-    /// the like of any other path fail (another connection's cache among
-    /// them), and the settings are locked so no SQL can lift that. Every
-    /// view reads a file of the directory, so the views keep working,
-    /// including after a refresh replaces their files.
-    async fn confine(&self) -> Result<()> {
-        let mut dir = self.store.dir().to_string_lossy().into_owned();
-        if !dir.ends_with(std::path::MAIN_SEPARATOR) {
-            dir.push(std::path::MAIN_SEPARATOR);
-        }
+    /// Confines `db` to `dirs` before any SQL of a model runs:
+    /// `read_parquet`, `read_csv`, `ATTACH`, `COPY` and the like of any
+    /// other path fail (another entity's, another connection's, any file),
+    /// and the settings are locked so no SQL can lift that.
+    async fn confine(&self, db: &DuckDbDriver, dirs: &[PathBuf]) -> Result<()> {
+        let run = |sql: &'static str| async move { db.query(sql, &[], &QueryOptions::default()).await };
         // Extensions load from DuckDB's own directory, which the
         // confinement closes: `parquet` (the views) is loaded first, and
         // `json` when it can be (a model's SQL may use it).
-        if self.run("LOAD parquet").await.is_err() {
-            self.run("INSTALL parquet")
+        if run("LOAD parquet").await.is_err() {
+            run("INSTALL parquet")
                 .await
-                .and(self.run("LOAD parquet").await)
+                .and(run("LOAD parquet").await)
                 .map_err(|e| store_error(format!("cannot load DuckDB's parquet extension: {e}")))?;
         }
-        if let Err(e) = self.run("LOAD json").await {
+        if let Err(e) = run("LOAD json").await {
             log::debug!("{}: DuckDB's json extension not loaded: {e}", self.source.service_name());
         }
+        let allowed: Vec<String> = dirs
+            .iter()
+            .map(|d| {
+                let mut dir = d.to_string_lossy().into_owned();
+                if !dir.ends_with(std::path::MAIN_SEPARATOR) {
+                    dir.push(std::path::MAIN_SEPARATOR);
+                }
+                literal(&dir)
+            })
+            .collect();
+        let list = if allowed.is_empty() {
+            "[]::VARCHAR[]".to_string()
+        } else {
+            format!("[{}]", allowed.join(", "))
+        };
         for sql in [
-            format!("SET allowed_directories = [{}]", literal(&dir)),
+            format!("SET allowed_directories = {list}"),
             "SET enable_external_access = false".to_string(),
             "SET lock_configuration = true".to_string(),
         ] {
-            self.run(&sql)
+            db.query(&sql, &[], &QueryOptions::default())
                 .await
-                .map_err(|e| store_error(format!("cannot confine DuckDB to its directory: {e}")))?;
+                .map_err(|e| store_error(format!("cannot confine DuckDB to its directories: {e}")))?;
         }
         Ok(())
     }
 
-    /// Starts a refresh when due, then makes every table's view: over its
-    /// file when it has one, else empty with the table's columns (until the
-    /// first refresh writes it, the tree lists it and a query answers no
-    /// rows). A view reads its file at each query, so a file replaced by a
-    /// refresh needs no new view.
-    async fn ensure_views(&self) -> Result<()> {
-        use std::sync::atomic::Ordering;
-        self.maybe_refresh();
-        let mut made = self.views.lock().await;
-        if !self.confined.load(Ordering::SeqCst) {
-            self.confine().await?;
-            self.confined.store(true, Ordering::SeqCst);
+    /// The DuckDB to answer with: confined to the directories of the
+    /// entities the connection shows now (made again when they change),
+    /// with a view per table over their files (an empty one, with the
+    /// table's columns, while none has a file). A view reads its files at
+    /// each query, so a file replaced by a refresh needs no new view.
+    /// With `refresh`, first starts a refresh when one is due.
+    async fn ensure_views(&self, refresh: bool) -> Result<Arc<DuckDbDriver>> {
+        if refresh {
+            self.maybe_refresh();
         }
+        let visible = self.layout().visible_dirs();
         let schema = self.source.schema();
-        let first = !self.empty_views.load(Ordering::SeqCst);
-        if first {
-            self.run(&format!("CREATE SCHEMA IF NOT EXISTS {}", ident(schema)))
-                .await?;
+        let mut guard = self.duck.lock().await;
+        if guard.as_ref().is_none_or(|d| d.allowed != visible) {
+            let db = DuckDbDriver::new(DuckDbConfig::from_driver_config(
+                self.source.driver_config().clone(),
+            ))?;
+            self.confine(&db, &visible).await?;
+            db.query(
+                &format!("CREATE SCHEMA IF NOT EXISTS {}", ident(schema)),
+                &[],
+                &QueryOptions::default(),
+            )
+            .await?;
+            *guard = Some(Duck {
+                db: Arc::new(db),
+                allowed: visible.clone(),
+                views: Default::default(),
+            });
         }
+        let Some(duck) = guard.as_mut() else {
+            return Err(store_error("no DuckDB"));
+        };
         for table in self.source.tables() {
-            if made.contains(*table) {
+            let columns = self.source.columns(table);
+            if columns.is_empty() {
                 continue;
             }
-            let parquet = self.store.parquet(table);
-            if !parquet.is_file() {
-                if first {
-                    let columns: Vec<String> = self
-                        .source
-                        .columns(table)
-                        .iter()
-                        .map(|(name, ty)| format!("CAST(NULL AS {ty}) AS {}", ident(name)))
-                        .collect();
-                    if columns.is_empty() {
+            let files: Vec<PathBuf> = visible
+                .iter()
+                .map(|d| d.join(format!("{table}.parquet")))
+                .filter(|f| f.is_file())
+                .collect();
+            if duck.views.get(table) == Some(&files) {
+                continue;
+            }
+            let made = duck
+                .db
+                .query(
+                    &view_sql(schema, table, &columns, &files),
+                    &[],
+                    &QueryOptions::default(),
+                )
+                .await;
+            match made {
+                Ok(_) => {
+                    duck.views.insert(table, files);
+                }
+                Err(e) => {
+                    log::warn!(
+                        "{}: {schema}.{table} cannot be read: {e}",
+                        self.source.service_name()
+                    );
+                    if duck.views.contains_key(table) {
                         continue;
                     }
-                    let view = format!(
-                        "CREATE OR REPLACE VIEW {}.{} AS SELECT {} WHERE false",
-                        ident(schema),
-                        ident(table),
-                        columns.join(", ")
-                    );
-                    self.run(&view).await?;
+                    // The table is listed all the same, empty.
+                    if duck
+                        .db
+                        .query(&view_sql(schema, table, &columns, &[]), &[], &QueryOptions::default())
+                        .await
+                        .is_ok()
+                    {
+                        duck.views.insert(table, Vec::new());
+                    }
                 }
-                continue;
-            }
-            let view = format!(
-                "CREATE OR REPLACE VIEW {}.{} AS SELECT * FROM read_parquet({})",
-                ident(schema),
-                ident(table),
-                literal(&parquet.to_string_lossy())
-            );
-            match self.run(&view).await {
-                Ok(_) => {
-                    made.insert(table.to_string());
-                }
-                Err(e) => log::warn!(
-                    "{}: {schema}.{table} cannot be read: {e}",
-                    self.source.service_name()
-                ),
             }
         }
-        self.empty_views.store(true, Ordering::SeqCst);
-        Ok(())
+        Ok(duck.db.clone())
     }
 }
 
@@ -836,7 +1265,8 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
     /// failed last refresh is a note, not a failure: the previous data
     /// still answers queries.
     async fn health_check(&self) -> Result<Option<String>> {
-        self.run("SELECT 1").await?;
+        let db = self.ensure_views(false).await?;
+        db.query("SELECT 1", &[], &QueryOptions::default()).await?;
         Ok(self
             .last_refresh_error()
             .map(|e| format!("the last refresh of {} failed, the previous data stays: {e}", self.source.schema())))
@@ -852,8 +1282,8 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
         params: &[Value],
         options: &QueryOptions,
     ) -> Result<QueryResult> {
-        self.ensure_views().await?;
-        self.duck.query(sql, params, options).await
+        let db = self.ensure_views(true).await?;
+        db.query(sql, params, options).await
     }
 
     async fn stream(
@@ -862,8 +1292,8 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
         params: &[Value],
         options: &StreamOptions,
     ) -> Result<StreamTableData> {
-        self.ensure_views().await?;
-        self.duck.stream(sql, params, options).await
+        let db = self.ensure_views(true).await?;
+        db.stream(sql, params, options).await
     }
 
     fn to_generic_type(
@@ -872,7 +1302,7 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
         precision: Option<i64>,
         scale: Option<i64>,
     ) -> GenericType {
-        self.duck.to_generic_type(db_type, precision, scale)
+        self.types.to_generic_type(db_type, precision, scale)
     }
 
     fn read_only(&self) -> bool {
@@ -887,9 +1317,8 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
     }
 
     async fn tables_schema(&self) -> Result<DatabaseStructure> {
-        self.ensure_views().await?;
-        let data = self
-            .duck
+        let db = self.ensure_views(true).await?;
+        let data = db
             .query(
                 &self.information_schema_query(),
                 &[],
@@ -900,9 +1329,15 @@ impl<S: ApiSource> Driver for ApiDriver<S> {
     }
 
     async fn release(&self) -> Result<()> {
-        self.duck.release().await
+        if let Some(duck) = self.duck.lock().await.take() {
+            duck.db.release().await?;
+        }
+        Ok(())
     }
 }
 
 #[cfg(all(test, any(feature = "ga4", feature = "youtube")))]
 mod tests;
+
+#[cfg(test)]
+mod gate_tests;

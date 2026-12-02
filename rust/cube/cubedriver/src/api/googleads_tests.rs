@@ -867,8 +867,9 @@ async fn googleads_resource_exhausted_is_retried() {
     let cache = scratch_dir();
     let driver = driver_for(&server.endpoint, &cache);
     driver.refresh_now().await.unwrap();
-    // 2 customers × (1 snapshot + 3 tables × 4 chunks), and the 2 refused.
-    assert_eq!(fake.calls().len(), 2 * (1 + 3 * 4) + 2);
+    // 2 customers × (the engine's check + 1 snapshot + 3 tables × 4
+    // chunks), and the 2 refused.
+    assert_eq!(fake.calls().len(), 2 * (1 + 1 + 3 * 4) + 2);
     assert_eq!(
         count(&driver, "SELECT count(*) FROM googleads.campaign_daily").await,
         364

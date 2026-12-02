@@ -249,8 +249,16 @@ impl Fake {
         self.fail.lock().unwrap().remove(entity);
     }
 
+    /// The calls, but the engine's one-day checks of an entity
+    /// (`day(2)` alone: no fetch window is that).
     fn calls(&self) -> Vec<Call> {
-        self.calls.lock().unwrap().clone()
+        self.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c.window != Some((day(2), day(2))))
+            .cloned()
+            .collect()
     }
 
     fn clear(&self) {

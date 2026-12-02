@@ -506,19 +506,7 @@ impl TikTokConfig {
             .to_string();
 
         let ads_fingerprint = access_token.as_deref().map(sha256_hex).unwrap_or_default();
-        let business_fingerprint = match &business_credential {
-            None => String::new(),
-            Some(BusinessCredential::Token(token)) => format!("token\0{}", sha256_hex(token)),
-            Some(BusinessCredential::Refresh {
-                app_id,
-                refresh_token,
-                ..
-            }) => format!(
-                "refresh\0{}\0{}",
-                sha256_hex(app_id),
-                sha256_hex(refresh_token)
-            ),
-        };
+        let business_fingerprint = business_fingerprint_of(business_credential.as_ref());
         let mut sorted = advertiser_ids.clone();
         sorted.sort();
         // The credentials only as SHA-256: another credential is never
@@ -545,6 +533,31 @@ impl TikTokConfig {
             cache_dir,
             secrets_dir,
         })
+    }
+}
+
+/// What identifies the business account's credential: its token, or its
+/// app and (configured) refresh token, as SHA-256.
+fn business_fingerprint_of(credential: Option<&BusinessCredential>) -> String {
+    match credential {
+        None => String::new(),
+        Some(BusinessCredential::Token(token)) => format!("token\0{}", sha256_hex(token)),
+        Some(BusinessCredential::Refresh {
+            app_id,
+            refresh_token,
+            ..
+        }) => format!(
+            "refresh\0{}\0{}",
+            sha256_hex(app_id),
+            sha256_hex(refresh_token)
+        ),
+    }
+}
+
+impl TikTokConfig {
+    /// [`business_fingerprint_of`] of the configured credential.
+    pub fn business_fingerprint(&self) -> String {
+        business_fingerprint_of(self.business_credential.as_ref())
     }
 }
 
@@ -1195,13 +1208,18 @@ impl TikTokSource {
     /// A snapshot of every entity: replaced whole when every entity
     /// answered; else the rows read are merged by key (an entity that
     /// failed keeps its last rows) and the first failure is the error.
-    async fn fetch_snapshot(&self, table: &str, store: &TableStore) -> Result<()> {
+    async fn fetch_snapshot(
+        &self,
+        table: &str,
+        entities: &[String],
+        store: &TableStore,
+    ) -> Result<()> {
         let columns = columns_of(table);
         let mut rows = Vec::new();
         let mut failed = Vec::new();
         let keys: &[&str] = match table {
             "advertisers" => {
-                for adv in &self.config.advertiser_ids {
+                for adv in entities {
                     match self.advertiser_row(adv).await {
                         Ok(row) => rows.push(row),
                         Err(e) => failed.push((format!("advertiser {adv}"), e)),
@@ -1210,7 +1228,7 @@ impl TikTokSource {
                 &["advertiser_id"]
             }
             "campaigns" => {
-                for adv in &self.config.advertiser_ids {
+                for adv in entities {
                     match self.campaign_rows(adv).await {
                         Ok(mine) => rows.extend(mine),
                         Err(e) => failed.push((format!("advertiser {adv}"), e)),
@@ -1219,7 +1237,7 @@ impl TikTokSource {
                 &["advertiser_id", "campaign_id"]
             }
             _ => {
-                for business in self.config.business_id.iter() {
+                for business in entities {
                     match self.video_rows(business).await {
                         Ok(mine) => rows.extend(mine),
                         Err(e) => failed.push((format!("account {business}"), e)),
@@ -1282,11 +1300,18 @@ impl ApiSource for TikTokSource {
 
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()> {
         let business: Vec<String> = self.config.business_id.iter().cloned().collect();
-        let entities = match table {
-            "advertisers" | "campaigns" | "ad_daily" => self.config.advertiser_ids.clone(),
-            "account_daily" | "videos" => business,
+        let (kind, entities) = match table {
+            "advertisers" | "campaigns" | "ad_daily" => {
+                (ADVERTISER, self.config.advertiser_ids.clone())
+            }
+            "account_daily" | "videos" => (BUSINESS, business),
             _ => return Err(DriverError::Config(format!("TikTok has no table {table}"))),
         };
+        // The entities of the store.
+        let entities: Vec<String> = entities
+            .into_iter()
+            .filter(|id| store.is_for(&format!("{kind}:{id}")))
+            .collect();
         // A kind that is not configured: its tables stay empty.
         if entities.is_empty() {
             return Ok(());
@@ -1301,7 +1326,7 @@ impl ApiSource for TikTokSource {
         match table {
             "ad_daily" => self.fetch_daily(Daily::Ads, &entities, store).await,
             "account_daily" => self.fetch_daily(Daily::Account, &entities, store).await,
-            _ => self.fetch_snapshot(table, store).await,
+            _ => self.fetch_snapshot(table, &entities, store).await,
         }
     }
 
@@ -1309,20 +1334,14 @@ impl ApiSource for TikTokSource {
     /// fails is the error.
     async fn probe(&self) -> Result<()> {
         for adv in &self.config.advertiser_ids {
-            let ids = json_list(&[adv.as_str()]);
-            self.get(Daily::Ads, "/advertiser/info/", &[("advertiser_ids", &ids)])
+            self.lookup_advertiser(adv)
                 .await
                 .map_err(|message| failure(vec![(format!("advertiser {adv}"), message)]))?;
         }
         if let Some(business) = &self.config.business_id {
-            let fields = json_list(&["username", "display_name"]);
-            self.get(
-                Daily::Account,
-                "/business/get/",
-                &[("business_id", business), ("fields", &fields)],
-            )
-            .await
-            .map_err(|message| failure(vec![(format!("account {business}"), message)]))?;
+            self.lookup_business(business)
+                .await
+                .map_err(|message| failure(vec![(format!("account {business}"), message)]))?;
         }
         Ok(())
     }
@@ -1333,6 +1352,109 @@ impl ApiSource for TikTokSource {
 
     fn cache_dir(&self) -> &Path {
         &self.config.cache_dir
+    }
+
+    /// `advertiser:<id>` and `business:<id>`.
+    fn entities(&self) -> Vec<String> {
+        self.config
+            .advertiser_ids
+            .iter()
+            .map(|id| format!("{ADVERTISER}:{id}"))
+            .chain(
+                self.config
+                    .business_id
+                    .iter()
+                    .map(|id| format!("{BUSINESS}:{id}")),
+            )
+            .collect()
+    }
+
+    /// The advertiser's `advertiser/info/` (it must list the advertiser:
+    /// TikTok leaves out the ones the token may not read), or the account's
+    /// `business/get/`.
+    async fn verify_entity(&self, entity: &str) -> Result<()> {
+        let quiet = |label: &str, id: &str, message: String| DriverError::Connection {
+            pool_name: POOL.to_string(),
+            message: format!("{label} {id}: {message}"),
+        };
+        match entity.split_once(':') {
+            Some((ADVERTISER, id)) => self
+                .lookup_advertiser(id)
+                .await
+                .map_err(|m| quiet("advertiser", id, m)),
+            Some((BUSINESS, id)) => self
+                .lookup_business(id)
+                .await
+                .map_err(|m| quiet("account", id, m)),
+            _ => Err(DriverError::Config(format!("TikTok has no entity {entity}"))),
+        }
+    }
+
+    /// The Marketing API token of an advertiser; the account's token, or
+    /// its app and first refresh token, of the account (all as SHA-256).
+    fn credential_fingerprint(&self, entity: &str) -> String {
+        if entity.starts_with(BUSINESS) {
+            self.config.business_fingerprint()
+        } else {
+            self.config
+                .access_token
+                .as_deref()
+                .map(sha256_hex)
+                .unwrap_or_default()
+        }
+    }
+
+    fn entity_scope(&self, _entity: &str) -> String {
+        self.config.api_url.clone()
+    }
+
+    fn legacy_rows(&self, entity: &str, table: &str, _legacy: &Path) -> Option<String> {
+        let (kind, id) = entity.split_once(':')?;
+        let column = match (kind, table) {
+            (ADVERTISER, "advertisers" | "campaigns" | "ad_daily") => "advertiser_id",
+            (BUSINESS, "account_daily" | "videos") => "business_id",
+            _ => return None,
+        };
+        Some(format!(
+            "CAST(o.{column} AS VARCHAR) = {}",
+            super::literal(id)
+        ))
+    }
+}
+
+/// The kinds of entity, as their ids start.
+const ADVERTISER: &str = "advertiser";
+const BUSINESS: &str = "business";
+
+impl TikTokSource {
+    /// `advertiser/info/` of `advertiser`, which must list it.
+    async fn lookup_advertiser(&self, advertiser: &str) -> std::result::Result<(), String> {
+        let ids = json_list(&[advertiser]);
+        let data = self
+            .get(Daily::Ads, "/advertiser/info/", &[("advertiser_ids", &ids)])
+            .await?;
+        let listed = data["list"].as_array().into_iter().flatten().any(|a| {
+            text(&a["advertiser_id"]).as_str() == Some(advertiser)
+        });
+        if listed {
+            Ok(())
+        } else {
+            Err(format!(
+                "{SERVICE}: the token may not read advertiser {advertiser}"
+            ))
+        }
+    }
+
+    /// `business/get/` of the account.
+    async fn lookup_business(&self, business: &str) -> std::result::Result<(), String> {
+        let fields = json_list(&["username", "display_name"]);
+        self.get(
+            Daily::Account,
+            "/business/get/",
+            &[("business_id", business), ("fields", &fields)],
+        )
+        .await
+        .map(drop)
     }
 }
 

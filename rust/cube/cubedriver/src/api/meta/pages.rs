@@ -217,8 +217,9 @@ impl MetaConfig {
             "CUBEJS_DB_META_API_VERSION",
             read("CUBEJS_DB_META_API_VERSION")?.as_deref(),
         )?;
-        // The metric lists are the tables' columns: another list is another
-        // cache (a file never has columns its table no longer lists).
+        // The connection's own directory (the cache of before was named
+        // by all of this); the data is kept per page, whatever the metric
+        // lists (a metric added is a column null in older rows).
         let cache_dir = connection_cache_dir(
             &cache_root(env),
             &format!(
@@ -377,6 +378,28 @@ impl MetaSource {
         Ok(pages)
     }
 
+    /// [`Self::pages`] of the entities `store` holds.
+    async fn pages_for(&self, store: &TableStore) -> Result<Arc<Pages>> {
+        let pages = self.pages().await?;
+        if store.entity().is_none() {
+            return Ok(pages);
+        }
+        Ok(Arc::new(Pages {
+            found: pages
+                .found
+                .iter()
+                .filter(|p| store.is_for(&p.id))
+                .cloned()
+                .collect(),
+            failed: pages
+                .failed
+                .iter()
+                .filter(|(id, _)| store.is_for(id))
+                .cloned()
+                .collect(),
+        }))
+    }
+
     fn token_of<'a>(&'a self, page: &'a Page) -> &'a str {
         page.token.as_deref().unwrap_or(&self.config.access_token)
     }
@@ -402,14 +425,14 @@ impl MetaSource {
     }
 
     async fn fetch_pages(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
-        let pages = self.pages().await?;
+        let pages = self.pages_for(store).await?;
         let rows = pages.found.iter().map(|p| p.row.clone()).collect();
         self.store_snapshot(store, "pages", columns, rows, pages.failed.clone())
             .await
     }
 
     async fn fetch_ig_accounts(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
-        let pages = self.pages().await?;
+        let pages = self.pages_for(store).await?;
         let mut failed = pages.failed.clone();
         let mut rows = Vec::new();
         for page in &pages.found {
@@ -563,7 +586,7 @@ impl MetaSource {
     }
 
     async fn fetch_page_daily(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
-        let pages = self.pages().await?;
+        let pages = self.pages_for(store).await?;
         let newest = store.max_date_by("page_daily", "date", "page_id").await?;
         let mut failed = pages.failed.clone();
         let mut warned = HashSet::new();
@@ -589,7 +612,7 @@ impl MetaSource {
     }
 
     async fn fetch_ig_daily(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
-        let pages = self.pages().await?;
+        let pages = self.pages_for(store).await?;
         let newest = store.max_date_by("ig_daily", "date", "ig_user_id").await?;
         let mut failed = pages.failed.clone();
         let mut warned = HashSet::new();
@@ -618,7 +641,7 @@ impl MetaSource {
     /// Each page's posts created in the last `days` days, with their
     /// reaction, comment and share counts; merged by id page by page.
     async fn fetch_posts(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
-        let pages = self.pages().await?;
+        let pages = self.pages_for(store).await?;
         let mut failed = pages.failed.clone();
         let since = unix_day(self.floor());
         for page in &pages.found {
@@ -674,7 +697,7 @@ impl MetaSource {
     /// first: the listing stops at the first older one), with their
     /// insights; merged by id account by account.
     async fn fetch_ig_media(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
-        let pages = self.pages().await?;
+        let pages = self.pages_for(store).await?;
         let mut failed = pages.failed.clone();
         let floor = self.floor();
         let metrics = &self.config.ig_media_metrics;
@@ -905,6 +928,85 @@ impl ApiSource for MetaSource {
 
     fn cache_dir(&self) -> &Path {
         &self.config.cache_dir
+    }
+
+    /// The configured pages (none: those of `/me/accounts`, found at each
+    /// refresh).
+    fn entities(&self) -> Vec<String> {
+        self.config.page_ids.clone()
+    }
+
+    fn discovers_entities(&self) -> bool {
+        self.config.page_ids.is_empty()
+    }
+
+    async fn discover_entities(&self) -> Result<Vec<String>> {
+        Ok(self.pages().await?.found.iter().map(|p| p.id.clone()).collect())
+    }
+
+    /// The page read with its own page token (`/{page-id}?fields=id`): only
+    /// a token that manages the page gets one. Its Instagram account is
+    /// stored with it.
+    async fn verify_entity(&self, page_id: &str) -> Result<()> {
+        let pages = self.pages().await?;
+        let Some(page) = pages.found.iter().find(|p| p.id == page_id) else {
+            let why = pages
+                .failed
+                .iter()
+                .find(|(id, _)| id == page_id)
+                .map(|(_, e)| e.clone())
+                .unwrap_or_else(|| format!("Meta: page {page_id} is not among the token's pages"));
+            return Err(DriverError::Connection {
+                pool_name: "meta".to_string(),
+                message: why,
+            });
+        };
+        self.graph
+            .get(page_id, &[("fields", "id")], self.token_of(page))
+            .await?;
+        Ok(())
+    }
+
+    /// The pages are looked up again for each refresh (a lookup that
+    /// failed is not kept for the next).
+    fn begin_refresh(&self) {
+        if let Ok(mut cached) = self.pages.try_lock() {
+            *cached = None;
+        }
+    }
+
+    fn credential_fingerprint(&self, _page_id: &str) -> String {
+        token_fingerprint(&self.config.access_token)
+    }
+
+    /// The API's URL: the metric lists are not part of it (a metric added
+    /// is a new column, null in the rows stored before).
+    fn entity_scope(&self, _page_id: &str) -> String {
+        self.config.api_url.clone()
+    }
+
+    fn legacy_rows(&self, page_id: &str, table: &str, legacy: &Path) -> Option<String> {
+        let id = crate::api::literal(page_id);
+        Some(match table {
+            "pages" => format!("CAST(o.id AS VARCHAR) = {id}"),
+            "page_daily" | "page_posts" | "ig_accounts" => {
+                format!("CAST(o.page_id AS VARCHAR) = {id}")
+            }
+            // Instagram rows by the account of the page, from the old
+            // `ig_accounts`.
+            "ig_daily" | "ig_media" => {
+                let accounts = legacy.join("ig_accounts.parquet");
+                if !accounts.is_file() {
+                    return None;
+                }
+                format!(
+                    "CAST(o.ig_user_id AS VARCHAR) IN (SELECT CAST(a.id AS VARCHAR) FROM read_parquet({}) a \
+                     WHERE CAST(a.page_id AS VARCHAR) = {id})",
+                    crate::api::literal(&accounts.to_string_lossy())
+                )
+            }
+            _ => return None,
+        })
     }
 }
 

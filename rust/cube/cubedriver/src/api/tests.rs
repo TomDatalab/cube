@@ -30,6 +30,11 @@ fn dates() -> Vec<String> {
         .collect()
 }
 
+/// The store of `driver`'s first entity.
+fn store_of<S: ApiSource>(driver: &ApiDriver<S>) -> TableStore {
+    driver.entity_store(&driver.source().entities()[0])
+}
+
 /// `dates()[i]` as `YYYY-MM-DD`.
 fn iso(i: usize) -> String {
     let d = &dates()[i];
@@ -218,6 +223,8 @@ fn report_requests(server: &MockServer) -> Vec<Value> {
         .into_iter()
         .filter(|r| r.target.ends_with(":runReport"))
         .map(|r| r.json())
+        // Not the engine's check of the property (a one-row report).
+        .filter(|b| b.get("orderBys").is_some())
         .collect()
 }
 
@@ -453,7 +460,7 @@ async fn ga4_failed_refresh_keeps_previous() {
     let cache = scratch_dir();
     let driver = driver(&server.endpoint, &cache);
     driver.refresh_now().await.unwrap();
-    let file = driver.store().parquet("daily");
+    let file = store_of(&driver).parquet("daily");
     let before = std::fs::read(&file).unwrap();
 
     fake.phase.store(2, Ordering::SeqCst);
@@ -464,7 +471,7 @@ async fn ga4_failed_refresh_keeps_previous() {
         150
     );
     // No temp file is left behind.
-    let leftovers: Vec<_> = std::fs::read_dir(driver.store().dir())
+    let leftovers: Vec<_> = std::fs::read_dir(store_of(&driver).dir())
         .unwrap()
         .filter_map(|e| e.ok())
         .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
@@ -544,7 +551,7 @@ async fn ga4_first_query_starts_a_background_refresh() {
     loop {
         let rows = as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.daily").await);
         let pages = as_i64(&scalar(&driver, "SELECT count(*) FROM ga4.pages").await);
-        if rows == 5 && pages == 25 && !lock(&REFRESHING).contains(driver.store().dir()) {
+        if rows == 5 && pages == 25 && !lock(&REFRESHING).contains(driver.connection_dir()) {
             break;
         }
         assert!(
@@ -886,7 +893,7 @@ async fn the_factory_builds_ga4() {
 #[cfg(feature = "ga4")]
 async fn wait_for_first_refresh(driver: &ApiDriver<Ga4Source>) {
     let deadline = Instant::now() + Duration::from_secs(30);
-    while !(driver.store().has("devices") && !lock(&REFRESHING).contains(driver.store().dir())) {
+    while !(store_of(&driver).has("devices") && !lock(&REFRESHING).contains(driver.connection_dir())) {
         assert!(Instant::now() < deadline, "the first refresh never ended");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
@@ -915,10 +922,10 @@ async fn ga4_test_connection_starts_the_first_refresh() {
     let server = serve(Fake::new()).await;
     let cache = scratch_dir();
     let driver = driver(&server.endpoint, &cache);
-    assert!(!driver.store().has("daily"));
+    assert!(!store_of(&driver).has("daily"));
     driver.test_connection().await.unwrap();
     wait_for_first_refresh(&driver).await;
-    assert!(TABLES_ALL.iter().all(|t| driver.store().has(t)));
+    assert!(TABLES_ALL.iter().all(|t| store_of(&driver).has(t)));
     driver.release().await.unwrap();
     let _ = std::fs::remove_dir_all(&cache);
 }
@@ -951,8 +958,7 @@ async fn ga4_idle_connection_catches_up_from_its_newest_date() {
         r.extend(std::iter::repeat_n(json!("1"), columns.len() - 1));
         r
     };
-    driver
-        .store()
+    store_of(&driver)
         .write("daily", &columns, vec![row(day(12)), row(day(10))])
         .await
         .unwrap();
@@ -1146,11 +1152,11 @@ async fn ga4_duckdb_reads_only_its_own_cache_dir() {
     let b = driver(&server.endpoint, &cache_b);
     a.refresh_now().await.unwrap();
     b.refresh_now().await.unwrap();
-    let theirs = a.store().parquet("daily");
+    let theirs = store_of(&a).parquet("daily");
     assert!(theirs.is_file());
-    let b_dir = b.store().dir().to_string_lossy().to_string();
-    let a_dir_name = a.store().dir().file_name().unwrap().to_string_lossy().to_string();
-    let a_root = a.store().dir().parent().unwrap().to_string_lossy().to_string();
+    let b_dir = store_of(&b).dir().to_string_lossy().to_string();
+    let a_dir_name = store_of(&a).dir().file_name().unwrap().to_string_lossy().to_string();
+    let a_root = store_of(&a).dir().parent().unwrap().to_string_lossy().to_string();
     let csv = cache_b.join("other.csv");
     std::fs::write(&csv, "x\n1\n").unwrap();
 
@@ -1158,7 +1164,7 @@ async fn ga4_duckdb_reads_only_its_own_cache_dir() {
         format!("SELECT count(*) FROM read_parquet('{}')", theirs.display()),
         format!("SELECT count(*) FROM read_parquet('{a_root}/*/daily.parquet')"),
         format!(
-            "SELECT count(*) FROM read_parquet('{b_dir}/../../{}/{a_dir_name}/daily.parquet')",
+            "SELECT count(*) FROM read_parquet('{b_dir}/../../../{}/entities/{a_dir_name}/daily.parquet')",
             cache_a.file_name().unwrap().to_string_lossy()
         ),
         format!("SELECT count(*) FROM read_csv('{}')", csv.display()),
@@ -1195,7 +1201,7 @@ async fn ga4_duckdb_reads_only_its_own_cache_dir() {
     // Its own file by path is allowed.
     let own = format!(
         "SELECT count(*) FROM read_parquet('{}')",
-        b.store().parquet("daily").display()
+        store_of(&b).parquet("daily").display()
     );
     assert_eq!(as_i64(&scalar(&b, &own).await), 5);
     a.release().await.unwrap();
@@ -1311,7 +1317,13 @@ mod youtube {
                 if request.header("authorization") != Some(&format!("Bearer {YT_ACCESS_TOKEN}")) {
                     return Self::error(401, "no token");
                 }
-                assert_eq!(query["ids"], "channel==MINE");
+                // The token owner's channel, or the configured channel
+                // whose Analytics the engine found the token reads.
+                assert!(
+                    query["ids"] == "channel==MINE" || query["ids"] == format!("channel=={CHANNEL}"),
+                    "{}",
+                    query["ids"]
+                );
                 if query["dimensions"] == "video" {
                     assert_eq!(query["sort"], "-views");
                     assert_eq!(query["maxResults"], "200");
@@ -1499,7 +1511,23 @@ mod youtube {
             .into_iter()
             .filter(|r| path_of(&r.target) == path)
             .map(|r| query_of(&r.target))
+            .filter(|q| !is_check(q))
             .collect()
+    }
+
+    /// The engine's check of an entity: a channel listed by id alone, or a
+    /// one-day Analytics report of a named channel.
+    fn is_check(q: &HashMap<String, String>) -> bool {
+        let one = |k: &str| q.get(k).map(String::as_str);
+        let channel_check = one("part") == Some("id") && one("maxResults") == Some("1");
+        let day = |k: &str| {
+            one(k).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok())
+        };
+        let analytics_check = one("ids").is_some_and(|ids| ids != "channel==MINE")
+            && one("dimensions") == Some("day")
+            && one("filters").is_none()
+            && matches!((day("startDate"), day("endDate")), (Some(s), Some(e)) if e - s == chrono::Duration::days(1));
+        channel_check || analytics_check
     }
 
     fn assert_no_secret(text: &str) {
@@ -1736,7 +1764,8 @@ mod youtube {
         assert_eq!(top[0]["endDate"], day0().format("%Y-%m-%d").to_string());
         assert_eq!(reports.len(), 3);
         for q in &reports {
-            assert_eq!(q["ids"], "channel==MINE");
+            // The channel the token was found to read.
+            assert_eq!(q["ids"], format!("channel=={CHANNEL}"));
             assert_eq!(q["metrics"], METRICS);
             assert_eq!(q["dimensions"], "day");
             assert_eq!(q["endDate"], day0().format("%Y-%m-%d").to_string());
@@ -1896,7 +1925,9 @@ mod youtube {
         assert_eq!(video_rows(&driver, "vid0002").await.0, 26);
 
         // Every video failing: the table fails, its previous file stays.
-        let file = driver.store().parquet("video_daily");
+        let file = driver
+            .entity_store(&format!("analytics:{CHANNEL}"))
+            .parquet("video_daily");
         let bytes = std::fs::read(&file).unwrap();
         *lock(&fake.active) = Some(vec![1]);
         *lock(&fake.failing) = Some(("vid0001".to_string(), 500));
@@ -2135,7 +2166,7 @@ mod youtube {
         assert_no_secret(&format!("{source:?}"));
         let driver = ApiDriver::idle(source).unwrap();
         assert_no_secret(&format!("{driver:?}"));
-        let path = driver.store().dir().to_string_lossy().to_string();
+        let path = store_of(&driver).dir().to_string_lossy().to_string();
         assert_no_secret(&path);
     }
 

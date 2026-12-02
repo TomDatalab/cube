@@ -343,6 +343,28 @@ impl MetaAdsSource {
         Ok(accounts)
     }
 
+    /// [`Self::accounts`] of the entities `store` holds.
+    async fn accounts_for(&self, store: &TableStore) -> Result<Arc<Accounts>> {
+        let accounts = self.accounts().await?;
+        if store.entity().is_none() {
+            return Ok(accounts);
+        }
+        Ok(Arc::new(Accounts {
+            found: accounts
+                .found
+                .iter()
+                .filter(|a| store.is_for(&a.id))
+                .cloned()
+                .collect(),
+            failed: accounts
+                .failed
+                .iter()
+                .filter(|(id, _)| store.is_for(id))
+                .cloned()
+                .collect(),
+        }))
+    }
+
     /// A snapshot of every account's `edge` (`campaigns`, `adsets`, `ads`):
     /// replaced whole when every account answered; else the rows read are
     /// merged by id (an account that failed keeps its last rows) and the
@@ -357,7 +379,7 @@ impl MetaAdsSource {
         fields: &str,
         row: impl Fn(&Account, &Value) -> Vec<Value>,
     ) -> Result<()> {
-        let accounts = self.accounts().await?;
+        let accounts = self.accounts_for(store).await?;
         let mut failed = accounts.failed.clone();
         let mut rows = Vec::new();
         for account in &accounts.found {
@@ -392,7 +414,7 @@ impl MetaAdsSource {
     /// today, [`super::CHUNK_DAYS`] days per call, each chunk replacing
     /// that account's rows of its dates before the next is asked for.
     async fn fetch_insights(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
-        let accounts = self.accounts().await?;
+        let accounts = self.accounts_for(store).await?;
         let newest = store
             .max_date_by("insights_daily", "date", "account_id")
             .await?;
@@ -654,6 +676,69 @@ impl ApiSource for MetaAdsSource {
 
     fn cache_dir(&self) -> &Path {
         &self.config.cache_dir
+    }
+
+    /// The configured accounts (`act_…`; none: those of `/me/adaccounts`,
+    /// found at each refresh).
+    fn entities(&self) -> Vec<String> {
+        self.config.account_ids.clone()
+    }
+
+    fn discovers_entities(&self) -> bool {
+        self.config.account_ids.is_empty()
+    }
+
+    async fn discover_entities(&self) -> Result<Vec<String>> {
+        Ok(self
+            .accounts()
+            .await?
+            .found
+            .iter()
+            .map(|a| a.id.clone())
+            .collect())
+    }
+
+    /// The account read with the token (`/{act_id}?fields=id`): only a
+    /// token with access to it gets it.
+    async fn verify_entity(&self, account: &str) -> Result<()> {
+        self.graph
+            .get(account, &[("fields", "id")], &self.config.access_token)
+            .await?;
+        Ok(())
+    }
+
+    /// The accounts are looked up again for each refresh (a lookup that
+    /// failed is not kept for the next).
+    fn begin_refresh(&self) {
+        if let Ok(mut cached) = self.accounts.try_lock() {
+            *cached = None;
+        }
+    }
+
+    fn credential_fingerprint(&self, _account: &str) -> String {
+        token_fingerprint(&self.config.access_token)
+    }
+
+    /// The API's URL and the conversion actions (they make the
+    /// `conversions` stored: other actions start another history).
+    fn entity_scope(&self, _account: &str) -> String {
+        format!(
+            "{}\0{}",
+            self.config.api_url,
+            self.config.conversion_actions.join(",")
+        )
+    }
+
+    fn legacy_rows(&self, account: &str, table: &str, _legacy: &Path) -> Option<String> {
+        if !TABLES.contains(&table) {
+            return None;
+        }
+        let digits = account.strip_prefix("act_").unwrap_or(account);
+        Some(format!(
+            "CAST(o.account_id AS VARCHAR) IN ({}, {})",
+            crate::api::literal(digits),
+            crate::api::literal(account)
+        ))
     }
 }
 

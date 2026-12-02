@@ -16,10 +16,12 @@
 //! from the channel's creation (at most [`ANALYTICS_FIRST_DAYS`] days) the
 //! first time, then from [`ANALYTICS_REFRESH_DAYS`] days before the newest
 //! day stored, replacing those days (so days with no refresh leave no gap).
-//! Analytics reports are of the channel that owns the refresh token
-//! (`ids=channel==MINE`). Analytics data changes once a day, so the two
-//! Analytics tables are fetched at most once a day. The public tables are
-//! fetched at most every [`PUBLIC_REFRESH`] (the Data API's daily quota of
+//! Analytics reports are of the first configured channel whose Analytics
+//! the refresh token reads (`ids=channel==<id>`, found at each refresh):
+//! they are stored apart from the public tables (entity `analytics:<id>`),
+//! so an API key that reads a channel's public data never sees them.
+//! Analytics data changes once a day, so the two Analytics tables are
+//! fetched at most once a day. The public tables are fetched at most every [`PUBLIC_REFRESH`] (the Data API's daily quota of
 //! 10 000 units is the project's, shared with every other use), and
 //! `video_stats` also on the first refresh of a new day, so it keeps one row
 //! per video and day. `video_daily` asks only for the videos with views in
@@ -413,7 +415,8 @@ impl From<DriverError> for ApiError {
 type VideoAnswer = std::result::Result<Vec<Vec<Value>>, ApiError>;
 
 /// A list fetched for one table and reused by the next ones for a while.
-type Memo = tokio::sync::Mutex<Option<(Instant, Arc<Vec<Value>>)>>;
+/// A list read, when, and in which refresh ([`YoutubeSource::generation`]).
+type Memo = tokio::sync::Mutex<Option<(Instant, u64, Arc<Vec<Value>>)>>;
 
 /// The YouTube APIs as an [`ApiSource`].
 pub struct YoutubeSource {
@@ -424,6 +427,9 @@ pub struct YoutubeSource {
     channels: Memo,
     /// `videos.list` items of their uploads.
     videos: Memo,
+    /// The refresh being run (one per [`ApiSource::begin_refresh`]): a
+    /// `fresh` list is read once per refresh, shared by its channels.
+    generation: std::sync::atomic::AtomicU64,
     /// The day of collection, when set (tests); else [`Self::now`]'s day.
     today: std::sync::Mutex<Option<NaiveDate>>,
     /// The time, when set (tests); else the clock's.
@@ -459,6 +465,7 @@ impl YoutubeSource {
             token,
             channels: Memo::default(),
             videos: Memo::default(),
+            generation: std::sync::atomic::AtomicU64::new(0),
             today: std::sync::Mutex::new(None),
             now: std::sync::Mutex::new(None),
         }
@@ -533,11 +540,11 @@ impl YoutubeSource {
     }
 
     /// The configured channels' `channels.list` items, fetched again when
-    /// `fresh` or older than [`REUSE_FOR`].
+    /// older than [`REUSE_FOR`] or, `fresh`, read in an earlier refresh.
     async fn channel_items(&self, fresh: bool) -> Result<Arc<Vec<Value>>> {
         let mut memo = self.channels.lock().await;
-        if let Some((at, items)) = memo.as_ref() {
-            if !fresh && at.elapsed() < REUSE_FOR {
+        if let Some((at, generation, items)) = memo.as_ref() {
+            if self.reusable(*at, *generation, fresh) {
                 return Ok(items.clone());
             }
         }
@@ -557,16 +564,16 @@ impl YoutubeSource {
             items.extend(answer["items"].as_array().cloned().unwrap_or_default());
         }
         let items = Arc::new(items);
-        *memo = Some((Instant::now(), items.clone()));
+        *memo = Some((Instant::now(), self.generation(), items.clone()));
         Ok(items)
     }
 
-    /// Every uploaded video's `videos.list` item, fetched again when `fresh`
-    /// or older than [`REUSE_FOR`].
+    /// Every uploaded video's `videos.list` item, fetched again when older
+    /// than [`REUSE_FOR`] or, `fresh`, read in an earlier refresh.
     async fn video_items(&self, fresh: bool) -> Result<Arc<Vec<Value>>> {
         let mut memo = self.videos.lock().await;
-        if let Some((at, items)) = memo.as_ref() {
-            if !fresh && at.elapsed() < REUSE_FOR {
+        if let Some((at, generation, items)) = memo.as_ref() {
+            if self.reusable(*at, *generation, fresh) {
                 return Ok(items.clone());
             }
         }
@@ -620,13 +627,17 @@ impl YoutubeSource {
             items.extend(answer["items"].as_array().cloned().unwrap_or_default());
         }
         let items = Arc::new(items);
-        *memo = Some((Instant::now(), items.clone()));
+        *memo = Some((Instant::now(), self.generation(), items.clone()));
         Ok(items)
     }
 
-    /// One Analytics `reports` call of the token owner's channel
-    /// (`ids=channel==MINE`) with `query` besides.
-    async fn analytics(&self, query: &[(&str, &str)]) -> std::result::Result<Value, ApiError> {
+    /// One Analytics `reports` call of `channel` (`None`: the token
+    /// owner's, `ids=channel==MINE`) with `query` besides.
+    async fn analytics(
+        &self,
+        channel: Option<&str>,
+        query: &[(&str, &str)],
+    ) -> std::result::Result<Value, ApiError> {
         let token = self
             .token
             .as_ref()
@@ -639,23 +650,29 @@ impl YoutubeSource {
             .access_token()
             .await?;
         let url = format!("{}/v2/reports", self.config.analytics_url);
+        let ids = format!("channel=={}", channel.unwrap_or("MINE"));
         let request = self
             .client
             .get(&url)
             .bearer_auth(token)
-            .query(&[("ids", "channel==MINE")])
+            .query(&[("ids", ids.as_str())])
             .query(query);
         self.send_checked(request, "YouTube Analytics").await
     }
 
     /// The videos of the token owner's channel with views from `start` to
     /// `end`: one "top videos" report, the [`TOP_VIDEOS`] most viewed.
-    async fn active_videos(&self, start: NaiveDate, end: NaiveDate) -> Result<Vec<String>> {
+    async fn active_videos(
+        &self,
+        channel: Option<&str>,
+        start: NaiveDate,
+        end: NaiveDate,
+    ) -> Result<Vec<String>> {
         let start = start.format("%Y-%m-%d").to_string();
         let end = end.format("%Y-%m-%d").to_string();
         let max = TOP_VIDEOS.to_string();
         let answer = self
-            .analytics(&[
+            .analytics(channel, &[
                 ("startDate", start.as_str()),
                 ("endDate", end.as_str()),
                 ("metrics", "views"),
@@ -684,6 +701,7 @@ impl YoutubeSource {
     /// one video; rows as `analytics_columns`.
     async fn daily_report(
         &self,
+        channel: Option<&str>,
         start: NaiveDate,
         end: NaiveDate,
         video: Option<&str>,
@@ -703,7 +721,7 @@ impl YoutubeSource {
         if let Some(filter) = &filter {
             query.push(("filters", filter.as_str()));
         }
-        let answer = self.analytics(&query).await?;
+        let answer = self.analytics(channel, &query).await?;
         // Each column's place in a row, by its header (else in the order asked).
         let headers: Vec<String> = answer["columnHeaders"]
             .as_array()
@@ -813,6 +831,7 @@ impl YoutubeSource {
         let now = Value::String(self.now().format("%Y-%m-%d %H:%M:%S").to_string());
         let rows = items
             .iter()
+            .filter(|c| store.is_for(&channel_entity(c["id"].as_str().unwrap_or(""))))
             .map(|c| {
                 vec![
                     text(&c["id"]),
@@ -834,6 +853,7 @@ impl YoutubeSource {
         let items = self.video_items(true).await?;
         let rows = items
             .iter()
+            .filter(|v| is_of(store, v))
             .map(|v| {
                 let tags: Vec<&str> = v["snippet"]["tags"]
                     .as_array()
@@ -869,6 +889,7 @@ impl YoutubeSource {
         let today = Value::String(self.today().format("%Y-%m-%d").to_string());
         let rows = items
             .iter()
+            .filter(|v| is_of(store, v))
             .map(|v| {
                 vec![
                     today.clone(),
@@ -905,17 +926,19 @@ impl YoutubeSource {
         }
     }
 
-    /// The creation day of the oldest configured channel (today without one).
-    async fn oldest_channel(&self) -> Result<NaiveDate> {
+    /// The creation day of `channel` (`None`: of the oldest configured
+    /// channel; today without one).
+    async fn oldest_channel(&self, channel: Option<&str>) -> Result<NaiveDate> {
         let channels = self.channel_items(false).await?;
         Ok(channels
             .iter()
+            .filter(|c| channel.is_none_or(|id| c["id"].as_str() == Some(id)))
             .filter_map(published_day)
             .min()
             .unwrap_or_else(|| self.today()))
     }
 
-    async fn fetch_channel_daily(&self, store: &TableStore) -> Result<()> {
+    async fn fetch_channel_daily(&self, store: &TableStore, channel: Option<&str>) -> Result<()> {
         if self.fetched_today(store, "channel_daily") {
             return Ok(());
         }
@@ -923,10 +946,10 @@ impl YoutubeSource {
         let columns = analytics_columns(false);
         let newest = store.max_date("channel_daily", "day").await?;
         let start = self
-            .analytics_start(newest, self.oldest_channel().await?)
+            .analytics_start(newest, self.oldest_channel(channel).await?)
             .min(today);
         let rows = self
-            .daily_report(start, today, None)
+            .daily_report(channel, start, today, None)
             .await
             .map_err(|e| e.error)?;
         store
@@ -977,18 +1000,18 @@ impl YoutubeSource {
     /// A video refused with 403 is not the token owner's and is skipped;
     /// one that fails otherwise keeps its previous rows, is noted to be
     /// asked again, and the others are stored all the same.
-    async fn fetch_video_daily(&self, store: &TableStore) -> Result<()> {
+    async fn fetch_video_daily(&self, store: &TableStore, channel: Option<&str>) -> Result<()> {
         if self.fetched_today(store, "video_daily") {
             return Ok(());
         }
         let today = self.today();
         let columns = analytics_columns(true);
         let newest = store.max_date("video_daily", "day").await?;
-        let oldest = self.oldest_channel().await?;
+        let oldest = self.oldest_channel(channel).await?;
         let start = self.analytics_start(newest, oldest).min(today);
         let first_start = self.analytics_start(None, oldest).min(today);
         let stored = store.distinct("video_daily", "video_id").await?;
-        let mut active = self.active_videos(start, today).await?;
+        let mut active = self.active_videos(channel, start, today).await?;
         for id in Self::videos_to_retry(store) {
             if !active.contains(&id) {
                 active.push(id);
@@ -1023,7 +1046,7 @@ impl YoutubeSource {
         let asked = wanted.len();
         let answers: Vec<(String, VideoAnswer)> = futures::stream::iter(wanted)
             .map(|(id, from)| async move {
-                let answer = self.daily_report(from, today, Some(&id)).await;
+                let answer = self.daily_report(channel, from, today, Some(&id)).await;
                 (id, answer)
             })
             .buffered(ANALYTICS_PARALLEL)
@@ -1105,11 +1128,28 @@ impl ApiSource for YoutubeSource {
         }
     }
 
+    /// A channel's store gets the public tables; the Analytics one of a
+    /// channel (`analytics:<id>`) the Analytics tables, of that channel.
     async fn fetch(&self, table: &str, store: &TableStore) -> Result<()> {
+        let (public, analytics) = match store.entity() {
+            None => (true, None),
+            Some(e) => match e.strip_prefix(ANALYTICS) {
+                Some(channel) => (false, Some(channel)),
+                None => (true, None),
+            },
+        };
+        let all = store.entity().is_none();
         match table {
-            "channels" | "videos" | "video_stats" => self.fetch_public(table, store).await,
-            "channel_daily" => self.fetch_channel_daily(store).await,
-            "video_daily" => self.fetch_video_daily(store).await,
+            "channels" | "videos" | "video_stats" if public => {
+                self.fetch_public(table, store).await
+            }
+            "channel_daily" if all || analytics.is_some() => {
+                self.fetch_channel_daily(store, analytics).await
+            }
+            "video_daily" if all || analytics.is_some() => {
+                self.fetch_video_daily(store, analytics).await
+            }
+            "channels" | "videos" | "video_stats" | "channel_daily" | "video_daily" => Ok(()),
             other => Err(DriverError::Config(format!("YouTube has no table {other}"))),
         }
     }
@@ -1147,7 +1187,7 @@ impl ApiSource for YoutubeSource {
         }
         if self.token.is_some() {
             let today = self.today();
-            self.daily_report(today - chrono::Duration::days(1), today, None)
+            self.daily_report(None, today - chrono::Duration::days(1), today, None)
                 .await
                 .map_err(|e| e.error)?;
         }
@@ -1160,5 +1200,146 @@ impl ApiSource for YoutubeSource {
 
     fn cache_dir(&self) -> &Path {
         &self.config.cache_dir
+    }
+
+    /// `channel:<id>` of each configured channel (its public tables).
+    fn entities(&self) -> Vec<String> {
+        self.config
+            .channel_ids
+            .iter()
+            .map(|id| channel_entity(id))
+            .collect()
+    }
+
+    /// With OAuth: the Analytics tables are those of a channel the token
+    /// reads, found at each refresh.
+    fn discovers_entities(&self) -> bool {
+        self.token.is_some()
+    }
+
+    /// `analytics:<id>` of the first configured channel whose Analytics the
+    /// token reads (one: the tables have no channel column).
+    async fn discover_entities(&self) -> Result<Vec<String>> {
+        if self.token.is_none() {
+            return Ok(Vec::new());
+        }
+        let mut first = None;
+        for id in &self.config.channel_ids {
+            match self.analytics_probe(id).await {
+                Ok(()) => return Ok(vec![format!("{ANALYTICS}{id}")]),
+                Err(e) => {
+                    first.get_or_insert(e);
+                }
+            }
+        }
+        match first {
+            Some(e) => Err(e),
+            None => Ok(Vec::new()),
+        }
+    }
+
+    /// A channel: `channels.list` of its id lists it (public data: any key
+    /// of a project with the Data API reads it). Its Analytics: a one-day
+    /// report of that channel, which only its owner's token gets.
+    async fn verify_entity(&self, entity: &str) -> Result<()> {
+        if let Some(channel) = entity.strip_prefix(ANALYTICS) {
+            return self.analytics_probe(channel).await;
+        }
+        let channel = entity.strip_prefix(CHANNEL).unwrap_or(entity);
+        let answer = self
+            .data_api(
+                "channels",
+                &[("part", "id"), ("id", channel), ("maxResults", "1")],
+            )
+            .await?;
+        let listed = answer["items"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(|item| item["id"].as_str() == Some(channel));
+        if listed {
+            Ok(())
+        } else {
+            Err(youtube_error(format!("YouTube has no channel {channel}")))
+        }
+    }
+
+    /// The API key of a channel; the OAuth client and refresh token of its
+    /// Analytics (secrets as SHA-256).
+    fn credential_fingerprint(&self, entity: &str) -> String {
+        if entity.starts_with(ANALYTICS) {
+            self.config.oauth.as_ref().map_or_else(String::new, |o| {
+                format!("{}\0{}", o.client_id, sha256_hex(&o.refresh_token))
+            })
+        } else {
+            sha256_hex(&self.config.api_key)
+        }
+    }
+
+    /// A new refresh: the `fresh` lists are read again, once.
+    fn begin_refresh(&self) {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    }
+
+    fn entity_scope(&self, entity: &str) -> String {
+        if entity.starts_with(ANALYTICS) {
+            self.config.analytics_url.clone()
+        } else {
+            self.config.api_url.clone()
+        }
+    }
+
+    /// A channel's rows by `channel_id`. The Analytics rows of before were
+    /// the token owner's: taken over only when that was the one channel
+    /// configured.
+    fn legacy_rows(&self, entity: &str, table: &str, _legacy: &Path) -> Option<String> {
+        if let Some(channel) = entity.strip_prefix(ANALYTICS) {
+            let only = self.config.channel_ids.len() == 1 && self.config.channel_ids[0] == channel;
+            return (only && matches!(table, "channel_daily" | "video_daily"))
+                .then(|| "true".to_string());
+        }
+        let channel = entity.strip_prefix(CHANNEL)?;
+        PUBLIC_TABLES.contains(&table).then(|| {
+            format!(
+                "CAST(o.channel_id AS VARCHAR) = {}",
+                super::literal(channel)
+            )
+        })
+    }
+
+}
+
+/// How the ids of entities start.
+const CHANNEL: &str = "channel:";
+const ANALYTICS: &str = "analytics:";
+
+fn channel_entity(id: &str) -> String {
+    format!("{CHANNEL}{id}")
+}
+
+/// Whether video item `v` is of a channel `store` holds.
+fn is_of(store: &TableStore, v: &Value) -> bool {
+    store.is_for(&channel_entity(v["snippet"]["channelId"].as_str().unwrap_or("")))
+}
+
+impl YoutubeSource {
+    fn generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Whether a list read at `at` in refresh `generation` serves again:
+    /// a `fresh` one only in the same refresh, another for [`REUSE_FOR`].
+    fn reusable(&self, at: Instant, generation: u64, fresh: bool) -> bool {
+        at.elapsed() < REUSE_FOR && (!fresh || generation == self.generation())
+    }
+
+    /// A one-day Analytics report of `channel`.
+    async fn analytics_probe(&self, channel: &str) -> Result<()> {
+        let today = self.today();
+        self.daily_report(Some(channel), today - chrono::Duration::days(1), today, None)
+            .await
+            .map(drop)
+            .map_err(|e| e.error)
     }
 }

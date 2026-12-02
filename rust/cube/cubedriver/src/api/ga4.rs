@@ -149,7 +149,8 @@ pub struct Ga4Config {
     pub days: u32,
     /// The Data API's base URL, without a trailing `/`.
     pub api_url: String,
-    /// This property's cache directory.
+    /// This connection's own directory (named by the property and the
+    /// credential, as the cache was before data was kept per property).
     pub cache_dir: PathBuf,
 }
 
@@ -228,10 +229,10 @@ impl Ga4Config {
     }
 }
 
-/// What a GA4 cache belongs to: the property and the credential that read
-/// it (its e-mail, key id and a SHA-256 of its key), so a connection whose
-/// key cannot read the property is never served another one's files. Only
-/// the hash of this text names the directory.
+/// What a connection's own directory is named by: the property and the
+/// credential (its e-mail, key id and a SHA-256 of its key), as the cache
+/// was before data was kept per property. Only the hash of this text names
+/// the directory.
 fn cache_identity(property_id: &str, credentials: &ServiceAccount) -> String {
     format!(
         "ga4\0{property_id}\0{}",
@@ -450,14 +451,7 @@ impl ApiSource for Ga4Source {
 
     /// A one-row report of yesterday and today.
     async fn probe(&self) -> Result<()> {
-        self.run_report(&json!({
-            "dateRanges": [{ "startDate": "yesterday", "endDate": "today" }],
-            "dimensions": [{ "name": "date" }],
-            "metrics": [{ "name": "sessions" }],
-            "limit": 1,
-        }))
-        .await
-        .map(drop)
+        self.probe_report().await
     }
 
     fn driver_config(&self) -> &DriverConfig {
@@ -466,5 +460,42 @@ impl ApiSource for Ga4Source {
 
     fn cache_dir(&self) -> &Path {
         &self.config.cache_dir
+    }
+
+    /// The property.
+    fn entities(&self) -> Vec<String> {
+        vec![self.config.property_id.clone()]
+    }
+
+    /// A one-row report of the property: only a service account that is a
+    /// user of it gets one.
+    async fn verify_entity(&self, _property: &str) -> Result<()> {
+        self.probe_report().await
+    }
+
+    fn credential_fingerprint(&self, _property: &str) -> String {
+        service_account_fingerprint(&self.config.credentials)
+    }
+
+    fn entity_scope(&self, _property: &str) -> String {
+        self.config.api_url.clone()
+    }
+
+    /// Every row: the cache of before held this property alone.
+    fn legacy_rows(&self, _property: &str, _table: &str, _legacy: &Path) -> Option<String> {
+        Some("true".to_string())
+    }
+}
+
+impl Ga4Source {
+    async fn probe_report(&self) -> Result<()> {
+        self.run_report(&json!({
+            "dateRanges": [{ "startDate": "yesterday", "endDate": "today" }],
+            "dimensions": [{ "name": "date" }],
+            "metrics": [{ "name": "sessions" }],
+            "limit": 1,
+        }))
+        .await
+        .map(drop)
     }
 }

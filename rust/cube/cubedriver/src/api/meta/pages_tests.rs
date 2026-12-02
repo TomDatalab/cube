@@ -155,6 +155,11 @@ impl Fake {
                     }))
                 }
             }
+            // The engine's check of a page: with the page's own token.
+            [page] if q.get("fields").map(String::as_str) == Some("id") => {
+                assert_eq!(auth, format!("Bearer {}", page_token(page)));
+                ok(json!({"id": page}))
+            }
             [page] if page.chars().all(|c| c.is_ascii_digit()) && *page != "900" => {
                 assert_eq!(auth, format!("Bearer {USER_TOKEN}"));
                 ok(json!({

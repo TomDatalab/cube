@@ -376,6 +376,43 @@ impl ApiSource for SearchConsoleSource {
 
     /// A one-row query of the last 3 days.
     async fn probe(&self) -> Result<()> {
+        self.probe_query().await
+    }
+
+    fn driver_config(&self) -> &DriverConfig {
+        &self.config.driver
+    }
+
+    fn cache_dir(&self) -> &Path {
+        &self.config.cache_dir
+    }
+
+    /// The site.
+    fn entities(&self) -> Vec<String> {
+        vec![self.config.site_url.clone()]
+    }
+
+    /// A one-row query of the site: only a user of the property gets one.
+    async fn verify_entity(&self, _site: &str) -> Result<()> {
+        self.probe_query().await
+    }
+
+    fn credential_fingerprint(&self, _site: &str) -> String {
+        service_account_fingerprint(&self.config.credentials)
+    }
+
+    fn entity_scope(&self, _site: &str) -> String {
+        self.config.api_url.clone()
+    }
+
+    /// Every row: the cache of before held this site alone.
+    fn legacy_rows(&self, _site: &str, _table: &str, _legacy: &Path) -> Option<String> {
+        Some("true".to_string())
+    }
+}
+
+impl SearchConsoleSource {
+    async fn probe_query(&self) -> Result<()> {
         let today = self.today();
         self.query(&json!({
             "startDate": (today - chrono::Duration::days(3)).format("%Y-%m-%d").to_string(),
@@ -385,14 +422,6 @@ impl ApiSource for SearchConsoleSource {
         }))
         .await
         .map(drop)
-    }
-
-    fn driver_config(&self) -> &DriverConfig {
-        &self.config.driver
-    }
-
-    fn cache_dir(&self) -> &Path {
-        &self.config.cache_dir
     }
 }
 

@@ -228,6 +228,8 @@ fn queries_sent(server: &MockServer) -> Vec<Value> {
         .iter()
         .filter(|r| r.target != "/token")
         .map(|r| r.json())
+        // Not the engine's check of the site (a one-row query).
+        .filter(|b| b.get("type").is_some())
         .collect()
 }
 
@@ -500,7 +502,8 @@ async fn searchconsole_403_reaches_test_connection() {
     assert!(err.contains("sufficient permission"), "{err}");
     assert_no_secret(&err);
     // Not a rate limit: asked once.
-    assert_eq!(queries_sent(&server).len(), 1);
+    let asked = |server: &MockServer| server.requests().iter().filter(|r| r.target != "/token").count();
+    assert_eq!(asked(&server), 1);
 
     let err = driver.refresh_now().await.unwrap_err().to_string();
     assert!(err.contains("(403)"), "{err}");
@@ -518,8 +521,11 @@ async fn searchconsole_rate_limit_is_retried() {
     let cache = scratch_dir();
     let driver = driver_with(&server.endpoint, &cache, ROW_LIMIT);
     driver.refresh_now().await.unwrap();
-    // 2 refused, then the 5 reports in 4 chunks each.
-    assert_eq!(queries_sent(&server).len(), 22);
+    // The check of the site, refused twice then answered; then the 5
+    // reports in 4 chunks each.
+    assert_eq!(queries_sent(&server).len(), 20);
+    let all = server.requests().iter().filter(|r| r.target != "/token").count();
+    assert_eq!(all, 23);
     let count = rows(&driver, "SELECT count(*) FROM searchconsole.daily").await;
     assert_eq!(as_i64(&count[0][0]), 5);
 

@@ -1266,8 +1266,11 @@ async fn tiktok_keeps_a_rotated_refresh_token_outside_duckdb() {
     assert_eq!(leftovers, [REFRESH_TOKEN_FILE]);
 
     // The connection's SQL cannot read it, though it reads a text file of
-    // its own directory.
-    let inside = config.cache_dir.join("probe.txt");
+    // its own (an entity's) directory.
+    let own = driver.entity_dir(&format!("business:{}", config.business_id.clone().unwrap()));
+    assert!(own.is_dir(), "{}", own.display());
+    assert!(!path.starts_with(own.parent().unwrap()), "{}", path.display());
+    let inside = own.join("probe.txt");
     std::fs::write(&inside, "inside").unwrap();
     let r = rows(
         &driver,
