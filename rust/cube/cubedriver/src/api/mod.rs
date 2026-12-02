@@ -311,7 +311,8 @@ impl TableStore {
     }
 
     /// Writes the rows of `legacy` (a file of the layout of before) that
-    /// satisfy `condition` over `o` as `table`'s file.
+    /// satisfy `condition` over `o` as `table`'s file, with `legacy`'s
+    /// modification time.
     pub async fn adopt(&self, table: &str, legacy: &Path, condition: &str) -> Result<()> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| store_error(format!("{}: {e}", self.dir.display())))?;
@@ -325,8 +326,18 @@ impl TableStore {
         let duck = DuckDbDriver::new(DuckDbConfig::default())?;
         let copied = duck.query(&sql, &[], &QueryOptions::default()).await;
         let _ = duck.release().await;
+        // The rows are as old as the cache they come from: a cache older
+        // than the refresh TTL is fetched at the next refresh.
+        let aged = || -> std::io::Result<()> {
+            let modified = std::fs::metadata(legacy)?.modified()?;
+            std::fs::File::options()
+                .write(true)
+                .open(&parquet_tmp)?
+                .set_modified(modified)
+        };
         let result = copied
             .map_err(store_error)
+            .and_then(|_| aged().map_err(store_error))
             .and_then(|_| std::fs::rename(&parquet_tmp, &parquet).map_err(store_error));
         if result.is_err() {
             let _ = std::fs::remove_file(&parquet_tmp);

@@ -1032,6 +1032,39 @@ mod ga4 {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// Rows taken over from the cache of before keep its age: a cache older
+    /// than the refresh TTL is fetched at the first refresh, not a full TTL
+    /// after the migration.
+    #[tokio::test]
+    async fn adopted_rows_keep_the_age_of_the_old_cache() {
+        let case = case();
+        let [e1, _, _] = case.ids;
+        let access = Access::default();
+        access.grant('A', &case.ids);
+        let server = fake(access.clone(), case.ids.iter().map(|s| s.to_string()).collect(), case.ok).await;
+        let root = scratch_dir();
+        let a1 = make(&(case.env)(&server.endpoint, &root, "A1", &[e1]));
+        let legacy = write_legacy(&case, &a1, &[(e1, 2)]).await;
+        let old = std::time::SystemTime::now() - Duration::from_secs(3 * 24 * 3600);
+        std::fs::File::options()
+            .write(true)
+            .open(legacy.parquet("daily"))
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        a1.verify_now().await.unwrap();
+        // (Before any query: a query starts the refresh that is due.)
+        let adopted = std::fs::metadata(file_of(&case, &a1, e1)).unwrap().modified().unwrap();
+        let off = adopted
+            .duration_since(old)
+            .unwrap_or_else(|e| e.duration());
+        assert!(off < Duration::from_secs(2), "the adopted file looks {off:?} newer than its cache");
+        assert!(a1.layout().due(), "an old cache taken over is not due a refresh");
+        assert_eq!(visible(&case, &a1, &[e1]).await, 2);
+        drop(server);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     #[tokio::test]
     async fn ga4_a_spent_quota_is_no_refusal() {
         quota_keeps_rows(case(), make, quota).await;
