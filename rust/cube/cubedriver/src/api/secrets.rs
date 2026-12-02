@@ -39,7 +39,11 @@ pub fn persist(dir: &Path, file: &str, contents: &str) -> std::io::Result<()> {
     #[cfg(not(unix))]
     std::fs::create_dir_all(dir)?;
     let path = dir.join(file);
-    let tmp = dir.join(format!(".{file}.{}.tmp", std::process::id()));
+    // A temp file of its own per write: drivers of one connection in this
+    // process may persist at once.
+    static WRITES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = WRITES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = dir.join(format!(".{file}.{}.{n}.tmp", std::process::id()));
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
     #[cfg(unix)]
@@ -74,4 +78,41 @@ static RENEWALS: std::sync::LazyLock<std::sync::Mutex<HashMap<PathBuf, Arc<tokio
 pub fn renewal_lock(dir: &Path) -> Arc<tokio::sync::Mutex<()>> {
     let key = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     super::lock(&RENEWALS).entry(key).or_default().clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Drivers of one connection persisting at once: each write succeeds
+    /// and the file is always one whole record, never a mix.
+    #[test]
+    fn concurrent_persists_leave_a_valid_file() {
+        let dir = std::env::temp_dir()
+            .join(format!("cube-secrets-test-{}", std::process::id()))
+            .join("conn");
+        let _ = std::fs::remove_dir_all(&dir);
+        let records: Vec<String> = (0..8)
+            .map(|i| format!("{{\"n\":{i},\"pad\":\"{}\"}}", "x".repeat(200_000 + i * 1000)))
+            .collect();
+        std::thread::scope(|scope| {
+            for record in &records {
+                let dir = &dir;
+                scope.spawn(move || {
+                    for _ in 0..20 {
+                        persist(dir, "tokens", record).unwrap();
+                    }
+                });
+            }
+        });
+        let kept = read(&dir, "tokens").unwrap();
+        assert!(records.contains(&kept), "a mixed file of {} bytes", kept.len());
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "tokens")
+            .collect();
+        assert!(left.is_empty(), "{left:?}");
+        let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+    }
 }
