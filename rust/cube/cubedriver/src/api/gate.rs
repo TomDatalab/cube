@@ -109,9 +109,15 @@ fn verified_path(root: &Path, entity_dir: &Path) -> PathBuf {
 }
 
 /// How long a check of a credential holds: after it, the credential is
-/// checked again (a credential that lost access stops seeing the rows
-/// other connections keep fetching into the entity).
+/// checked again in the background, its rows still visible meanwhile (a
+/// credential that lost access is refused at that check and stops seeing
+/// the rows other connections keep fetching into the entity).
 pub const VERIFIED_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 3600);
+
+/// How long a check keeps the rows visible while it cannot be made again
+/// (the platform does not answer, or limits the requests): past it, with
+/// no check passed, the rows are hidden until one does.
+pub const VERIFIED_GRACE: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
@@ -137,16 +143,31 @@ fn write_checks(path: &Path, checks: &[(String, u64)]) -> std::io::Result<()> {
     write_list(path, &list)
 }
 
-/// Whether a credential of SHA-256 `hash` was shown to read the entity of
-/// `entity_dir` less than [`VERIFIED_TTL`] ago. An empty hash never is.
-pub fn is_verified(root: &Path, entity_dir: &Path, hash: &str) -> bool {
+/// How long ago a credential of SHA-256 `hash` was last shown to read the
+/// entity of `entity_dir`, if it was. An empty hash never was.
+fn check_age(root: &Path, entity_dir: &Path, hash: &str) -> Option<u64> {
     if hash.is_empty() {
-        return false;
+        return None;
     }
     let now = now_secs();
     checks(&verified_path(root, entity_dir))
         .iter()
-        .any(|(h, at)| h == hash && now.saturating_sub(*at) < VERIFIED_TTL.as_secs())
+        .filter(|(h, _)| h == hash)
+        .map(|(_, at)| now.saturating_sub(*at))
+        .min()
+}
+
+/// Whether the entity of `entity_dir` is shown to a credential of SHA-256
+/// `hash`: a check of it passed less than [`VERIFIED_GRACE`] ago and was
+/// not refused since. An empty hash never is.
+pub fn is_verified(root: &Path, entity_dir: &Path, hash: &str) -> bool {
+    check_age(root, entity_dir, hash).is_some_and(|age| age < VERIFIED_GRACE.as_secs())
+}
+
+/// Whether a credential of SHA-256 `hash` was shown to read the entity of
+/// `entity_dir` less than [`VERIFIED_TTL`] ago (no new check is due).
+pub fn is_fresh(root: &Path, entity_dir: &Path, hash: &str) -> bool {
+    check_age(root, entity_dir, hash).is_some_and(|age| age < VERIFIED_TTL.as_secs())
 }
 
 /// Notes that a credential of SHA-256 `hash` can read the entity of

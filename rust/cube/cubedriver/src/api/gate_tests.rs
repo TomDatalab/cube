@@ -587,8 +587,7 @@ async fn adoption<S: ApiSource>(case: Case, make: fn(&HashMap<String, String>) -
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A check older than [`gate::VERIFIED_TTL`] is made again before the rows
-/// show; a credential the platform stops accepting is refused at the next
+/// A credential the platform stops accepting is refused at the next
 /// refresh (its fetch fails, its check is refused) and sees nothing from
 /// then on, whatever other connections keep fetching into the entity.
 async fn revocation<S: ApiSource>(case: Case, make: fn(&HashMap<String, String>) -> ApiDriver<S>) {
@@ -606,30 +605,12 @@ async fn revocation<S: ApiSource>(case: Case, make: fn(&HashMap<String, String>)
     let root = scratch_dir();
     let conn = |cred: &str| make(&(case.env)(&ep, &root, cred, &[e1]));
 
-    let a1 = conn("A1");
-    a1.verify_now().await.unwrap();
-    seed(&case, &a1, e1, 2).await;
-    assert_eq!(visible(&case, &a1, &[e1]).await, 2);
-    let file = file_of(&case, &a1, e1);
-    let entity = entity_of(&a1, e1);
-    let dir = a1.entity_dir(&entity);
-    let cache_root = a1.connection_dir().parent().unwrap().to_path_buf();
-
-    // The check ran out: hidden until it is made again.
-    gate::age_checks(
-        &cache_root,
-        &dir,
-        gate::VERIFIED_TTL + Duration::from_secs(3600),
-    );
-    access.revoke('A');
     let again = conn("A1");
-    assert_eq!(visible(&case, &again, &[e1]).await, 0, "an expired check still shows rows");
-    unreadable(&case, &again, &file).await;
-    access.grant('A', &case.ids);
-    let asked = server.requests().len();
     again.verify_now().await.unwrap();
-    assert!(server.requests().len() > asked, "no new live check");
+    seed(&case, &again, e1, 2).await;
     assert_eq!(visible(&case, &again, &[e1]).await, 2);
+    let file = file_of(&case, &again, e1);
+    let entity = entity_of(&again, e1);
 
     // Access taken away at the platform: the next refresh hides the rows.
     access.revoke('A');
@@ -651,6 +632,176 @@ async fn revocation<S: ApiSource>(case: Case, make: fn(&HashMap<String, String>)
     }
     drop(server);
     let _ = std::fs::remove_dir_all(&root);
+}
+
+/// One connection of credential A1 reading `case`'s first entity, its
+/// check made and 2 rows stored; the fake answers `quota()` while `spent`
+/// is set. Its check is then made `aged` older.
+struct Aged<S: ApiSource> {
+    server: MockServer,
+    access: Access,
+    spent: Arc<AtomicBool>,
+    root: PathBuf,
+    file: PathBuf,
+    entity: String,
+    make: fn(&HashMap<String, String>) -> ApiDriver<S>,
+    env: fn(&str, &Path, &str, &[&str]) -> HashMap<String, String>,
+    raw: &'static str,
+}
+
+impl<S: ApiSource> Aged<S> {
+    async fn new(
+        case: &Case,
+        make: fn(&HashMap<String, String>) -> ApiDriver<S>,
+        quota: fn() -> MockResponse,
+        aged: Duration,
+    ) -> Self {
+        capture_logs();
+        let [e1, _, _] = case.ids;
+        let access = Access::default();
+        access.grant('A', &case.ids);
+        let spent = Arc::new(AtomicBool::new(false));
+        let server = fake_with_quota(
+            access.clone(),
+            case.ids.iter().map(|s| s.to_string()).collect(),
+            case.ok,
+            spent.clone(),
+            quota,
+        )
+        .await;
+        let root = scratch_dir();
+        let a1 = make(&(case.env)(&server.endpoint, &root, "A1", &[e1]));
+        a1.verify_now().await.unwrap();
+        seed(case, &a1, e1, 2).await;
+        assert_eq!(visible(case, &a1, &[e1]).await, 2);
+        let file = file_of(case, &a1, e1);
+        let entity = entity_of(&a1, e1);
+        let cache_root = a1.connection_dir().parent().unwrap().to_path_buf();
+        gate::age_checks(&cache_root, &a1.entity_dir(&entity), aged);
+        Self {
+            server,
+            access,
+            spent,
+            root,
+            file,
+            entity,
+            make,
+            env: case.env,
+            raw: e1,
+        }
+    }
+
+    /// A new connection of A1 (nothing of the first one's memory).
+    fn conn(&self) -> ApiDriver<S> {
+        (self.make)(&(self.env)(&self.server.endpoint, &self.root, "A1", &[self.raw]))
+    }
+}
+
+impl<S: ApiSource> Drop for Aged<S> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// A check older than [`gate::VERIFIED_TTL`] is made again, in the
+/// background of the queries: until then, and while the platform cannot
+/// answer it (a spent quota, a rate limit), the rows stay visible.
+async fn expired_limited<S: ApiSource>(
+    case: Case,
+    make: fn(&HashMap<String, String>) -> ApiDriver<S>,
+    quota: fn() -> MockResponse,
+) {
+    let aged = Aged::new(&case, make, quota, gate::VERIFIED_TTL + Duration::from_secs(3600)).await;
+    aged.spent.store(true, Ordering::SeqCst);
+    let again = aged.conn();
+    assert_eq!(
+        visible(&case, &again, &[aged.raw]).await,
+        2,
+        "an expired check hid the rows before it was made again"
+    );
+    let asked = aged.server.requests().len();
+    assert!(again.verify_now().await.is_err(), "the quota answer was not a failure");
+    assert!(aged.server.requests().len() > asked, "no new live check");
+    assert_eq!(visible(&case, &again, &[aged.raw]).await, 2, "a rate-limited re-check hid the rows");
+    let raw = format!("SELECT count(*) FROM read_parquet('{}')", aged.file.display());
+    assert_eq!(count(&again, &raw).await.unwrap(), 2);
+    assert_eq!(visible(&case, &aged.conn(), &[aged.raw]).await, 2);
+    // Answered: checked again, no new check until it expires.
+    aged.spent.store(false, Ordering::SeqCst);
+    again.verify_now().await.unwrap();
+    let asked = aged.server.requests().len();
+    aged.conn().verify_now().await.unwrap();
+    assert_eq!(aged.server.requests().len(), asked, "a fresh check was made again");
+    assert_eq!(visible(&case, &again, &[aged.raw]).await, 2);
+}
+
+/// An expired check made again and refused: hidden at once.
+async fn expired_refused<S: ApiSource>(
+    case: Case,
+    make: fn(&HashMap<String, String>) -> ApiDriver<S>,
+    quota: fn() -> MockResponse,
+) {
+    let aged = Aged::new(&case, make, quota, gate::VERIFIED_TTL + Duration::from_secs(3600)).await;
+    aged.access.revoke('A');
+    let again = aged.conn();
+    assert!(again.verify_now().await.is_err());
+    assert_eq!(visible(&case, &again, &[aged.raw]).await, 0, "a refused re-check still shows rows");
+    unreadable(&case, &again, &aged.file).await;
+    let later = aged.conn();
+    assert_eq!(visible(&case, &later, &[aged.raw]).await, 0);
+    unreadable(&case, &later, &aged.file).await;
+    assert!(
+        logs_mentioning(&aged.entity)
+            .iter()
+            .any(|l| l.starts_with("WARN") && l.contains("refused")),
+        "the refusal is not logged: {:?}",
+        logs_mentioning(&aged.entity)
+    );
+    for line in all_logs() {
+        assert_no_secret(&line);
+    }
+}
+
+/// No check of the credential passed for [`gate::VERIFIED_GRACE`] (the
+/// platform kept failing to answer it): the rows are hidden until one does.
+async fn grace_runs_out<S: ApiSource>(
+    case: Case,
+    make: fn(&HashMap<String, String>) -> ApiDriver<S>,
+    quota: fn() -> MockResponse,
+) {
+    let aged = Aged::new(&case, make, quota, gate::VERIFIED_GRACE + Duration::from_secs(3600)).await;
+    aged.spent.store(true, Ordering::SeqCst);
+    let again = aged.conn();
+    assert!(again.verify_now().await.is_err());
+    assert_eq!(visible(&case, &again, &[aged.raw]).await, 0, "rows shown past the grace period");
+    unreadable(&case, &again, &aged.file).await;
+    aged.spent.store(false, Ordering::SeqCst);
+    again.verify_now().await.unwrap();
+    assert_eq!(visible(&case, &again, &[aged.raw]).await, 2);
+}
+
+/// The expiry tests of a connector module (its `case`, `make` and `quota`).
+macro_rules! expiry_tests {
+    () => {
+        mod expiry {
+            use super::*;
+
+            #[tokio::test]
+            async fn expired_check_and_rate_limited_recheck_stays_visible() {
+                expired_limited(case(), make, quota).await;
+            }
+
+            #[tokio::test]
+            async fn expired_check_and_refused_recheck_hides() {
+                expired_refused(case(), make, quota).await;
+            }
+
+            #[tokio::test]
+            async fn seven_days_without_a_passing_check_hides() {
+                grace_runs_out(case(), make, quota).await;
+            }
+        }
+    };
 }
 
 /// Two connections taking over their caches of before into one shared
@@ -811,7 +962,7 @@ mod ga4 {
     }
 
     #[tokio::test]
-    async fn ga4_hides_rows_from_a_refused_or_expired_credential() {
+    async fn ga4_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -822,8 +973,14 @@ mod ga4 {
 
     #[tokio::test]
     async fn ga4_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, google_quota).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        google_quota()
+    }
+
+    expiry_tests!();
 }
 
 #[cfg(feature = "searchconsole")]
@@ -868,7 +1025,7 @@ mod searchconsole {
     }
 
     #[tokio::test]
-    async fn searchconsole_hides_rows_from_a_refused_or_expired_credential() {
+    async fn searchconsole_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -879,8 +1036,14 @@ mod searchconsole {
 
     #[tokio::test]
     async fn searchconsole_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, google_quota).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        google_quota()
+    }
+
+    expiry_tests!();
 }
 
 #[cfg(feature = "youtube")]
@@ -930,7 +1093,7 @@ mod youtube {
     }
 
     #[tokio::test]
-    async fn youtube_hides_rows_from_a_refused_or_expired_credential() {
+    async fn youtube_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -941,15 +1104,19 @@ mod youtube {
 
     #[tokio::test]
     async fn youtube_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, || {
-            MockResponse::json(
-                403,
-                "application/json",
-                json!({"error": {"code": 403, "message": "The request cannot be completed because you have exceeded your quota.",
-                    "errors": [{"domain": "youtube.quota", "reason": "quotaExceeded"}]}}),
-            )
-        }).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            403,
+            "application/json",
+            json!({"error": {"code": 403, "message": "The request cannot be completed because you have exceeded your quota.",
+                "errors": [{"domain": "youtube.quota", "reason": "quotaExceeded"}]}}),
+        )
+    }
+
+    expiry_tests!();
 
     /// The Analytics tables (the owner's data) are an entity of their own:
     /// shown only to an OAuth token shown to read that channel's
@@ -1053,7 +1220,7 @@ mod meta {
     }
 
     #[tokio::test]
-    async fn meta_hides_rows_from_a_refused_or_expired_credential() {
+    async fn meta_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -1064,14 +1231,18 @@ mod meta {
 
     #[tokio::test]
     async fn meta_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, || {
-            MockResponse::json(
-                403,
-                "application/json",
-                json!({"error": {"message": "(#4) Application request limit reached", "code": 4}}),
-            )
-        }).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            403,
+            "application/json",
+            json!({"error": {"message": "(#4) Application request limit reached", "code": 4}}),
+        )
+    }
+
+    expiry_tests!();
 }
 
 #[cfg(feature = "metaads")]
@@ -1118,7 +1289,7 @@ mod metaads {
     }
 
     #[tokio::test]
-    async fn metaads_hides_rows_from_a_refused_or_expired_credential() {
+    async fn metaads_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -1129,15 +1300,19 @@ mod metaads {
 
     #[tokio::test]
     async fn metaads_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, || {
-            MockResponse::json(
-                403,
-                "application/json",
-                json!({"error": {"message": "(#17) User request limit reached", "code": 17,
-                    "error_subcode": 2446079}}),
-            )
-        }).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            403,
+            "application/json",
+            json!({"error": {"message": "(#17) User request limit reached", "code": 17,
+                "error_subcode": 2446079}}),
+        )
+    }
+
+    expiry_tests!();
 }
 
 #[cfg(feature = "googleads")]
@@ -1186,7 +1361,7 @@ mod googleads {
     }
 
     #[tokio::test]
-    async fn googleads_hides_rows_from_a_refused_or_expired_credential() {
+    async fn googleads_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -1197,8 +1372,14 @@ mod googleads {
 
     #[tokio::test]
     async fn googleads_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, google_quota).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        google_quota()
+    }
+
+    expiry_tests!();
 }
 
 #[cfg(feature = "linkedin")]
@@ -1253,7 +1434,7 @@ mod linkedin {
     }
 
     #[tokio::test]
-    async fn linkedin_hides_rows_from_a_refused_or_expired_credential() {
+    async fn linkedin_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -1264,14 +1445,18 @@ mod linkedin {
 
     #[tokio::test]
     async fn linkedin_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, || {
-            MockResponse::json(
-                429,
-                "application/json",
-                json!({"status": 429, "message": "Resource level throttle limit for calls to this resource is reached."}),
-            )
-        }).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            429,
+            "application/json",
+            json!({"status": 429, "message": "Resource level throttle limit for calls to this resource is reached."}),
+        )
+    }
+
+    expiry_tests!();
 }
 
 #[cfg(feature = "tiktok")]
@@ -1333,7 +1518,7 @@ mod tiktok {
     }
 
     #[tokio::test]
-    async fn tiktok_hides_rows_from_a_refused_or_expired_credential() {
+    async fn tiktok_hides_rows_from_a_refused_credential() {
         revocation(case(), make).await;
     }
 
@@ -1344,12 +1529,16 @@ mod tiktok {
 
     #[tokio::test]
     async fn tiktok_a_spent_quota_is_no_refusal() {
-        quota_keeps_rows(case(), make, || {
-            MockResponse::json(
-                403,
-                "application/json",
-                json!({"code": 51010, "message": "Too many requests. Please retry in some time."}),
-            )
-        }).await;
+        quota_keeps_rows(case(), make, quota).await;
     }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            403,
+            "application/json",
+            json!({"code": 51010, "message": "Too many requests. Please retry in some time."}),
+        )
+    }
+
+    expiry_tests!();
 }

@@ -207,7 +207,7 @@ pub trait ApiSource: Send + Sync + 'static {
     /// Whether `error` (of [`Self::verify_entity`]) says the credential may
     /// not read the entity (HTTP 401 or 403 by default), rather than that
     /// the platform could not answer: only then is the entity hidden from it
-    /// before the check's [`gate::VERIFIED_TTL`] runs out.
+    /// before the check's [`gate::VERIFIED_GRACE`] runs out.
     fn denies_access(&self, error: &DriverError) -> bool {
         http_denied(&error.to_string())
     }
@@ -770,8 +770,20 @@ impl<'a, S: ApiSource> Layout<'a, S> {
         }
     }
 
+    /// Whether `entity`'s rows are shown to this connection's credential
+    /// (a check passed within [`gate::VERIFIED_GRACE`], none refused since).
     fn is_verified(&self, entity: &str) -> bool {
         gate::is_verified(
+            &self.root,
+            &self.entity_dir(entity),
+            &self.credential_hash(entity),
+        )
+    }
+
+    /// Whether the credential of `entity` is to be checked (again): never
+    /// checked, or last more than [`gate::VERIFIED_TTL`] ago.
+    fn needs_check(&self, entity: &str) -> bool {
+        !gate::is_fresh(
             &self.root,
             &self.entity_dir(entity),
             &self.credential_hash(entity),
@@ -828,7 +840,7 @@ impl<'a, S: ApiSource> Layout<'a, S> {
         find || self
             .entities()
             .iter()
-            .any(|e| !self.is_verified(e) || self.stale(&self.entity_dir(e)))
+            .any(|e| self.needs_check(e) || self.stale(&self.entity_dir(e)))
     }
 
     /// Takes over `entity`'s rows of the connection's directory of before,
@@ -905,7 +917,7 @@ impl<'a, S: ApiSource> Layout<'a, S> {
                 )));
                 continue;
             }
-            if !self.is_verified(entity) {
+            if self.needs_check(entity) {
                 match source.verify_entity(entity).await {
                     Ok(()) => {
                         if let Err(e) = gate::record_verified(&self.root, &dir, &hash) {
@@ -915,10 +927,28 @@ impl<'a, S: ApiSource> Layout<'a, S> {
                         }
                     }
                     Err(e) => {
-                        log::warn!(
-                            "{service}: {entity}: its data stays hidden, this connection's credential \
-                             was not shown to read it: {e}"
-                        );
+                        if source.denies_access(&e) && self.is_verified(entity) {
+                            // Checked before, refused now: hidden at once.
+                            log::warn!(
+                                "{service}: {entity}: its data is hidden now, this connection's \
+                                 credential was refused: {e}"
+                            );
+                            if let Err(e) = gate::forget_verified(&self.root, &dir, &hash) {
+                                log::warn!("{service}: {entity}: the refusal is not noted: {e}");
+                            }
+                        } else if self.is_verified(entity) {
+                            // Not answered (a limit, an outage): the last
+                            // check holds until its grace period ends.
+                            log::warn!(
+                                "{service}: {entity}: its credential could not be checked again, \
+                                 its data stays visible for now: {e}"
+                            );
+                        } else {
+                            log::warn!(
+                                "{service}: {entity}: its data stays hidden, this connection's \
+                                 credential was not shown to read it: {e}"
+                            );
+                        }
                         first.get_or_insert(e);
                         continue;
                     }
