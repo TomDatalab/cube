@@ -5,9 +5,9 @@
 //! | Table | Columns | |
 //! |---|---|---|
 //! | `campaigns` | customer_id, id, name, status, serving_status, advertising_channel_type, bidding_strategy_type, budget_amount, currency | snapshot |
-//! | `campaign_daily` | date, customer_id, campaign_id, campaign_name, impressions, clicks, cost, conversions, conversions_value, currency | merged by (customer_id, campaign_id, date) |
-//! | `ad_group_daily` | date, customer_id, campaign_id, ad_group_id, ad_group_name, + the metrics | merged by (customer_id, ad_group_id, date) |
-//! | `keyword_daily` | date, customer_id, campaign_id, ad_group_id, criterion_id, keyword_text, match_type, + the metrics | merged by (customer_id, ad_group_id, criterion_id, date) |
+//! | `campaign_daily` | date, customer_id, campaign_id, campaign_name, impressions, clicks, cost, conversions, conversions_value, currency | per customer and date range |
+//! | `ad_group_daily` | date, customer_id, campaign_id, ad_group_id, ad_group_name, + the metrics | per customer and date range |
+//! | `keyword_daily` | date, customer_id, campaign_id, ad_group_id, criterion_id, keyword_text, match_type, + the metrics | per customer and date range |
 //!
 //! Money is in the account's currency (`currency`), in its major unit:
 //! `cost` is `metrics.cost_micros` / 10⁶ and `budget_amount` is
@@ -19,7 +19,9 @@
 //! Ads revises conversions and invalid clicks for days), so a customer that
 //! failed for a while, or an idle connection, has no gap. They are read
 //! [`CHUNK_DAYS`] days per call, oldest first, each chunk stored before the
-//! next is asked for. A customer that fails keeps its rows and does not
+//! next is asked for. A chunk replaces that customer's rows of its dates
+//! whole (Google leaves all-zero rows out, so a row it no longer returns
+//! is removed, and a chunk with no rows empties its range). A customer that fails keeps its rows and does not
 //! stop the others; the table's error is the first failure. `campaigns` is
 //! replaced whole when every customer answered. Refreshed every 6 hours.
 //!
@@ -35,7 +37,7 @@
 //! | `CUBEJS_DB_GOOGLEADS_LOGIN_CUSTOMER_ID` | | the manager account they are reached through |
 //! | `CUBEJS_DB_GOOGLEADS_DAYS` | `90` | 1 to 1095 |
 //! | `CUBEJS_DB_GOOGLEADS_API_URL` | `https://googleads.googleapis.com` | |
-//! | `CUBEJS_DB_GOOGLEADS_API_VERSION` | `v19` | |
+//! | `CUBEJS_DB_GOOGLEADS_API_VERSION` | `v26` | a version Google still serves (each lives about a year) |
 //! | `CUBEJS_DB_GOOGLE_TOKEN_URL` | `https://oauth2.googleapis.com/token` | |
 //!
 //! The developer token, the refresh token and the client secret go only in
@@ -59,7 +61,8 @@ use crate::error::{DriverError, Result};
 /// The OAuth scope the refresh token must have been granted.
 pub const GOOGLEADS_SCOPE: &str = "https://www.googleapis.com/auth/adwords";
 pub const DEFAULT_API_URL: &str = "https://googleads.googleapis.com";
-pub const DEFAULT_API_VERSION: &str = "v19";
+/// Released 2026-10-14; its sunset is projected for November 2027.
+pub const DEFAULT_API_VERSION: &str = "v26";
 pub const DEFAULT_DAYS: u32 = 90;
 pub const MAX_DAYS: u32 = 1095;
 /// Days before a customer's newest date stored read again on each later
@@ -136,7 +139,8 @@ const CAMPAIGN_ID: Column = col("campaign_id", "VARCHAR", "campaign.id", Kind::T
 const AD_GROUP_ID: Column = col("ad_group_id", "VARCHAR", "ad_group.id", Kind::Text);
 
 /// One table: the GAQL resource it reads, its columns, whether it is daily
-/// (a `segments.date` window) and the key a daily table is merged by.
+/// (a `segments.date` window, stored per customer and date range) and, for
+/// a snapshot, the key its rows are merged by when some customer failed.
 struct Report {
     table: &'static str,
     from: &'static str,
@@ -199,7 +203,7 @@ const REPORTS: &[Report] = &[
             CONVERSIONS_VALUE,
             CURRENCY,
         ],
-        keys: &["customer_id", "campaign_id", "date"],
+        keys: &[],
     },
     Report {
         table: "ad_group_daily",
@@ -218,7 +222,7 @@ const REPORTS: &[Report] = &[
             CONVERSIONS_VALUE,
             CURRENCY,
         ],
-        keys: &["customer_id", "ad_group_id", "date"],
+        keys: &[],
     },
     Report {
         table: "keyword_daily",
@@ -254,7 +258,7 @@ const REPORTS: &[Report] = &[
             CONVERSIONS_VALUE,
             CURRENCY,
         ],
-        keys: &["customer_id", "ad_group_id", "criterion_id", "date"],
+        keys: &[],
     },
 ];
 
@@ -615,7 +619,7 @@ impl GoogleAdsConfig {
         let digits = api_version.strip_prefix('v').unwrap_or("");
         if digits.is_empty() || !digits.chars().all(|c| c.is_ascii_digit()) {
             return Err(DriverError::Config(format!(
-                "CUBEJS_DB_GOOGLEADS_API_VERSION must be a Google Ads API version such as v19, not {api_version}"
+                "CUBEJS_DB_GOOGLEADS_API_VERSION must be a Google Ads API version such as v26, not {api_version}"
             )));
         }
         let token_url =
@@ -716,9 +720,11 @@ impl GoogleAdsSource {
     /// One `googleAds:searchStream` call for `customer`: its whole answer
     /// (every batch), or a message safe to show.
     async fn search(&self, customer: &str, query: &str) -> std::result::Result<Value, String> {
-        let token = self.token.access_token().await.map_err(|e| match e {
-            DriverError::Connection { message, .. } => message,
-            other => other.to_string(),
+        let token = self.token.access_token().await.map_err(|e| {
+            self.redact(&match e {
+                DriverError::Connection { message, .. } => message,
+                other => other.to_string(),
+            })
         })?;
         let url = format!(
             "{}/{}/customers/{customer}/googleAds:searchStream",
@@ -741,7 +747,17 @@ impl GoogleAdsSource {
         self.http
             .send_json(request, Auth::Bearer(&token))
             .await
-            .map_err(|e| self.redact(&e.message))
+            .map_err(|e| {
+                let mut message = self.redact(&e.message);
+                if e.status == Some(404) {
+                    message.push_str(&format!(
+                        " (Google Ads may no longer serve API version {}: set \
+                         CUBEJS_DB_GOOGLEADS_API_VERSION to a current one)",
+                        self.config.api_version
+                    ));
+                }
+                message
+            })
     }
 
     /// `report`'s rows of `customer`, for `window` when it is daily.
@@ -802,12 +818,21 @@ impl GoogleAdsSource {
             while start <= today {
                 let end = (start + chrono::Duration::days(CHUNK_DAYS - 1)).min(today);
                 match self.rows(report, customer, Some((start, end))).await {
+                    // The whole range of this customer, even with no rows:
+                    // a row Google no longer returns is removed.
                     Ok(rows) => {
-                        if !rows.is_empty() {
-                            store
-                                .merge_by_keys(report.table, report.keys, &columns, rows)
-                                .await?;
-                        }
+                        store
+                            .replace_range(
+                                report.table,
+                                "customer_id",
+                                customer,
+                                "date",
+                                start,
+                                end,
+                                &columns,
+                                rows,
+                            )
+                            .await?
                     }
                     Err(e) => {
                         failed.push((customer.clone(), e));

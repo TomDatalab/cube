@@ -633,6 +633,112 @@ async fn table_store_merges_by_a_key_column() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[tokio::test]
+async fn table_store_replaces_an_entity_date_range() {
+    let dir = scratch_dir();
+    let store = TableStore::new(&dir);
+    let columns = [
+        ("date", "DATE"),
+        ("k", "VARCHAR"),
+        ("e", "VARCHAR"),
+        ("n", "BIGINT"),
+    ];
+    let d = |day: u32| chrono::NaiveDate::from_ymd_opt(2026, 6, day).unwrap();
+    let row = |day: u32, k: &str, e: &str, n: i64| {
+        vec![json!(d(day).to_string()), json!(k), json!(e), json!(n)]
+    };
+    // No file yet: a write.
+    store
+        .replace_range(
+            "t",
+            "k",
+            "A",
+            "date",
+            d(1),
+            d(5),
+            &columns,
+            vec![row(1, "A", "x", 1)],
+        )
+        .await
+        .unwrap();
+    store
+        .merge_by_keys(
+            "t",
+            &["k", "e", "date"],
+            &columns,
+            vec![
+                row(2, "A", "x", 1),
+                row(2, "A", "y", 1),
+                row(4, "A", "y", 1),
+                row(9, "A", "x", 1),
+                row(2, "B", "x", 1),
+                vec![Value::Null, json!("A"), json!("z"), json!(1)],
+            ],
+        )
+        .await
+        .unwrap();
+    // A's days 2..=4: y is gone, x is replaced; day 1 and 9, B, and the
+    // row with no date stay.
+    store
+        .replace_range(
+            "t",
+            "k",
+            "A",
+            "date",
+            d(2),
+            d(4),
+            &columns,
+            vec![row(2, "A", "x", 7)],
+        )
+        .await
+        .unwrap();
+    // An empty range replace empties it.
+    store
+        .replace_range("t", "k", "A", "date", d(9), d(9), &columns, Vec::new())
+        .await
+        .unwrap();
+    let duck = DuckDbDriver::new(DuckDbConfig::default()).unwrap();
+    let result = duck
+        .query(
+            &format!(
+                "SELECT CAST(date AS VARCHAR), k, e, n FROM read_parquet({}) ORDER BY 2, 1 NULLS LAST, 3",
+                literal(&store.parquet("t").to_string_lossy())
+            ),
+            &[],
+            &QueryOptions::default(),
+        )
+        .await
+        .unwrap();
+    let rows: Vec<String> = result
+        .rows
+        .iter()
+        .map(|r| {
+            format!(
+                "{} {} {} {}",
+                r[0].as_str().unwrap_or("-"),
+                r[1].as_str().unwrap(),
+                r[2].as_str().unwrap(),
+                as_i64(&r[3])
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            "2026-06-01 A x 1",
+            "2026-06-02 A x 7",
+            "- A z 1",
+            "2026-06-02 B x 1",
+        ]
+    );
+    assert!(store
+        .replace_range("t", "nope", "A", "date", d(1), d(2), &columns, Vec::new())
+        .await
+        .is_err());
+    duck.release().await.unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[cfg(feature = "ga4")]
 #[test]
 fn ga4_config_rejects_missing_property_and_bad_json() {

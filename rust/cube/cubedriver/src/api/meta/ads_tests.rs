@@ -63,6 +63,9 @@ fn driver_for(env: &HashMap<String, String>) -> ApiDriver<MetaAdsSource> {
     ApiDriver::idle(source).unwrap()
 }
 
+/// Rows the fake leaves out: (entity, one id or all, first day, last day).
+type Hidden = (String, Option<String>, NaiveDate, NaiveDate);
+
 /// The fake Marketing API: accounts act_1 (BRL, ads 11 and 12, 5
 /// campaigns) and act_2 (USD, ad 21, 1 campaign); delivery on
 /// `day(40)..=day(1)`.
@@ -72,6 +75,8 @@ struct Fake {
     limited: AtomicUsize,
     /// Campaigns of act_1.
     campaigns: AtomicUsize,
+    /// Insights left out: (account, ad or every ad, first day, last day).
+    hidden: Mutex<Vec<Hidden>>,
 }
 
 impl Fake {
@@ -81,6 +86,7 @@ impl Fake {
             fail: Mutex::new(Vec::new()),
             limited: AtomicUsize::new(0),
             campaigns: AtomicUsize::new(5),
+            hidden: Mutex::new(Vec::new()),
         })
     }
 
@@ -89,6 +95,23 @@ impl Fake {
             .lock()
             .unwrap()
             .push((prefix.to_string(), status, body));
+    }
+
+    fn hide(&self, act: &str, ad: Option<&str>, from: NaiveDate, to: NaiveDate) {
+        self.hidden
+            .lock()
+            .unwrap()
+            .push((act.to_string(), ad.map(str::to_string), from, to));
+    }
+
+    fn is_hidden(&self, act: &str, ad: &str, d: NaiveDate) -> bool {
+        self.hidden
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(a, hidden_ad, from, to)| {
+                a == act && d >= *from && d <= *to && hidden_ad.as_deref().is_none_or(|h| h == ad)
+            })
     }
 
     fn answer(&self, request: &MockRequest) -> MockResponse {
@@ -192,6 +215,9 @@ impl Fake {
                     .filter(|d| *d >= since && *d <= until)
                 {
                     for ad in ads_of(act) {
+                        if self.is_hidden(act, &ad, d) {
+                            continue;
+                        }
                         rows.push(json!({
                             "date_start": ymd(d), "date_stop": ymd(d),
                             "account_id": &act[4..], "campaign_id": format!("{act}-c0"),
@@ -634,4 +660,52 @@ async fn the_factory_builds_metaads() {
         crate::factory::DriverFactory::create_with_env("metaads", driver_config, &env).unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+#[tokio::test]
+async fn metaads_rows_meta_stops_returning_are_removed_in_the_window() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver_for(&env_for(&server.endpoint, &cache));
+    driver.refresh_now().await.unwrap();
+    assert_eq!(count(&driver, "insights_daily").await, 120);
+
+    // Ad 12 has no delivery any more on day−10..day−5; act_2 returns
+    // nothing at all in its window (day−29 on).
+    fake.hide("act_1", Some("12"), day(10), day(5));
+    fake.hide("act_2", None, day(29), day(0));
+    driver.refresh_now().await.unwrap();
+    let per = |sql: &str| {
+        let driver = &driver;
+        let sql = sql.to_string();
+        async move { as_i64(&rows(driver, &sql).await[0][0]) }
+    };
+    assert_eq!(
+        per("SELECT count(*) FROM metaads.insights_daily WHERE ad_id = '12'").await,
+        40 - 6
+    );
+    assert_eq!(
+        per(&format!(
+            "SELECT count(*) FROM metaads.insights_daily WHERE ad_id = '12' \
+             AND date BETWEEN DATE '{}' AND DATE '{}'",
+            ymd(day(10)),
+            ymd(day(5))
+        ))
+        .await,
+        0
+    );
+    assert_eq!(
+        per("SELECT count(*) FROM metaads.insights_daily WHERE ad_id = '11'").await,
+        40
+    );
+    // act_2: its range is emptied, its older days stay.
+    let r = rows(
+        &driver,
+        "SELECT count(*), CAST(max(date) AS VARCHAR) FROM metaads.insights_daily WHERE account_id = '2'",
+    )
+    .await;
+    assert_eq!(as_i64(&r[0][0]), 40 - 29);
+    assert_eq!(r[0][1], json!(ymd(day(30))));
+    let _ = std::fs::remove_dir_all(&cache);
 }

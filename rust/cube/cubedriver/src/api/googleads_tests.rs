@@ -94,6 +94,9 @@ fn driver_for(endpoint: &str, cache: &Path) -> ApiDriver<GoogleAdsSource> {
     ApiDriver::idle(source).unwrap()
 }
 
+/// Rows the fake leaves out: (entity, one id or all, first day, last day).
+type Hidden = (String, Option<String>, NaiveDate, NaiveDate);
+
 /// One searchStream call the fake received.
 #[derive(Debug, Clone)]
 struct Call {
@@ -118,6 +121,9 @@ struct Fake {
     /// Results per batch of the streamed answer.
     batch: usize,
     calls: Mutex<Vec<Call>>,
+    /// Rows left out of dated answers: (customer, campaign or ad group id
+    /// or every entity, first day, last day).
+    hidden: Mutex<Vec<Hidden>>,
 }
 
 fn between(query: &str) -> Option<(NaiveDate, NaiveDate)> {
@@ -144,6 +150,7 @@ impl Fake {
             campaigns: AtomicUsize::new(3),
             batch: 7,
             calls: Mutex::new(Vec::new()),
+            hidden: Mutex::new(Vec::new()),
         })
     }
 
@@ -160,6 +167,35 @@ impl Fake {
 
     fn calls(&self) -> Vec<Call> {
         self.calls.lock().unwrap().clone()
+    }
+
+    fn hide(&self, customer: &str, entity: Option<&str>, from: NaiveDate, to: NaiveDate) {
+        self.hidden.lock().unwrap().push((
+            customer.to_string(),
+            entity.map(str::to_string),
+            from,
+            to,
+        ));
+    }
+
+    fn is_hidden(&self, customer: &str, result: &Value) -> bool {
+        let Some(date) = result["segments"]["date"].as_str() else {
+            return false;
+        };
+        let date = NaiveDate::parse_from_str(date, "%Y-%m-%d").unwrap();
+        self.hidden
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(c, entity, from, to)| {
+                c == customer
+                    && date >= *from
+                    && date <= *to
+                    && entity.as_deref().is_none_or(|e| {
+                        result["campaign"]["id"].as_str() == Some(e)
+                            || result["adGroup"]["id"].as_str() == Some(e)
+                    })
+            })
     }
 
     fn clear(&self) {
@@ -201,8 +237,16 @@ impl Fake {
         }
         assert_eq!(request.method, "POST");
         let path = request.target.clone();
+        if !path.starts_with("/v26/") {
+            return MockResponse::json(
+                404,
+                "application/json",
+                json!({"error": {"code": 404, "status": "NOT_FOUND",
+                    "message": "The requested URL was not found on this server."}}),
+            );
+        }
         let customer = path
-            .strip_prefix("/v19/customers/")
+            .strip_prefix("/v26/customers/")
             .and_then(|p| p.strip_suffix("/googleAds:searchStream"))
             .unwrap_or_else(|| panic!("unexpected call {path}"))
             .to_string();
@@ -232,7 +276,7 @@ impl Fake {
                 "application/json",
                 json!([{"error": {"code": 429, "status": "RESOURCE_EXHAUSTED",
                     "message": "Resource has been exhausted (e.g. check quota).",
-                    "details": [{"@type": "type.googleapis.com/google.ads.googleads.v19.errors.GoogleAdsFailure",
+                    "details": [{"@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
                         "errors": [{"errorCode": {"quotaError": "RESOURCE_EXHAUSTED"},
                             "message": "Too many requests. Retry in 1 seconds."}]}]}}]),
             );
@@ -316,6 +360,7 @@ impl Fake {
             }
             other => panic!("unexpected FROM {other}"),
         }
+        results.retain(|r| !self.is_hidden(&customer, r));
         // searchStream answers a JSON array of batches.
         let mut batches: Vec<Value> = results
             .chunks(self.batch)
@@ -614,7 +659,7 @@ fn google_ads_errors_and_rate_limits() {
     assert!(googleads_rate_limited(400, &quota));
     let denied = json!([{"error": {"code": 403, "status": "PERMISSION_DENIED",
         "message": "The caller does not have permission",
-        "details": [{"@type": "type.googleapis.com/google.ads.googleads.v19.errors.GoogleAdsFailure",
+        "details": [{"@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
             "errors": [{"errorCode": {"authorizationError": "USER_PERMISSION_DENIED"},
                 "message": "User doesn't have permission to access customer."}]}]}}])
     .to_string();
@@ -846,7 +891,7 @@ async fn googleads_permission_denied_reaches_test_connection() {
     let fake = Fake::new();
     let denied = json!([{"error": {"code": 403, "status": "PERMISSION_DENIED",
         "message": "The caller does not have permission",
-        "details": [{"@type": "type.googleapis.com/google.ads.googleads.v19.errors.GoogleAdsFailure",
+        "details": [{"@type": "type.googleapis.com/google.ads.googleads.v26.errors.GoogleAdsFailure",
             "errors": [{"errorCode": {"authorizationError": "USER_PERMISSION_DENIED"},
                 "message": "User doesn't have permission to access customer. Note: If you're accessing a client customer, the manager's customer id must be set in the 'login-customer-id' header."}]}],
         "requestId": "abc"}}]);
@@ -913,7 +958,7 @@ fn googleads_config_checks_its_settings() {
     assert_eq!(ok.customer_ids, vec![A.to_string(), B.to_string()]);
     assert_eq!(ok.login_customer_id.as_deref(), Some(LOGIN));
     assert_eq!(ok.days, 90);
-    assert_eq!(ok.api_version, "v19");
+    assert_eq!(ok.api_version, "v26");
     assert!(ok.cache_dir.starts_with(&cache));
 
     for var in [
@@ -1023,4 +1068,108 @@ async fn the_factory_builds_googleads() {
         crate::factory::DriverFactory::create_with_env("googleads", driver_config, &env).unwrap();
     assert!(driver.read_only());
     driver.release().await.unwrap();
+}
+
+#[tokio::test]
+async fn googleads_rows_google_stops_returning_are_removed_in_the_window() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver_for(&server.endpoint, &cache);
+    driver.refresh_now().await.unwrap();
+    let campaign_days = |campaign: String| {
+        let driver = &driver;
+        async move {
+            count(
+                driver,
+                &format!("SELECT count(*) FROM googleads.campaign_daily WHERE campaign_id = '{campaign}'"),
+            )
+            .await
+        }
+    };
+    assert_eq!(campaign_days(format!("{A}02")).await, 91);
+
+    // A's campaign 02 and ad group 11 are no longer returned for day−10
+    // to day−5 (all-zero rows are left out); B returns nothing at all in
+    // its re-fetch window.
+    fake.hide(A, Some(&format!("{A}02")), day(10), day(5));
+    fake.hide(A, Some(&format!("{A}11")), day(10), day(5));
+    fake.hide(B, None, day(14), day(0));
+    driver.refresh_now().await.unwrap();
+
+    // Gone for those days only; older and later days, and the other
+    // campaign, stay.
+    assert_eq!(campaign_days(format!("{A}02")).await, 91 - 6);
+    assert_eq!(campaign_days(format!("{A}01")).await, 91);
+    let r = rows(
+        &driver,
+        &format!(
+            "SELECT min(date), max(date) FROM googleads.campaign_daily \
+             WHERE campaign_id = '{A}02' AND date BETWEEN DATE '{}' AND DATE '{}'",
+            ymd(day(10)),
+            ymd(day(5))
+        ),
+    )
+    .await;
+    assert_eq!(r[0][0], Value::Null);
+    assert_eq!(
+        count(
+            &driver,
+            &format!(
+                "SELECT count(*) FROM googleads.ad_group_daily WHERE ad_group_id = '{A}11' \
+                 AND date BETWEEN DATE '{}' AND DATE '{}'",
+                ymd(day(10)),
+                ymd(day(5))
+            )
+        )
+        .await,
+        0
+    );
+    // An empty chunk clears B's rows of that range, B's older days stay,
+    // and A is untouched by B.
+    for table in ["campaign_daily", "ad_group_daily", "keyword_daily"] {
+        let r = rows(
+            &driver,
+            &format!(
+                "SELECT count(*), CAST(max(date) AS VARCHAR) FROM googleads.{table} WHERE customer_id = '{B}'"
+            ),
+        )
+        .await;
+        let per_day = if table == "keyword_daily" { 4 } else { 2 };
+        assert_eq!(as_i64(&r[0][0]), per_day * (91 - 15), "{table}");
+        assert_eq!(r[0][1], json!(ymd(day(15))), "{table}");
+    }
+    assert_eq!(
+        count(
+            &driver,
+            &format!("SELECT count(*) FROM googleads.keyword_daily WHERE customer_id = '{A}'")
+        )
+        .await,
+        // Ad group 11's 2 keywords are gone on those 6 days too.
+        364 - 6 * 2
+    );
+
+    // B's newest date is now day−15: the next refresh reads from day−29.
+    fake.clear();
+    driver.refresh_now().await.unwrap();
+    assert_eq!(windows(&fake, B, "campaign"), vec![(day(29), day(0))]);
+    let _ = std::fs::remove_dir_all(&cache);
+}
+
+#[tokio::test]
+async fn googleads_unknown_api_version_names_the_setting() {
+    let fake = Fake::new();
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let mut env = env_for(&server.endpoint, &cache);
+    env.insert("CUBEJS_DB_GOOGLEADS_API_VERSION".into(), "v15".into());
+    let source = GoogleAdsSource::new(config(&env).unwrap());
+    source.set_today(Some(today()));
+    let driver = ApiDriver::idle(source).unwrap();
+    let err = driver.test_connection().await.unwrap_err().to_string();
+    assert!(err.contains("Google Ads (404)"), "{err}");
+    assert!(err.contains("CUBEJS_DB_GOOGLEADS_API_VERSION"), "{err}");
+    assert!(err.contains("v15"), "{err}");
+    assert_no_secret(&err);
+    let _ = std::fs::remove_dir_all(&cache);
 }

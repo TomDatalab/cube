@@ -6,7 +6,7 @@
 //! | `campaigns` | id, account_id, name, status, effective_status, objective, daily_budget, lifetime_budget, currency, created_time, start_time, stop_time | snapshot |
 //! | `adsets` | id, account_id, campaign_id, name, status, effective_status, optimization_goal, billing_event, daily_budget, lifetime_budget, currency, created_time, start_time, end_time | snapshot |
 //! | `ads` | id, account_id, campaign_id, adset_id, name, status, effective_status, creative_id, created_time | snapshot |
-//! | `insights_daily` | date, account_id, campaign_id, adset_id, ad_id, impressions, reach, clicks, spend, cpc, cpm, ctr, conversions, conversion_value, currency | merged by (ad_id, date) |
+//! | `insights_daily` | date, account_id, campaign_id, adset_id, ad_id, impressions, reach, clicks, spend, cpc, cpm, ctr, conversions, conversion_value, currency | per account and date range |
 //!
 //! Budgets are in the account currency's minor unit (cents), as Meta gives
 //! them; `spend`, `cpc`, `cpm` and `conversion_value` are in its major unit.
@@ -389,8 +389,8 @@ impl MetaAdsSource {
     }
 
     /// Each account's ad-level daily insights from its own window to
-    /// today, [`super::CHUNK_DAYS`] days per call, each chunk merged by
-    /// (ad_id, date) before the next is asked for.
+    /// today, [`super::CHUNK_DAYS`] days per call, each chunk replacing
+    /// that account's rows of its dates before the next is asked for.
     async fn fetch_insights(&self, store: &TableStore, columns: &[(&str, &str)]) -> Result<()> {
         let accounts = self.accounts().await?;
         let newest = store
@@ -434,11 +434,20 @@ impl MetaAdsSource {
                     failed.push((account.id.clone(), e.message));
                     continue 'accounts;
                 }
-                if !rows.is_empty() {
-                    store
-                        .merge_by_keys("insights_daily", &["ad_id", "date"], columns, rows)
-                        .await?;
-                }
+                // The account's whole range, even with no rows: an ad Meta
+                // no longer returns for a day is removed.
+                store
+                    .replace_range(
+                        "insights_daily",
+                        "account_id",
+                        &account.account_id,
+                        "date",
+                        start,
+                        end,
+                        columns,
+                        rows,
+                    )
+                    .await?;
             }
         }
         failed_result("Meta Ads", "metaads", failed)

@@ -158,6 +158,16 @@ fn tmp_of(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
+/// Which rows of a table's old file a write keeps (besides the new rows).
+enum Keep<'a> {
+    /// None: the file is replaced.
+    Nothing,
+    /// Those with no new row of the same values in these columns.
+    UnlessKeys(&'a [&'a str]),
+    /// Those for which this SQL condition over `o` (an old row) holds.
+    Where(String),
+}
+
 /// A directory of `<table>.parquet` files.
 #[derive(Debug, Clone)]
 pub struct TableStore {
@@ -287,7 +297,7 @@ impl TableStore {
         columns: &[(&str, &str)],
         rows: Vec<Vec<Value>>,
     ) -> Result<()> {
-        self.publish(table, columns, rows, None).await
+        self.publish(table, columns, rows, Keep::Nothing).await
     }
 
     /// Replaces in `table`'s file the rows whose `key_column` value is among
@@ -323,8 +333,52 @@ impl TableStore {
                 )));
             }
         }
-        let key = self.has(table).then_some(key_columns);
-        self.publish(table, columns, rows, key).await
+        let keep = if self.has(table) {
+            Keep::UnlessKeys(key_columns)
+        } else {
+            Keep::Nothing
+        };
+        self.publish(table, columns, rows, keep).await
+    }
+
+    /// Replaces in `table`'s file every row whose `key_column` is
+    /// `key_value` (as text) and whose DATE `date_column` is within
+    /// `start..=end` with `rows`, and keeps every other row. Unlike a key
+    /// merge, a row of that entity and range that `rows` no longer has is
+    /// removed, and with no `rows` the range is emptied. With no file yet
+    /// it is [`Self::write`].
+    #[allow(clippy::too_many_arguments)]
+    pub async fn replace_range(
+        &self,
+        table: &str,
+        key_column: &str,
+        key_value: &str,
+        date_column: &str,
+        start: chrono::NaiveDate,
+        end: chrono::NaiveDate,
+        columns: &[(&str, &str)],
+        rows: Vec<Vec<Value>>,
+    ) -> Result<()> {
+        for column in [key_column, date_column] {
+            if !columns.iter().any(|(name, _)| *name == column) {
+                return Err(store_error(format!("{table}: {column} is not a column")));
+            }
+        }
+        let keep = if self.has(table) {
+            // NULL (a null key or date) is not in the range: kept.
+            Keep::Where(format!(
+                "NOT coalesce(CAST(o.{} AS VARCHAR) = {} AND TRY_CAST(o.{} AS DATE) \
+                 BETWEEN DATE {} AND DATE {}, false)",
+                ident(key_column),
+                literal(key_value),
+                ident(date_column),
+                literal(&start.format("%Y-%m-%d").to_string()),
+                literal(&end.format("%Y-%m-%d").to_string()),
+            ))
+        } else {
+            Keep::Nothing
+        };
+        self.publish(table, columns, rows, keep).await
     }
 
     /// Writes the new file next to the old one and renames it into place.
@@ -333,7 +387,7 @@ impl TableStore {
         table: &str,
         columns: &[(&str, &str)],
         rows: Vec<Vec<Value>>,
-        merge_key: Option<&[&str]>,
+        keep: Keep<'_>,
     ) -> Result<()> {
         std::fs::create_dir_all(&self.dir)
             .map_err(|e| store_error(format!("{}: {e}", self.dir.display())))?;
@@ -347,27 +401,33 @@ impl TableStore {
                 .await
                 .map_err(store_error)??;
             let new_rows = select_new(columns, &ndjson);
-            let select = match merge_key {
-                None => new_rows,
-                Some(keys) => {
-                    let kept: Vec<String> = columns
-                        .iter()
-                        .map(|(name, ty)| format!("TRY_CAST(o.{0} AS {ty}) AS {0}", ident(name)))
-                        .collect();
+            let kept: Vec<String> = columns
+                .iter()
+                .map(|(name, ty)| format!("TRY_CAST(o.{0} AS {ty}) AS {0}", ident(name)))
+                .collect();
+            let old = |condition: String| {
+                format!(
+                    "WITH n AS ({new_rows}) \
+                     SELECT {} FROM read_parquet({}) o \
+                     WHERE {condition} \
+                     UNION ALL SELECT * FROM n",
+                    kept.join(", "),
+                    literal(&parquet.to_string_lossy()),
+                )
+            };
+            let select = match &keep {
+                Keep::Nothing => new_rows.clone(),
+                Keep::UnlessKeys(keys) => {
                     let same: Vec<String> = keys
                         .iter()
                         .map(|k| format!("n.{0} IS NOT DISTINCT FROM o.{0}", ident(k)))
                         .collect();
-                    format!(
-                        "WITH n AS ({new_rows}) \
-                         SELECT {} FROM read_parquet({}) o \
-                         WHERE NOT EXISTS (SELECT 1 FROM n WHERE {}) \
-                         UNION ALL SELECT * FROM n",
-                        kept.join(", "),
-                        literal(&parquet.to_string_lossy()),
-                        same.join(" AND "),
-                    )
+                    old(format!(
+                        "NOT EXISTS (SELECT 1 FROM n WHERE {})",
+                        same.join(" AND ")
+                    ))
                 }
+                Keep::Where(condition) => old(condition.clone()),
             };
             let sql = format!(
                 "COPY ({select}) TO {} (FORMAT parquet)",
