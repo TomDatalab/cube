@@ -1,5 +1,5 @@
 //! Platform APIs as tables: the engine every API connector (`ga4`,
-//! `youtube`, `searchconsole`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, `gbp`, `threads`, `whatsapp`, ...) shares.
+//! `youtube`, `searchconsole`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, `gbp`, `threads`, `whatsapp`, `pinterest`, ...) shares.
 //!
 //! A platform's reporting API is not an SQL database, so a connector
 //! fetches fixed reports into local Parquet files, one per table, and
@@ -62,6 +62,8 @@ pub mod linkedin;
     feature = "whatsapp"
 ))]
 pub mod meta;
+#[cfg(feature = "pinterest")]
+pub mod pinterest;
 #[cfg(feature = "searchconsole")]
 pub mod searchconsole;
 pub mod secrets;
@@ -103,6 +105,8 @@ pub use meta::ads::{MetaAdsConfig, MetaAdsSource};
 pub use meta::pages::{MetaConfig, MetaSource};
 #[cfg(feature = "whatsapp")]
 pub use meta::whatsapp::{WhatsAppConfig, WhatsAppSource};
+#[cfg(feature = "pinterest")]
+pub use pinterest::{PinterestConfig, PinterestSource};
 #[cfg(feature = "searchconsole")]
 pub use searchconsole::{SearchConsoleConfig, SearchConsoleSource};
 #[cfg(feature = "threads")]

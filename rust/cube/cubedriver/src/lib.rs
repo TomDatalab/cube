@@ -92,6 +92,8 @@ pub use api::{GbpConfig, GbpSource};
 pub use api::{ThreadsConfig, ThreadsSource};
 #[cfg(feature = "whatsapp")]
 pub use api::{WhatsAppConfig, WhatsAppSource};
+#[cfg(feature = "pinterest")]
+pub use api::{PinterestConfig, PinterestSource};
 #[cfg(feature = "linkedin")]
 pub use api::{LinkedInConfig, LinkedInSource};
 #[cfg(feature = "tiktok")]

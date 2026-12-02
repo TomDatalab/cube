@@ -9,7 +9,7 @@ const CONNECTORS = [
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
-  'threads', 'whatsapp',
+  'threads', 'whatsapp', 'pinterest',
 ];
 
 describe('connector logos', () => {
@@ -78,5 +78,23 @@ describe('connector logos', () => {
     const text = entry.databases[0].instructions;
     expect(text).toContain('whatsapp_business_management');
     expect(text).toContain('is_enabled_for_insights');
+  });
+
+  it('the Pinterest form offers the refresh grant, an access token alone and the ad accounts', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'pinterest')) as any;
+    const envs = entry.settings.map((s: any) => s.env);
+    for (const env of [
+      'CUBEJS_DB_PINTEREST_CLIENT_ID',
+      'CUBEJS_DB_PINTEREST_CLIENT_SECRET',
+      'CUBEJS_DB_PINTEREST_REFRESH_TOKEN',
+      'CUBEJS_DB_PINTEREST_ACCESS_TOKEN',
+      'CUBEJS_DB_PINTEREST_AD_ACCOUNT_IDS',
+      'CUBEJS_DB_PINTEREST_DAYS',
+    ]) {
+      expect(envs).toContain(env);
+    }
+    const text = entry.databases[0].instructions;
+    expect(text).toContain('user_accounts:read');
+    expect(text).toContain('ads:read');
   });
 });

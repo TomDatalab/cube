@@ -38,6 +38,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "mysqlauroraserverless",
     "oracle",
     "pinot",
+    "pinterest",
     "postgres",
     "prestodb",
     "questdb",

@@ -726,12 +726,28 @@ async fn expired_limited<S: ApiSource>(
     let raw = format!("SELECT count(*) FROM read_parquet('{}')", aged.file.display());
     assert_eq!(count(&again, &raw).await.unwrap(), 2);
     assert_eq!(visible(&case, &aged.conn(), &[aged.raw]).await, 2);
-    // Answered: checked again, no new check until it expires.
+    // Answered: checked again, no new check until it expires. (A check
+    // names its entity; a connector that finds entities through the API,
+    // such as Pinterest's user account, may still ask for those.)
     aged.spent.store(false, Ordering::SeqCst);
     again.verify_now().await.unwrap();
-    let asked = aged.server.requests().len();
+    let checks = || {
+        aged.server
+            .requests()
+            .iter()
+            .filter(|r| {
+                let text = format!(
+                    "{} {}",
+                    percent_decoded(&r.target),
+                    String::from_utf8_lossy(&r.body)
+                );
+                case.ids.iter().any(|id| text.contains(id))
+            })
+            .count()
+    };
+    let asked = checks();
     aged.conn().verify_now().await.unwrap();
-    assert_eq!(aged.server.requests().len(), asked, "a fresh check was made again");
+    assert_eq!(checks(), asked, "a fresh check was made again");
     assert_eq!(visible(&case, &again, &[aged.raw]).await, 2);
 }
 
@@ -1816,6 +1832,71 @@ mod whatsapp {
             "application/json",
             json!({"error": {"message": "(#80008) There have been too many calls to this WhatsApp Business account.",
                 "type": "OAuthException", "code": 80008}}),
+        )
+    }
+
+    expiry_tests!();
+}
+
+#[cfg(feature = "pinterest")]
+mod pinterest {
+    use super::*;
+
+    /// Ad accounts, read with one access token. The user account the
+    /// token is (`/v5/user_account`, which names no id) is refused by the
+    /// fake with 403, as a token without `user_accounts:read` is: it is
+    /// left out, the ad accounts are read.
+    fn env(ep: &str, root: &Path, cred: &str, ids: &[&str]) -> HashMap<String, String> {
+        env_of(
+            vec![
+                ("CUBEJS_DB_TYPE", "pinterest".to_string()),
+                ("CUBEJS_DB_PINTEREST_ACCESS_TOKEN", secret("tok", cred)),
+                ("CUBEJS_DB_PINTEREST_AD_ACCOUNT_IDS", ids.join(",")),
+                ("CUBEJS_DB_PINTEREST_API_URL", ep.to_string()),
+            ],
+            root,
+        )
+    }
+
+    fn make(env: &HashMap<String, String>) -> ApiDriver<PinterestSource> {
+        let config = PinterestConfig::from_env_source(driver_config(env), env).unwrap();
+        ApiDriver::idle(PinterestSource::new(config)).unwrap()
+    }
+
+    fn case() -> Case {
+        Case {
+            env,
+            ids: ["73011", "73022", "73033"],
+            table: |_| "ad_accounts",
+            // `GET /v5/ad_accounts/{id}`.
+            ok: |_, id, _| json!({"id": id, "name": "Account", "currency": "USD"}),
+            single: false,
+        }
+    }
+
+    // No adoption tests: `pinterest` is new, there is no cache of before to
+    // take over (`legacy_rows` is the default `None`).
+
+    #[tokio::test]
+    async fn pinterest_history_survives_credential_changes() {
+        scenario(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn pinterest_hides_rows_from_a_refused_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn pinterest_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, quota).await;
+    }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            429,
+            "application/json",
+            json!({"code": 8, "message": "You have exceeded your rate limit. Try again later."}),
         )
     }
 

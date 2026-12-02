@@ -27,6 +27,7 @@ import logoLinkedin from '../img/db/linkedin.svg';
 import logoTiktok from '../img/db/tiktok.svg';
 import logoThreads from '../img/db/threads.svg';
 import logoWhatsapp from '../img/db/whatsapp.svg';
+import logoPinterest from '../img/db/pinterest.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -436,6 +437,33 @@ Data refreshes every 6 hours.
       { env: 'CUBEJS_DB_WHATSAPP_ACCESS_TOKEN', title: 'System user access token' },
       { env: 'CUBEJS_DB_WHATSAPP_WABA_IDS', title: 'WhatsApp Business account IDs (comma-separated)' },
       { env: 'CUBEJS_DB_WHATSAPP_DAYS', title: 'Days of history (90, max 365)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Pinterest',
+        driver: 'pinterest',
+        logo: logoPinterest,
+        instructions: `
+Create an app at developers.pinterest.com, have the Pinterest account authorize it with the <code>user_accounts:read</code>,
+<code>pins:read</code>, <code>boards:read</code> and <code>ads:read</code> scopes and paste the app ID, the app secret and the
+refresh token. The access token comes from <code>/v5/oauth/token</code> and is renewed automatically; Pinterest rotates the refresh
+token on each renewal and the newest one is kept on the server (or paste an access token alone, used as it is). Ad account IDs are
+optional (empty: every ad account the token can read). Tables: user_daily (impressions, saves, pin clicks, outbound clicks,
+engagements), pins (created, title, link, board), ad_accounts, campaigns and campaign_daily (spend in the account's currency,
+impressions, clicks, conversions, checkout value). The ad tables stay empty without an ad account. The last 7 days are read again on
+each refresh. History: up to 90 days (Pinterest's analytics limit). Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_PINTEREST_CLIENT_ID', title: 'App ID' },
+      { env: 'CUBEJS_DB_PINTEREST_CLIENT_SECRET', title: 'App secret' },
+      { env: 'CUBEJS_DB_PINTEREST_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_PINTEREST_ACCESS_TOKEN', title: 'Access token (optional, instead of the three above)' },
+      { env: 'CUBEJS_DB_PINTEREST_AD_ACCOUNT_IDS', title: 'Ad account IDs (optional, comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_PINTEREST_DAYS', title: 'Days of history (90, max 90)' },
     ],
   },
   {

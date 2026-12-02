@@ -67,6 +67,10 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     // messaging, pricing and template analytics as tables
     // (`api::meta::whatsapp`).
     "whatsapp",
+    // A Pinterest user's daily analytics and pins, and its ad accounts'
+    // campaigns and daily campaign analytics, as tables
+    // (`api::pinterest`).
+    "pinterest",
     "cubestore",
     "ksql",
     "questdb",
@@ -149,6 +153,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "threads",
     #[cfg(feature = "whatsapp")]
     "whatsapp",
+    #[cfg(feature = "pinterest")]
+    "pinterest",
     #[cfg(feature = "federation")]
     "federated",
 ];
@@ -417,6 +423,12 @@ impl DriverFactory {
                     config, env,
                 )?),
             )?)),
+            #[cfg(feature = "pinterest")]
+            "pinterest" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::PinterestSource::new(crate::api::PinterestConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
             // It needs the child drivers of its sources; the server builds it.
             #[cfg(feature = "federation")]
             "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
@@ -531,6 +543,7 @@ mod tests {
         ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
         ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
         ("whatsapp", "CUBEJS_DB_WHATSAPP_ACCESS_TOKEN"),
+        ("pinterest", "CUBEJS_DB_PINTEREST_ACCESS_TOKEN"),
     ];
 
     #[test]
