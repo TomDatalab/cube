@@ -68,6 +68,13 @@ use crate::config::{DriverConfig, EnvSource};
 use crate::error::{DriverError, Result};
 
 const SERVICE: &str = "WhatsApp Business";
+/// The words of a WABA the token may not load (a refusal).
+const NOT_READABLE: &str = "the token may not read WhatsApp Business account";
+
+/// Meta's `error.error_subcode` of a failed call.
+fn error_subcode(e: &ApiError) -> Option<i64> {
+    e.body.as_ref().and_then(|b| b["error"]["error_subcode"].as_i64())
+}
 pub const DEFAULT_DAYS: u32 = 90;
 /// Messaging and pricing analytics look back one year: today and the 364
 /// before (a start a full 365 days back is past it).
@@ -741,12 +748,21 @@ impl ApiSource for WhatsAppSource {
     }
 
     /// The WABA read with the token (`/{waba-id}?fields=id`): only a token
-    /// with access to it gets it.
+    /// with access to it gets it. Code 100 with subcode 33 (the object
+    /// "cannot be loaded due to missing permissions") is a refusal.
     async fn verify_entity(&self, waba: &str) -> Result<()> {
-        self.graph
+        match self
+            .graph
             .get(waba, &[("fields", "id")], &self.config.access_token)
-            .await?;
-        Ok(())
+            .await
+        {
+            Ok(_) => Ok(()),
+            Err(mut e) if error_code(&e) == Some(100) && error_subcode(&e) == Some(33) => {
+                e.message = format!("{} ({NOT_READABLE} {waba})", e.message);
+                Err(e.into())
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     fn begin_refresh(&self) {
@@ -754,7 +770,9 @@ impl ApiSource for WhatsAppSource {
     }
 
     fn denies_access(&self, error: &DriverError) -> bool {
-        super::meta_denied(&error.to_string())
+        let message = error.to_string();
+        super::meta_denied(&message)
+            || message.contains(NOT_READABLE) && !crate::api::says_limited(&message)
     }
 
     fn credential_fingerprint(&self, _waba: &str) -> String {

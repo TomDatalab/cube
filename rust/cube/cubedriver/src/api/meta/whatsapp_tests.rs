@@ -976,3 +976,32 @@ async fn whatsapp_the_longest_window_stays_within_one_year() {
     assert!(config(&e).is_err());
     let _ = std::fs::remove_dir_all(&cache);
 }
+
+/// A WABA the token cannot load for missing permissions (code 100,
+/// subcode 33) is refused; code 100 alone (a bad parameter) is not.
+#[tokio::test]
+async fn whatsapp_a_waba_the_token_cannot_load_is_refused() {
+    let fake = Fake::new();
+    fake.fail(
+        "222",
+        400,
+        json!({"error": {"message": "Unsupported get request. Object with ID '222' does not exist, \
+            cannot be loaded due to missing permissions, or does not support this operation.",
+            "type": "GraphMethodException", "code": 100, "error_subcode": 33}}),
+    );
+    fake.fail(
+        "333",
+        400,
+        json!({"error": {"message": "Invalid parameter", "type": "OAuthException", "code": 100}}),
+    );
+    let server = serve(fake.clone()).await;
+    let cache = scratch_dir();
+    let driver = driver_for(&env_for(&server.endpoint, &cache));
+    let err = driver.source().verify_entity("222").await.unwrap_err();
+    assert!(driver.source().denies_access(&err), "{err}");
+    assert!(!err.to_string().contains(TOKEN), "{err}");
+    let err = driver.source().verify_entity("333").await.unwrap_err();
+    assert!(!driver.source().denies_access(&err), "{err}");
+    driver.source().verify_entity("111").await.unwrap();
+    let _ = std::fs::remove_dir_all(&cache);
+}
