@@ -104,6 +104,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
+    "whatsapp",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -134,6 +135,7 @@ linkedin = ["api"]
 tiktok = ["api"]
 gbp = ["api"]
 threads = ["api"]
+whatsapp = ["api"]
 databricks = []
 hive = ["dep:thrift"]
 federation = ["dep:datafusion"]

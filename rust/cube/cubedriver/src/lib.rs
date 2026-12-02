@@ -90,6 +90,8 @@ pub use api::{GoogleAdsConfig, GoogleAdsSource};
 pub use api::{GbpConfig, GbpSource};
 #[cfg(feature = "threads")]
 pub use api::{ThreadsConfig, ThreadsSource};
+#[cfg(feature = "whatsapp")]
+pub use api::{WhatsAppConfig, WhatsAppSource};
 #[cfg(feature = "linkedin")]
 pub use api::{LinkedInConfig, LinkedInSource};
 #[cfg(feature = "tiktok")]

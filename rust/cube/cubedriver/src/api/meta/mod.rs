@@ -7,6 +7,7 @@
 //! * [`pages`]: `meta`, Facebook Pages and their Instagram Business
 //!   accounts.
 //! * [`ads`]: `metaads`, the Marketing API's ad accounts.
+//! * [`whatsapp`]: `whatsapp`, WhatsApp Business accounts (WABAs).
 //!
 //! The token always goes in the `Authorization: Bearer` header. Meta's
 //! `paging.next` links carry an `access_token` in their query: it is taken
@@ -19,6 +20,8 @@
 pub mod ads;
 #[cfg(feature = "meta")]
 pub mod pages;
+#[cfg(feature = "whatsapp")]
+pub mod whatsapp;
 
 use std::collections::HashSet;
 use std::path::Path;

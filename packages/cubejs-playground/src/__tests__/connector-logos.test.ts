@@ -9,7 +9,7 @@ const CONNECTORS = [
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
-  'threads',
+  'threads', 'whatsapp',
 ];
 
 describe('connector logos', () => {
@@ -67,5 +67,16 @@ describe('connector logos', () => {
     const text = entry.databases[0].instructions;
     expect(text).toContain('threads_manage_insights');
     expect(text).toContain('th_refresh_token');
+  });
+
+  it('the WhatsApp Business form offers its token and WABA ids and explains template analytics', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'whatsapp')) as any;
+    const envs = entry.settings.map((s: any) => s.env);
+    for (const env of ['CUBEJS_DB_WHATSAPP_ACCESS_TOKEN', 'CUBEJS_DB_WHATSAPP_WABA_IDS', 'CUBEJS_DB_WHATSAPP_DAYS']) {
+      expect(envs).toContain(env);
+    }
+    const text = entry.databases[0].instructions;
+    expect(text).toContain('whatsapp_business_management');
+    expect(text).toContain('is_enabled_for_insights');
   });
 });

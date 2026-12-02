@@ -26,6 +26,7 @@ import logoGbp from '../img/db/gbp.svg';
 import logoLinkedin from '../img/db/linkedin.svg';
 import logoTiktok from '../img/db/tiktok.svg';
 import logoThreads from '../img/db/threads.svg';
+import logoWhatsapp from '../img/db/whatsapp.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -411,6 +412,30 @@ insights start). Data refreshes every 6 hours.
       { env: 'CUBEJS_DB_THREADS_ACCESS_TOKEN', title: 'Long-lived access token' },
       { env: 'CUBEJS_DB_THREADS_USER_ID', title: 'Threads user ID (optional, empty = the token\'s user)' },
       { env: 'CUBEJS_DB_THREADS_DAYS', title: 'Days of history (90, max 730)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'WhatsApp Business',
+        driver: 'whatsapp',
+        logo: logoWhatsapp,
+        instructions: `
+In Meta Business Settings, create a system user, give it the WhatsApp Business accounts (WABAs) to read and generate a token with
+the <code>whatsapp_business_management</code> permission. Paste that token and the WABA IDs (comma-separated; each is in WhatsApp
+Manager, account settings). Tables: phone_numbers (display number, verified name, quality, messaging limit), templates (name,
+language, category, status), message_daily (messages sent and delivered per phone number), pricing_daily (volume and cost per
+country, pricing category and type) and template_daily (sent, delivered, read and clicked per template). Template analytics must be
+confirmed once for each WABA (in WhatsApp Manager, or <code>POST /&lt;WABA_ID&gt;?is_enabled_for_insights=true</code>); until then
+template_daily stays empty. The last 7 days are read again on each refresh. History: up to 365 days (template analytics: 90 days).
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_WHATSAPP_ACCESS_TOKEN', title: 'System user access token' },
+      { env: 'CUBEJS_DB_WHATSAPP_WABA_IDS', title: 'WhatsApp Business account IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_WHATSAPP_DAYS', title: 'Days of history (90, max 365)' },
     ],
   },
   {

@@ -1758,3 +1758,66 @@ mod threads {
 
     expiry_tests!();
 }
+
+#[cfg(feature = "whatsapp")]
+mod whatsapp {
+    use super::*;
+
+    /// WhatsApp Business accounts (WABAs), read with one system-user token.
+    fn env(ep: &str, root: &Path, cred: &str, ids: &[&str]) -> HashMap<String, String> {
+        env_of(
+            vec![
+                ("CUBEJS_DB_TYPE", "whatsapp".to_string()),
+                ("CUBEJS_DB_WHATSAPP_ACCESS_TOKEN", secret("tok", cred)),
+                ("CUBEJS_DB_WHATSAPP_WABA_IDS", ids.join(",")),
+                ("CUBEJS_DB_WHATSAPP_API_URL", ep.to_string()),
+            ],
+            root,
+        )
+    }
+
+    fn make(env: &HashMap<String, String>) -> ApiDriver<WhatsAppSource> {
+        let config = WhatsAppConfig::from_env_source(driver_config(env), env).unwrap();
+        ApiDriver::idle(WhatsAppSource::new(config)).unwrap()
+    }
+
+    fn case() -> Case {
+        Case {
+            env,
+            ids: ["73011", "73022", "73033"],
+            table: |_| "phone_numbers",
+            // `/{waba-id}?fields=id`.
+            ok: |_, id, _| json!({"id": id}),
+            single: false,
+        }
+    }
+
+    // No adoption tests: `whatsapp` is new, there is no cache of before to
+    // take over (`legacy_rows` is the default `None`).
+
+    #[tokio::test]
+    async fn whatsapp_history_survives_credential_changes() {
+        scenario(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn whatsapp_hides_rows_from_a_refused_credential() {
+        revocation(case(), make).await;
+    }
+
+    #[tokio::test]
+    async fn whatsapp_a_spent_quota_is_no_refusal() {
+        quota_keeps_rows(case(), make, quota).await;
+    }
+
+    fn quota() -> MockResponse {
+        MockResponse::json(
+            400,
+            "application/json",
+            json!({"error": {"message": "(#80008) There have been too many calls to this WhatsApp Business account.",
+                "type": "OAuthException", "code": 80008}}),
+        )
+    }
+
+    expiry_tests!();
+}

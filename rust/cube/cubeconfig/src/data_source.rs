@@ -49,6 +49,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "tiktok",
     "trino",
     "vertica",
+    "whatsapp",
     "youtube",
 ];
 
