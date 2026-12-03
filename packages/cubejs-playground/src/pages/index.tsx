@@ -6,3 +6,4 @@ export * from './Api/ApiPage';
 export * from './DataSources/DataSourcesPage';
 export * from './Login/LoginPage';
 export * from './Admin/AdminPage';
+export * from './Dashboard/DashboardPage';

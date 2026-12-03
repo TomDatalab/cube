@@ -66,7 +66,7 @@ describe('Sidebar', () => {
     rbac = ADMIN;
     render();
 
-    expect(labels()).toEqual(['Playground', 'Data Model', 'Data Source', 'API']);
+    expect(labels()).toEqual(['Playground', 'Dashboard', 'Data Model', 'Data Source', 'API']);
     expect(host.textContent).toContain('Administração');
     expect(group()?.getAttribute('aria-expanded')).toBe('false');
   });
@@ -78,12 +78,12 @@ describe('Sidebar', () => {
     act(() => group()!.click());
 
     expect(group()?.getAttribute('aria-expanded')).toBe('true');
-    expect(labels().slice(4)).toEqual(['Organizations', 'Workspaces', 'Roles', 'Rules', 'Groups', 'Users']);
+    expect(labels().slice(5)).toEqual(['Organizations', 'Workspaces', 'Roles', 'Rules', 'Groups', 'Users']);
     expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href')))
       .toEqual(['/admin/organizations', '/admin/workspaces', '/admin/roles', '/admin/rules', '/admin/groups', '/admin/users']);
 
     act(() => group()!.click());
-    expect(labels()).toHaveLength(4);
+    expect(labels()).toHaveLength(5);
   });
 
   it('opens the group of the current page and marks the page', () => {
@@ -98,7 +98,7 @@ describe('Sidebar', () => {
     rbac = USER;
     render();
 
-    expect(labels()).toEqual(['Playground', 'API']);
+    expect(labels()).toEqual(['Playground', 'Dashboard', 'API']);
     expect(host.textContent).not.toContain('Administração');
     expect(group()).toBeNull();
   });
@@ -107,7 +107,7 @@ describe('Sidebar', () => {
     rbac = NO_RBAC;
     render();
 
-    expect(labels()).toEqual(['Playground', 'Data Model', 'Data Source', 'API']);
+    expect(labels()).toEqual(['Playground', 'Dashboard', 'Data Model', 'Data Source', 'API']);
     expect(group()).toBeNull();
   });
 
@@ -150,5 +150,6 @@ describe('pageFor', () => {
     expect(pageTrail('/admin').map((p) => p.label)).toEqual(['Admin']);
     expect(pageTrail('/build').map((p) => p.label)).toEqual(['Playground']);
     expect(pageTrail('/api').map((p) => p.label)).toEqual(['API']);
+    expect(pageTrail('/dashboard').map((p) => p.label)).toEqual(['Dashboard']);
   });
 });

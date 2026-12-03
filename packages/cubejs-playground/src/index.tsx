@@ -12,6 +12,7 @@ import {
   ApiPage,
   DataSourcesPage,
   AdminPage,
+  DashboardPage,
 } from './pages';
 import { SecurityContextProvider } from './components/SecurityContext/SecurityContextProvider';
 import { AppContextProvider } from './components/AppContext';
@@ -69,6 +70,7 @@ ReactDOM.render(
             </SecurityContextProvider>
           )}
         />
+        <Route key="dashboard" path="/dashboard" component={DashboardPage} />
         <Route
           key="schema"
           path="/schema"
