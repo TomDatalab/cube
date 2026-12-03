@@ -70,7 +70,7 @@ ReactDOM.render(
             </SecurityContextProvider>
           )}
         />
-        <Route key="dashboard" path="/dashboard" component={DashboardPage} />
+        <Route key="dashboard" path="/dashboard" render={() => <AdminOnly><DashboardPage /></AdminOnly>} />
         <Route
           key="schema"
           path="/schema"

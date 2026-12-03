@@ -104,3 +104,14 @@ export function getChartColorByIndex(index: number) {
 export function getChartSolidColorByIndex(index: number) {
   return CHART_SOLID_COLORS[index % CHART_COLORS.length];
 }
+
+// The Dashboard's series: the bossa blue and teal first; amber and red keep
+// their usual meaning for 4xx and 5xx.
+export const DASHBOARD_COLORS = {
+  blue: '#2f5597',
+  teal: '#19bfad',
+  amber: '#f59e0b',
+  red: '#dc2626',
+  violet: '#8b5cf6',
+  sky: '#8fb4e6',
+} as const;

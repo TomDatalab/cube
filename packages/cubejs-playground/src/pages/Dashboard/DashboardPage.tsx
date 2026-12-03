@@ -1,18 +1,319 @@
-import { EmptyState } from '@/components/kit';
+import { ReactNode, useEffect, useMemo, useState } from 'react';
+import {
+  Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, Line, LineChart,
+  ResponsiveContainer, Tooltip, XAxis, YAxis,
+} from 'recharts';
 
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { EmptyState, Spinner } from '@/components/kit';
+import { cn } from '@/lib/utils';
+
+import { usePlaygroundContext } from '../../hooks';
+import { DASHBOARD_COLORS } from '../../QueryBuilderV2/utils/chart-colors';
+import { authHeaders } from '../../shared/auth';
+import { apiFetch } from '../../shared/helpers';
 import { Content, Header } from '../components/Ui';
+import {
+  formatBytes, formatClock, formatMs, formatNumber, formatPercent, formatUptime,
+  METRICS_PATH, MetricsSnapshot, POLL_MS, summarize, WindowMinutes, WINDOWS, windowSamples,
+} from './metrics';
 
-// A placeholder for now: the page exists, its panels come later.
+const {
+  blue: BLUE, teal: TEAL, amber: AMBER, red: RED, violet: VIOLET, sky: SKY,
+} = DASHBOARD_COLORS;
+
+const AXIS = { stroke: 'currentColor', fontSize: 11, tickLine: false, axisLine: false } as const;
+const GRID = { stroke: 'currentColor', strokeOpacity: 0.12, vertical: false } as const;
+const TOOLTIP_STYLE = {
+  background: 'var(--popover, #fff)',
+  color: 'var(--popover-foreground, #111)',
+  border: '1px solid var(--border, #ddd)',
+  borderRadius: 8,
+  fontSize: 12,
+};
+const clockLabel = (ts: any) => formatClock(Number(ts));
+
+/** Polls the metrics every 5 s; keeps the last data through a failure. */
+function useMetrics() {
+  const context = usePlaygroundContext();
+  const token = authHeaders().Authorization || context?.cubejsToken || '';
+  const [data, setData] = useState<MetricsSnapshot | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    const load = async () => {
+      try {
+        const response = await apiFetch(METRICS_PATH, { headers: token ? { Authorization: token } : {} });
+        const body = await response.json().catch(() => null);
+        if (!live) return;
+        if (!response.ok) {
+          setError(body?.error || `HTTP ${response.status}`);
+          return;
+        }
+        setData(body);
+        setError(null);
+      } catch (e: any) {
+        if (live) setError(e?.message || 'Falha ao ler as métricas');
+      }
+    };
+    load();
+    const timer = setInterval(load, POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(timer);
+    };
+  }, [token]);
+
+  return { data, error };
+}
+
+function Kpi({ label, value, hint }: { label: string; value: string; hint?: string }) {
+  return (
+    <Card className="tw:gap-1 tw:py-4" data-testid="dashboard-kpi">
+      <CardContent className="tw:px-4">
+        <div className="tw:text-xs tw:text-muted-foreground">{label}</div>
+        <div className="tw:mt-1 tw:text-2xl tw:font-semibold tw:tabular-nums">{value}</div>
+        {hint ? <div className="tw:text-xs tw:text-muted-foreground">{hint}</div> : null}
+      </CardContent>
+    </Card>
+  );
+}
+
+function ChartCard({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+  return (
+    <Card className={cn('tw:gap-2 tw:py-4', className)} data-testid="dashboard-chart">
+      <CardHeader className="tw:px-4">
+        <CardTitle className="tw:text-sm tw:font-medium">{title}</CardTitle>
+      </CardHeader>
+      <CardContent className="tw:h-56 tw:px-2 tw:text-muted-foreground">
+        <ResponsiveContainer width="100%" height="100%">{children as any}</ResponsiveContainer>
+      </CardContent>
+    </Card>
+  );
+}
+
+function timeAxis() {
+  return (
+    <XAxis
+      dataKey="ts"
+      type="number"
+      scale="time"
+      domain={['dataMin', 'dataMax']}
+      tickFormatter={clockLabel}
+      minTickGap={40}
+      {...AXIS}
+    />
+  );
+}
+
 export function DashboardPage() {
+  const { data, error } = useMetrics();
+  const [minutes, setMinutes] = useState<WindowMinutes>(15);
+
+  const samples = useMemo(() => {
+    if (!data) return [];
+    const now = data.samples.length ? data.samples[data.samples.length - 1].ts : Date.now();
+    return windowSamples(data.samples, minutes, now).map((s) => ({
+      ...s,
+      rssMb: s.rssBytes != null ? s.rssBytes / 1048576 : null,
+    }));
+  }, [data, minutes]);
+  const summary = useMemo(() => summarize(samples), [samples]);
+  const last = samples[samples.length - 1];
+  const secs = data?.intervalSeconds || 5;
+
   return (
     <div className="tw:text-foreground">
-      <Header>
-        <h1 className="tw:text-3xl tw:font-semibold">Dashboard</h1>
+      <Header className="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3">
+        <div>
+          <h1 className="tw:text-3xl tw:font-semibold">Dashboard</h1>
+          <p className="tw:text-sm tw:text-muted-foreground">Desempenho do servidor, atualizado a cada 5 segundos</p>
+        </div>
+        <div role="group" aria-label="Janela" className="tw:inline-flex tw:rounded-md tw:border tw:border-border tw:p-0.5">
+          {WINDOWS.map((w) => (
+            <button
+              key={w}
+              type="button"
+              aria-pressed={minutes === w}
+              onClick={() => setMinutes(w)}
+              className={cn(
+                'tw:cursor-pointer tw:rounded tw:px-3 tw:py-1 tw:text-sm',
+                minutes === w ? 'tw:bg-primary tw:text-primary-foreground' : 'tw:text-muted-foreground tw:hover:text-foreground'
+              )}
+            >
+              {w === 60 ? '1 h' : `${w} min`}
+            </button>
+          ))}
+        </div>
       </Header>
       <Content className="tw:pb-12">
-        <div data-testid="dashboard-empty">
-          <EmptyState>Nenhum painel ainda</EmptyState>
-        </div>
+        {error ? (
+          <div
+            role="alert"
+            data-testid="dashboard-error"
+            className="tw:mb-4 tw:rounded-md tw:border tw:border-destructive/40 tw:bg-destructive/10 tw:px-3 tw:py-2 tw:text-sm tw:text-destructive"
+          >
+            Não foi possível ler as métricas: {error}
+          </div>
+        ) : null}
+
+        {!data && !error ? <EmptyState><Spinner className="tw:mx-auto" /></EmptyState> : null}
+
+        {data ? (
+          <>
+            <div className="tw:grid tw:grid-cols-2 tw:gap-3 tw:md:grid-cols-3 tw:xl:grid-cols-6">
+              <Kpi label="Requisições/s" value={formatNumber(summary.rps, 2)} hint={`${summary.requests} na janela`} />
+              <Kpi label="Latência p95 (pico)" value={formatMs(summary.p95)} />
+              <Kpi label="Erros 5xx" value={formatPercent(summary.errorRate)} />
+              <Kpi label="CPU do servidor" value={formatPercent(summary.procCpu)} hint={`máquina ${formatPercent(last?.hostCpu)}`} />
+              <Kpi
+                label="Memória do servidor"
+                value={formatBytes(summary.rssBytes)}
+                hint={`máquina ${formatBytes(last?.memUsed)} de ${formatBytes(last?.memTotal)}`}
+              />
+              <Kpi label="No ar há" value={formatUptime(data.uptimeSeconds)} hint={`${formatNumber(last?.inFlight)} em andamento`} />
+            </div>
+
+            {samples.length === 0 ? (
+              <EmptyState className="tw:mt-6">As primeiras amostras chegam em alguns segundos</EmptyState>
+            ) : (
+              <div className="tw:mt-4 tw:grid tw:grid-cols-1 tw:gap-4 tw:lg:grid-cols-2">
+                <ChartCard title="Requisições por segundo, por status" className="tw:lg:col-span-2">
+                  <AreaChart
+                    data={samples.map((s) => ({
+                      ts: s.ts, '2xx': s.s2xx / secs, '3xx': s.s3xx / secs, '4xx': s.s4xx / secs, '5xx': s.s5xx / secs,
+                    }))}
+                  >
+                    <CartesianGrid {...GRID} />
+                    {timeAxis()}
+                    <YAxis width={40} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(2)} />
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
+                    <Area type="monotone" dataKey="2xx" stackId="s" stroke={TEAL} fill={TEAL} fillOpacity={0.35} isAnimationActive={false} />
+                    <Area type="monotone" dataKey="3xx" stackId="s" stroke={BLUE} fill={BLUE} fillOpacity={0.35} isAnimationActive={false} />
+                    <Area type="monotone" dataKey="4xx" stackId="s" stroke={AMBER} fill={AMBER} fillOpacity={0.35} isAnimationActive={false} />
+                    <Area type="monotone" dataKey="5xx" stackId="s" stroke={RED} fill={RED} fillOpacity={0.45} isAnimationActive={false} />
+                  </AreaChart>
+                </ChartCard>
+
+                <ChartCard title="Latência (p50, p95, p99)">
+                  <LineChart data={samples}>
+                    <CartesianGrid {...GRID} />
+                    {timeAxis()}
+                    <YAxis width={52} tickFormatter={(v) => formatMs(v)} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatMs(Number(v))} />
+                    <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
+                    <Line type="monotone" dataKey="p50" stroke={TEAL} dot={false} strokeWidth={2} connectNulls isAnimationActive={false} />
+                    <Line type="monotone" dataKey="p95" stroke={BLUE} dot={false} strokeWidth={2} connectNulls isAnimationActive={false} />
+                    <Line
+                      type="monotone"
+                      dataKey="p99"
+                      stroke={RED}
+                      dot={false}
+                      strokeWidth={1.5}
+                      strokeDasharray="4 3"
+                      connectNulls
+                      isAnimationActive={false}
+                    />
+                  </LineChart>
+                </ChartCard>
+
+                <ChartCard title="CPU (% da máquina)">
+                  <LineChart data={samples}>
+                    <CartesianGrid {...GRID} />
+                    {timeAxis()}
+                    <YAxis width={40} domain={[0, 100]} tickFormatter={(v) => `${v}%`} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatPercent(Number(v))} />
+                    <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
+                    <Line type="monotone" name="Servidor" dataKey="procCpu" stroke={BLUE} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="monotone" name="Máquina" dataKey="hostCpu" stroke={SKY} dot={false} strokeWidth={2} isAnimationActive={false} />
+                  </LineChart>
+                </ChartCard>
+
+                <ChartCard title="Memória do servidor (MB)">
+                  <AreaChart data={samples}>
+                    <defs>
+                      <linearGradient id="dash-rss" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor={VIOLET} stopOpacity={0.5} />
+                        <stop offset="95%" stopColor={VIOLET} stopOpacity={0.05} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid {...GRID} />
+                    {timeAxis()}
+                    <YAxis width={48} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => `${Number(v).toFixed(1)} MB`} />
+                    <Area type="monotone" name="RSS" dataKey="rssMb" stroke={VIOLET} fill="url(#dash-rss)" isAnimationActive={false} />
+                  </AreaChart>
+                </ChartCard>
+
+                <ChartCard title="Carga da máquina (1, 5, 15 min)">
+                  <LineChart data={samples}>
+                    <CartesianGrid {...GRID} />
+                    {timeAxis()}
+                    <YAxis width={40} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(2)} />
+                    <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
+                    <Line type="monotone" name="1 min" dataKey="load1" stroke={BLUE} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="monotone" name="5 min" dataKey="load5" stroke={TEAL} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="monotone" name="15 min" dataKey="load15" stroke={AMBER} dot={false} strokeWidth={2} isAnimationActive={false} />
+                  </LineChart>
+                </ChartCard>
+
+                <ChartCard title="Rotas mais lentas na última hora (média)">
+                  {data.routes.length ? (
+                    <BarChart data={data.routes} layout="vertical" margin={{ left: 8, right: 16 }}>
+                      <CartesianGrid {...GRID} vertical horizontal={false} />
+                      <XAxis type="number" tickFormatter={(v) => formatMs(v)} {...AXIS} />
+                      <YAxis type="category" dataKey="route" width={170} {...AXIS} />
+                      <Tooltip
+                        contentStyle={TOOLTIP_STYLE}
+                        formatter={(v: any, _n: any, item: any) => [
+                          `${formatMs(Number(v))} · máx ${formatMs(item.payload.maxMs)} · ${item.payload.count} req · ${item.payload.errors} 5xx`,
+                          'Média',
+                        ]}
+                      />
+                      <Bar dataKey="avgMs" fill={BLUE} radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                    </BarChart>
+                  ) : (
+                    <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-sm">Nenhuma requisição ainda</div>
+                  )}
+                </ChartCard>
+
+                <ChartCard title="Threads, arquivos abertos e requisições em andamento">
+                  <LineChart data={samples}>
+                    <CartesianGrid {...GRID} />
+                    {timeAxis()}
+                    <YAxis width={40} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} />
+                    <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
+                    <Line type="stepAfter" name="Threads" dataKey="threads" stroke={TEAL} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="stepAfter" name="Arquivos abertos" dataKey="openFiles" stroke={VIOLET} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="stepAfter" name="Em andamento" dataKey="inFlight" stroke={AMBER} dot={false} strokeWidth={2} isAnimationActive={false} />
+                  </LineChart>
+                </ChartCard>
+
+                <ChartCard title="Memória e disco da máquina">
+                  <BarChart
+                    layout="vertical"
+                    margin={{ left: 8, right: 16 }}
+                    data={[
+                      { name: 'Memória', used: last?.memUsed ?? 0, free: Math.max(0, (last?.memTotal ?? 0) - (last?.memUsed ?? 0)) },
+                      { name: 'Disco /', used: last?.diskUsed ?? 0, free: Math.max(0, (last?.diskTotal ?? 0) - (last?.diskUsed ?? 0)) },
+                    ]}
+                  >
+                    <XAxis type="number" tickFormatter={(v) => formatBytes(v)} {...AXIS} />
+                    <YAxis type="category" dataKey="name" width={70} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: any) => formatBytes(Number(v))} />
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
+                    <Bar name="Usado" dataKey="used" stackId="m" fill={BLUE} isAnimationActive={false} />
+                    <Bar name="Livre" dataKey="free" stackId="m" fill={SKY} fillOpacity={0.5} radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                  </BarChart>
+                </ChartCard>
+              </div>
+            )}
+          </>
+        ) : null}
       </Content>
     </div>
   );

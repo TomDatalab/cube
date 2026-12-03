@@ -53,8 +53,8 @@ const ADMIN_ICONS: Record<AdminSection, ReactNode> = {
 };
 
 export const NAV_PAGES: NavPage[] = [
+  { path: '/dashboard', label: 'Dashboard', icon: <DashboardOutlined />, admin: true },
   { path: '/build', label: 'Playground', icon: <CaretRightOutlined /> },
-  { path: '/dashboard', label: 'Dashboard', icon: <DashboardOutlined /> },
   { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
   { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
   { path: '/api', label: 'API', icon: <CodeOutlined /> },
