@@ -547,6 +547,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         cubeserver::ws::handler::SUBSCRIPTION_INTERVAL,
     );
 
+    // The Dashboard's numbers: one sample every 5 s, the last hour kept.
+    tokio::spawn(cubeserver::metrics::run_sampler());
+
     let listener = tokio::net::TcpListener::bind(config.listen_address()).await?;
     println!(
         "🚀 Cube API server (Rust) is listening on {}",
