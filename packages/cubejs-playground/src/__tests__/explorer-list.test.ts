@@ -105,4 +105,33 @@ describe('DashboardsPage', () => {
     expect((host.querySelector('[data-testid="new-in-w3"]') as HTMLButtonElement).disabled).toBe(true);
     expect(host.textContent).toContain('No dashboards yet.');
   });
+
+  it('imports an XML export as a new dashboard of the selected workspace', async () => {
+    sessionFetchJson.mockResolvedValue({ workspaces: WS.slice(0, 2) });
+    const posted: any[] = [];
+    vi.stubGlobal('fetch', vi.fn((url: string, init: any = {}) => {
+      if (url === '/cube/v1/workspaces/w1/objects' && init.method === 'POST') {
+        posted.push(JSON.parse(init.body));
+        return answer(201, { id: 'd9', workspaceId: 'w1', name: 'From XML', version: 1 });
+      }
+      if (url === '/cube/v1/workspaces/w1/objects?type=dashboard') return answer(200, { canWrite: true, objects: [] });
+      if (url === '/cube/v1/objects/d9') return answer(200, { id: 'd9', workspaceId: 'w1', type: 'dashboard', name: 'From XML', version: 1, encoding: 'utf8', content: '{"charts":[]}', canWrite: true });
+      return answer(200, { cubes: [] });
+    }));
+    await render();
+    await act(async () => titled('Marketing').click());
+    await flush();
+    const xml = '<?xml version="1.0"?><dashboard name="From XML"><settings sync="true"/><visuals><visual id="t" type="text" x="0" y="0" w="4" h="3"><title>T</title><text fontSize="20">Hi</text></visual></visuals></dashboard>';
+    const input = host.querySelector('[data-testid="import-file"]') as HTMLInputElement;
+    await act(async () => {
+      Object.defineProperty(input, 'files', { value: [new File([xml], 'd.xml', { type: 'application/xml' })], configurable: true });
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    await flush();
+    await flush();
+    expect(posted).toHaveLength(1);
+    expect(posted[0].name).toBe('From XML');
+    const content = JSON.parse(posted[0].content);
+    expect(content.charts[0]).toMatchObject({ visual: 'text', element: { text: 'Hi', fontSize: 20 } });
+  });
 });

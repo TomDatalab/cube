@@ -1,13 +1,15 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useHistory, useParams } from 'react-router-dom';
 import {
   Empty, Input, Layout, Spin,
 } from 'antd';
 import type { DataNode } from 'antd/lib/tree';
-import { LayoutDashboard, Plus, SquareStack } from 'lucide-react';
+import {
+  FileUp, LayoutDashboard, Plus, SquareStack,
+} from 'lucide-react';
 
 import { Button as UiButton } from '@/components/ui/button';
-import { EmptyState } from '@/components/kit';
+import { EmptyState, notify } from '@/components/kit';
 
 import { Tree } from '../../components';
 import { Alert, CubeLoader } from '../../atoms';
@@ -21,6 +23,7 @@ import { DashboardEditor } from './DashboardEditor';
 import {
   createDashboard, DashboardSummary, listDashboards, listWorkspaces, WorkspaceSummary,
 } from './dashboards';
+import { parseDashboardXml, readTextFile } from './xml';
 
 const { Content, Sider } = Layout;
 
@@ -60,14 +63,14 @@ function Title({
 
 // The right panel for a workspace: its dashboards, each opening, and "New dashboard".
 function DashboardList({
-  workspace, listing, onOpen, onNew,
-}: { workspace: WorkspaceSummary; listing: Listing | undefined; onOpen: (id: string) => void; onNew: () => void }) {
+  workspace, listing, onOpen, onNew, onImport,
+}: { workspace: WorkspaceSummary; listing: Listing | undefined; onOpen: (id: string) => void; onNew: () => void; onImport: () => void }) {
   if (!listing || listing === 'loading') return <CubeLoader />;
   if ('error' in listing) return <Alert type="error" message="Could not list the dashboards" description={listing.error} />;
   return (
     <div data-testid="dashboard-list" className="tw:flex tw:flex-col tw:gap-3">
       <div className="tw:flex tw:items-center tw:justify-between tw:gap-3">
-        <h4 className="tw:m-0 tw:text-lg tw:font-medium">{`Dashboards of ${workspace.organizationName} / ${workspace.name} (${listing.dashboards.length})`}</h4>
+        <h4 className="tw:m-0 tw:mr-auto tw:text-lg tw:font-medium">{`Dashboards of ${workspace.organizationName} / ${workspace.name} (${listing.dashboards.length})`}</h4>
         <UiButton
           disabled={!listing.canWrite}
           title={listing.canWrite ? undefined : 'Your role in this workspace reads dashboards only'}
@@ -76,6 +79,10 @@ function DashboardList({
         >
           <Plus />
           New dashboard
+        </UiButton>
+        <UiButton variant="outline" disabled={!listing.canWrite} onClick={onImport} data-testid={`import-in-${workspace.id}`}>
+          <FileUp />
+          Import XML
         </UiButton>
       </div>
       {listing.dashboards.length === 0 ? (
@@ -117,6 +124,8 @@ export function DashboardsPage() {
   const [search, setSearch] = useState('');
   const [selectedWs, setSelectedWs] = useState<string | null>(null);
   const [creatingIn, setCreatingIn] = useState<WorkspaceSummary | null>(null);
+  const [importing, setImporting] = useState(false);
+  const importInput = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (!session) return undefined;
@@ -182,6 +191,25 @@ export function DashboardsPage() {
     history.push(`${DASHBOARDS_PATH}/${d.id}`);
   }
 
+  // An exported XML as a new dashboard of the selected workspace.
+  async function importInto(ws: WorkspaceSummary, file: File) {
+    setImporting(true);
+    try {
+      const parsed = parseDashboardXml(await readTextFile(file));
+      const d = await createDashboard(basePath, ws.id, parsed.name, { charts: parsed.charts, settings: parsed.settings });
+      await loadListing(ws.id);
+      setExpandedKeys((k) => [...new Set([...k, `org:${ws.organizationId}`, `ws:${ws.id}`])]);
+      notify.success(`Imported "${parsed.name}" with ${parsed.charts.length} visual(s)`);
+      parsed.warnings.forEach((w) => notify.info(w));
+      history.push(`${DASHBOARDS_PATH}/${d.id}`);
+    } catch (e: any) {
+      notify.error(e?.message || 'Could not import the file');
+    } finally {
+      setImporting(false);
+      if (importInput.current) importInput.current.value = '';
+    }
+  }
+
   if (!session) {
     return <EmptyState>Dashboards need RBAC: sign in to build them in your workspaces.</EmptyState>;
   }
@@ -218,6 +246,8 @@ export function DashboardsPage() {
   };
 
   const selected = selectedWs ? wsById.get(selectedWs) : undefined;
+  const selectedListing = selected ? listings[selected.id] : undefined;
+  const canWriteSelected = Boolean(selectedListing && selectedListing !== 'loading' && 'canWrite' in selectedListing && selectedListing.canWrite);
 
   return (
     <Layout style={{ height: '100%' }} data-testid="dashboards-page">
@@ -249,7 +279,7 @@ export function DashboardsPage() {
                 suffix={workspaces || error ? undefined : <Spin size="small" />}
               />
               <UiButton
-                disabled={!selected || !(listings[selected.id] && listings[selected.id] !== 'loading' && 'canWrite' in (listings[selected.id] as any) && (listings[selected.id] as any).canWrite)}
+                disabled={!canWriteSelected}
                 title={selected ? undefined : 'Select a workspace first'}
                 onClick={() => selected && setCreatingIn(selected)}
                 data-testid="new-dashboard"
@@ -257,6 +287,18 @@ export function DashboardsPage() {
                 <Plus />
                 New dashboard
               </UiButton>
+              <UiButton
+                variant="outline"
+                size="icon"
+                disabled={!canWriteSelected || importing}
+                aria-label="Import a dashboard from XML"
+                title={selected ? 'Import a dashboard from XML' : 'Select a workspace first'}
+                onClick={() => importInput.current?.click()}
+                data-testid="import-dashboard"
+              >
+                <FileUp />
+              </UiButton>
+
               <PanelToggle collapsed={false} onToggle={toggleTree} label="the dashboards tree" className="tw:ml-auto" />
             </div>
             {renderTree()}
@@ -289,6 +331,7 @@ export function DashboardsPage() {
               listing={listings[selected.id]}
               onOpen={(d) => history.push(`${DASHBOARDS_PATH}/${d}`)}
               onNew={() => setCreatingIn(selected)}
+              onImport={() => importInput.current?.click()}
             />
           ) : (
             <Empty style={{ marginTop: 50 }} description="Select a workspace to see its dashboards" />
@@ -296,6 +339,18 @@ export function DashboardsPage() {
         </Content>
       )}
 
+      {/* Outside the tree, so a collapsed tree still imports from the list. */}
+      <input
+        ref={importInput}
+        type="file"
+        accept=".xml,application/xml,text/xml"
+        className="tw:hidden"
+        data-testid="import-file"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          if (file && selected) importInto(selected, file);
+        }}
+      />
       <NameDialog
         title={creatingIn ? `New dashboard in ${creatingIn.organizationName} / ${creatingIn.name}` : null}
         onSubmit={({ name }) => create(name)}

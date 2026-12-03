@@ -1,7 +1,9 @@
 // The dashboard as XML: its visuals, their fields and Format options, and
 // its images embedded as base64 — one file that carries everything.
 
-import { ChartSpec, DashboardSettings, parseDataUrl, SCHEMA } from './dashboards';
+import {
+  ChartSpec, DashboardSettings, DashboardSettings as Settings, MAX_IMAGE_BYTES, parseContent, parseDataUrl, SCHEMA,
+} from './dashboards';
 
 export function escapeXml(value: unknown): string {
   return String(value ?? '')
@@ -92,4 +94,116 @@ export function downloadXml(xml: string, fileName: string) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+// ---- Import ----
+
+// An export of a few logos is well under this; past it, something else.
+export const MAX_XML_BYTES = 40 * 1024 * 1024;
+
+/** An attribute's text as the type it was written from: booleans, numbers, the rest as text. */
+function typed(value: string | null): unknown {
+  if (value === null) return undefined;
+  if (value === 'true') return true;
+  if (value === 'false') return false;
+  if (/^-?\d+(\.\d+)?$/.test(value)) return Number(value);
+  return value;
+}
+
+const children = (el: Element | null | undefined, tag: string) => (el ? Array.from(el.children).filter((c) => c.tagName === tag) : []);
+const child = (el: Element | null | undefined, tag: string) => children(el, tag)[0];
+
+/**
+ * A dashboard exported by `dashboardXml`, read back: what does not fit is
+ * left out with a warning, exactly as a saved dashboard is opened.
+ */
+export function parseDashboardXml(text: string): { name: string; settings: Settings; charts: ReturnType<typeof parseContent>['charts']; warnings: string[] } {
+  if (text.length > MAX_XML_BYTES) throw new Error('The file is too large for a dashboard');
+  const doc = new DOMParser().parseFromString(text, 'application/xml');
+  if (doc.getElementsByTagName('parsererror').length) throw new Error('The file is not valid XML');
+  const root = doc.documentElement;
+  if (root.tagName !== 'dashboard') throw new Error('The file is not a dashboard export');
+  const warnings: string[] = [];
+
+  const raw = children(child(root, 'visuals'), 'visual').map((v) => {
+    const wells: Record<string, string[]> = {};
+    children(child(v, 'wells'), 'well').forEach((w) => {
+      const id = w.getAttribute('id');
+      if (id) wells[id] = children(w, 'field').map((f) => (f.textContent ?? '').trim()).filter(Boolean);
+    });
+    const format: Record<string, unknown> = {};
+    children(child(v, 'format'), 'option').forEach((o) => {
+      const k = o.getAttribute('name');
+      if (k) format[k] = typed(o.getAttribute('value'));
+    });
+    const time = child(v, 'time');
+    const chart: Record<string, unknown> = {
+      id: v.getAttribute('id') ?? undefined,
+      visual: v.getAttribute('type') ?? undefined,
+      title: child(v, 'title')?.textContent ?? undefined,
+      cube: child(v, 'cube')?.textContent ?? undefined,
+      layout: {
+        x: typed(v.getAttribute('x')), y: typed(v.getAttribute('y')), w: typed(v.getAttribute('w')), h: typed(v.getAttribute('h')),
+      },
+      wells,
+      time: time ? {
+        granularity: time.getAttribute('granularity') ?? undefined,
+        dateRange: time.getAttribute('dateRange') ?? undefined,
+        filter: time.getAttribute('filter') ?? undefined,
+      } : undefined,
+      format,
+    };
+    const t = child(v, 'text');
+    const img = child(v, 'image');
+    if (t || img) {
+      const element: Record<string, unknown> = {};
+      if (t) {
+        ['fontSize', 'bold', 'italic', 'align', 'valign', 'tone', 'background'].forEach((a) => {
+          element[a] = typed(t.getAttribute(a));
+        });
+        element.text = t.textContent ?? '';
+      }
+      if (img) {
+        const base64 = (img.textContent ?? '').replace(/\s/g, '');
+        const mime = img.getAttribute('mime') ?? '';
+        if (base64.length * 0.75 > MAX_IMAGE_BYTES) {
+          warnings.push(`The image ${img.getAttribute('name') ?? ''} is over 2 MB and was left out.`);
+        } else {
+          element.image = { src: `data:${mime};base64,${base64}`, name: img.getAttribute('name') ?? 'image' };
+        }
+        element.alt = img.getAttribute('alt') ?? '';
+        element.fit = img.getAttribute('fit') ?? undefined;
+        element.link = img.getAttribute('link') ?? '';
+      }
+      chart.element = element;
+    }
+    return chart;
+  });
+
+  const { charts, warning } = parseContent(JSON.stringify({ charts: raw }));
+  if (warning) warnings.push(warning);
+  // An image that came in but did not survive the checks (not an image type).
+  raw.forEach((r) => {
+    const want = (r.element as any)?.image;
+    const got = charts.find((c) => c.id === r.id)?.element?.image;
+    if (want && !got) warnings.push(`An image of "${r.title ?? ''}" is not a PNG, JPEG, GIF, WebP or SVG and was left out.`);
+  });
+  const sync = child(root, 'settings')?.getAttribute('sync');
+  return {
+    name: (root.getAttribute('name') ?? '').trim() || 'Imported dashboard',
+    settings: { sync: sync !== 'false' },
+    charts,
+    warnings,
+  };
+}
+
+/** The text of a file the user picked. */
+export function readTextFile(file: File): Promise<string> {
+  if (file.size > MAX_XML_BYTES) return Promise.reject(new Error('The file is too large for a dashboard'));
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('Could not read the file'));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsText(file);
+  });
 }

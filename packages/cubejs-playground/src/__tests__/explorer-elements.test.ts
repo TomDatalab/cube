@@ -3,7 +3,9 @@ import { describe, expect, it } from 'vitest';
 
 import { newChart, parseContent, serialize } from '../pages/Explorer/dashboards';
 import { readImage } from '../pages/Explorer/elements';
-import { dashboardXml, escapeXml, xmlFileName } from '../pages/Explorer/xml';
+import {
+  dashboardXml, escapeXml, parseDashboardXml, xmlFileName,
+} from '../pages/Explorer/xml';
 
 // A 1×1 transparent PNG.
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
@@ -71,5 +73,44 @@ describe('the XML export', () => {
     // The embedded image is the same bytes, in 76-character lines.
     expect(img.textContent!.replace(/\s/g, '')).toBe(long);
     expect(xml.split('\n').filter((l) => /^\s+[A-Za-z0-9+/=]{76}$/.test(l)).length).toBeGreaterThan(0);
+  });
+});
+
+describe('the XML import', () => {
+  it('reads back an export as the same dashboard', () => {
+    const chart = newChart('stackedColumn', { x: 2, y: 1 }, []);
+    chart.cube = 'Orders';
+    chart.wells = { axis: ['Orders.city'], values: ['Orders.count', 'Orders.total'], legend: ['Orders.status'] };
+    chart.time = { granularity: 'week', dateRange: 'Last 30 days', filter: 'Orders.createdAt' };
+    chart.format = { ...chart.format, labels: true, yMax: 500, xInterval: 2, curve: 'step', referenceValue: null };
+    const text = newChart('text', { x: 0, y: 9 }, [chart]);
+    text.element = { ...text.element!, text: 'Line one\nLine & <two>', fontSize: 24, italic: true };
+    const image = newChart('image', { x: 6, y: 9 }, [chart, text]);
+    image.element = { ...image.element!, image: { src: `data:image/png;base64,${PNG}`, name: 'logo.png', mime: 'image/png' }, alt: 'Bossa', fit: 'cover', link: 'https://bossa.example' };
+
+    const xml = dashboardXml({ name: 'Sales', charts: [chart, text, image], settings: { sync: false } });
+    const back = parseDashboardXml(xml);
+    expect(back.name).toBe('Sales');
+    expect(back.settings).toEqual({ sync: false });
+    expect(back.warnings).toEqual([]);
+    expect(back.charts).toEqual([chart, text, image]);
+  });
+
+  it('refuses what is not a dashboard export', () => {
+    expect(() => parseDashboardXml('<nope')).toThrow('not valid XML');
+    expect(() => parseDashboardXml('<?xml version="1.0"?><report/>')).toThrow('not a dashboard export');
+  });
+
+  it('leaves out an image that is not an image type, or too big, with a warning', () => {
+    const xml = `<?xml version="1.0"?><dashboard name="X"><visuals>
+      <visual id="a" type="image" x="0" y="0" w="3" h="4"><title>Evil</title><image mime="text/html" encoding="base64">PHNjcmlwdD4=</image></visual>
+      <visual id="b" type="image" x="3" y="0" w="3" h="4"><title>Big</title><image mime="image/png" encoding="base64">${'A'.repeat(3 * 1024 * 1024)}</image></visual>
+      <visual id="c" type="hologram"/>
+    </visuals></dashboard>`;
+    const back = parseDashboardXml(xml);
+    expect(back.charts.map((c) => [c.id, c.element?.image])).toEqual([['a', null], ['b', null]]);
+    expect(back.warnings.join(' ')).toMatch(/over 2 MB/);
+    expect(back.warnings.join(' ')).toMatch(/not a PNG/);
+    expect(back.warnings.join(' ')).toMatch(/1 chart\(s\) could not be read/);
   });
 });

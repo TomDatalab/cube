@@ -526,9 +526,14 @@ export async function getDashboard(basePath: string, id: string): Promise<{ dash
   return { dashboard: { ...summary(r.body), charts, settings }, warning };
 }
 
-export async function createDashboard(basePath: string, workspaceId: string, name: string): Promise<DashboardSummary> {
+export async function createDashboard(
+  basePath: string,
+  workspaceId: string,
+  name: string,
+  content: { charts: ChartSpec[]; settings?: DashboardSettings } = { charts: [] },
+): Promise<DashboardSummary> {
   const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/objects`, 'POST', {
-    type: OBJECT_TYPE, name: name.trim(), contentType: 'application/json', content: serialize([]),
+    type: OBJECT_TYPE, name: name.trim(), contentType: 'application/json', content: serialize(content.charts, content.settings),
   });
   if (r.status !== 201) throw failure(r);
   return summary(r.body, true);

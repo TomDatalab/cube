@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import RGL, { Layout as GridItemLayout } from 'react-grid-layout';
 import { Prompt, useHistory } from 'react-router-dom';
 import {
-  Copy, Database, FileDown, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Save, Trash2,
+  Copy, Database, FileDown, FileUp, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Save, Trash2,
 } from 'lucide-react';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -25,7 +25,9 @@ import {
 } from './Panes';
 import { Example } from './examples';
 import { ElementView, readImage } from './elements';
-import { dashboardXml, downloadXml, xmlFileName } from './xml';
+import {
+  dashboardXml, downloadXml, parseDashboardXml, readTextFile, xmlFileName,
+} from './xml';
 import {
   isElement, VISUAL_BY_ID, VISUAL_IDS, VisualId,
 } from './visuals';
@@ -165,6 +167,23 @@ export function DashboardEditor({
       setTab('format');
     } catch (e: any) {
       notify.error(e.message);
+    }
+  };
+  const importInput = useRef<HTMLInputElement>(null);
+  // An exported XML in place of this dashboard's visuals; saved with Save.
+  const importXml = async (file: File) => {
+    try {
+      const parsed = parseDashboardXml(await readTextFile(file));
+      settled.current = false;
+      change(parsed.charts);
+      setSettings(parsed.settings);
+      setSelected(null);
+      notify.success(`Imported ${parsed.charts.length} visual(s) — Save to keep them`);
+      parsed.warnings.forEach((w) => notify.info(w));
+    } catch (e: any) {
+      notify.error(e?.message || 'Could not import the file');
+    } finally {
+      if (importInput.current) importInput.current.value = '';
     }
   };
   const exportXml = () => {
@@ -337,6 +356,22 @@ export function DashboardEditor({
           </Button>
           {readOnly ? null : (
             <>
+              <Confirm title="Replace this dashboard's visuals with those of an XML file? Nothing is saved until you click Save." okText="Choose file" onConfirm={() => importInput.current?.click()}>
+                <Button variant="outline" size="icon-sm" aria-label="Import from XML" title="Import from XML" data-testid="import-xml">
+                  <FileUp />
+                </Button>
+              </Confirm>
+              <input
+                ref={importInput}
+                type="file"
+                accept=".xml,application/xml,text/xml"
+                className="tw:hidden"
+                data-testid="import-xml-file"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  if (file) importXml(file);
+                }}
+              />
               <Button
                 variant={settings.sync ? 'secondary' : 'outline'}
                 size="icon-sm"
