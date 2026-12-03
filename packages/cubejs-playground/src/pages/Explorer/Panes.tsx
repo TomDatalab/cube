@@ -15,7 +15,7 @@ import { Thumb } from './thumbs';
 import { readImage } from './elements';
 import {
   ALIGNS, BAR_SHAPES, ChartSpec, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, defaultElement, EASINGS,
-  FILLS, Granularity, GRANULARITIES, IMAGE_FITS, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS,
+  EFFECT_SPEEDS, FILLS, Granularity, GRANULARITIES, IMAGE_FITS, TEXT_EFFECTS, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS,
   TEXT_SIZES, TONES, TREND_STYLES,
 } from './dashboards';
 import { CubeMeta, Member } from './meta';
@@ -405,6 +405,22 @@ function ElementFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOn
           <Choice label="Vertical" value={e.valign} disabled={off} options={[['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']] as const} onChange={(x) => set({ valign: x })} />
           <Choice label="Color" value={e.tone} disabled={off} options={TONES.map((x) => [x, { foreground: 'Text', muted: 'Subtle', primary: 'Accent' }[x]] as const)} onChange={(x) => set({ tone: x })} />
           <Toggle label="Background" checked={e.background} disabled={off} onChange={(x) => set({ background: x })} />
+        </Section>
+        <Section title="Effect">
+          <Choice
+            label="Effect"
+            value={e.effect}
+            disabled={off}
+            testid="text-effect"
+            options={TEXT_EFFECTS.map((x) => [x, {
+              none: 'None', ticker: 'Ticker', typewriter: 'Typewriter', fadeIn: 'Fade in', slideUp: 'Slide up', pulse: 'Pulse', shimmer: 'Shimmer', glow: 'Glow',
+            }[x]] as const)}
+            onChange={(x) => set({ effect: x })}
+          />
+          <Choice label="Speed" value={e.speed} disabled={off || e.effect === 'none'} options={EFFECT_SPEEDS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ speed: x })} />
+          {e.effect === 'ticker' ? (
+            <Choice label="Direction" value={e.direction} disabled={off} options={[['left', 'To the left'], ['right', 'To the right']] as const} onChange={(x) => set({ direction: x })} />
+          ) : null}
         </Section>
         <Section title="Card">
           <Toggle label="Show title" checked={chart.format.showTitle} disabled={off} onChange={(x) => onChange({ ...chart, format: { ...chart.format, showTitle: x } })} />

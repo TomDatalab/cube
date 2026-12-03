@@ -1,6 +1,6 @@
 // Text boxes and images on the canvas: logos, titles, notes.
 
-import { useEffect, useRef, useState } from 'react';
+import { CSSProperties, useEffect, useRef, useState } from 'react';
 import { ImageIcon } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
@@ -39,6 +39,58 @@ type Props = {
   onChange: (chart: ChartSpec) => void;
   onError?: (message: string) => void;
 };
+
+// Seconds a ticker takes to cross, and ms per typed character, by speed.
+const TICKER_S = { slow: 28, normal: 16, fast: 8 } as const;
+const TYPE_MS = { slow: 120, normal: 60, fast: 25 } as const;
+const EFFECT_S = { slow: 2.4, normal: 1.4, fast: 0.7 } as const;
+
+/** The text typed out a character at a time, then again after a pause. */
+function Typewriter({ text, ms }: { text: string; ms: number }) {
+  const [n, setN] = useState(0);
+  useEffect(() => {
+    setN(0);
+    let i = 0;
+    let timer: ReturnType<typeof setTimeout>;
+    const step = () => {
+      i = i >= text.length + 20 ? 0 : i + 1;
+      setN(Math.min(i, text.length));
+      timer = setTimeout(step, ms);
+    };
+    timer = setTimeout(step, ms);
+    return () => clearTimeout(timer);
+  }, [text, ms]);
+  return (
+    <>
+      {text.slice(0, n)}
+      <span className="dashboard-caret" aria-hidden="true">|</span>
+    </>
+  );
+}
+
+/** The text with its effect: a ticker, typing, or a CSS animation. */
+export function EffectText({ e, style }: { e: ReturnType<typeof defaultElement>; style: CSSProperties }) {
+  const reduce = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  if (reduce || e.effect === 'none' || !e.text) return <>{e.text}</>;
+  if (e.effect === 'ticker') {
+    const run = { animationDuration: `${TICKER_S[e.speed]}s`, animationDirection: e.direction === 'right' ? 'reverse' : 'normal' } as const;
+    // Two copies side by side: when the first has left, the second is where it began.
+    return (
+      <span className="tw:block tw:overflow-hidden tw:whitespace-nowrap" data-testid="text-ticker" style={{ textAlign: 'left' }}>
+        <span className="dashboard-ticker" style={run}>
+          <span className="tw:pr-12">{e.text.replace(/\n/g, '  •  ')}</span>
+          <span className="tw:pr-12" aria-hidden="true">{e.text.replace(/\n/g, '  •  ')}</span>
+        </span>
+      </span>
+    );
+  }
+  if (e.effect === 'typewriter') return <span aria-label={e.text}><Typewriter text={e.text} ms={TYPE_MS[e.speed]} /></span>;
+  return (
+    <span className={`dashboard-fx-${e.effect}`} style={{ ...style, animationDuration: `${EFFECT_S[e.speed]}s` }} data-testid={`text-${e.effect}`}>
+      {e.text}
+    </span>
+  );
+}
 
 function TextElement({ chart, readOnly, onChange }: Props) {
   const e = chart.element ?? defaultElement();
@@ -86,7 +138,7 @@ function TextElement({ chart, readOnly, onChange }: Props) {
         />
       ) : (
         <div style={style} className={cn('tw:whitespace-pre-wrap tw:break-words', TONE[e.tone], !e.text && 'tw:text-muted-foreground')} title={readOnly ? undefined : 'Double-click to edit'}>
-          {e.text || (readOnly ? '' : 'Double-click to write')}
+          {e.text ? <EffectText e={e} style={{}} /> : (readOnly ? '' : 'Double-click to write')}
         </div>
       )}
     </div>

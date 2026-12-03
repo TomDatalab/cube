@@ -97,6 +97,8 @@ export const TEXT_SIZES = [12, 14, 16, 20, 24, 32, 40, 56] as const;
 export const ALIGNS = ['left', 'center', 'right'] as const;
 export const TONES = ['foreground', 'muted', 'primary'] as const;
 export const IMAGE_FITS = ['contain', 'cover', 'fill'] as const;
+export const TEXT_EFFECTS = ['none', 'ticker', 'typewriter', 'fadeIn', 'slideUp', 'pulse', 'shimmer', 'glow'] as const;
+export const EFFECT_SPEEDS = ['slow', 'normal', 'fast'] as const;
 // An image travels inside the dashboard: keep logos small.
 export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
 
@@ -110,6 +112,10 @@ export type ElementSpec = {
   valign: 'top' | 'middle' | 'bottom';
   tone: (typeof TONES)[number];
   background: boolean;
+  effect: (typeof TEXT_EFFECTS)[number];
+  speed: (typeof EFFECT_SPEEDS)[number];
+  // The ticker runs to the left, or to the right.
+  direction: 'left' | 'right';
   image: { src: string; name: string; mime: string } | null;
   alt: string;
   fit: (typeof IMAGE_FITS)[number];
@@ -118,6 +124,7 @@ export type ElementSpec = {
 
 export const defaultElement = (): ElementSpec => ({
   text: '', fontSize: 16, bold: false, italic: false, align: 'left', valign: 'top', tone: 'foreground', background: false,
+  effect: 'none', speed: 'normal', direction: 'left',
   image: null, alt: '', fit: 'contain', link: '',
 });
 
@@ -252,6 +259,9 @@ function parseElement(raw: unknown): ElementSpec {
     valign: pick(e.valign, ['top', 'middle', 'bottom'] as const, d.valign),
     tone: pick(e.tone, TONES, d.tone),
     background: e.background === true,
+    effect: pick(e.effect, TEXT_EFFECTS, d.effect),
+    speed: pick(e.speed, EFFECT_SPEEDS, d.speed),
+    direction: pick(e.direction, ['left', 'right'] as const, d.direction),
     image: img,
     alt: typeof e.alt === 'string' ? e.alt : '',
     fit: pick(e.fit, IMAGE_FITS, d.fit),

@@ -87,3 +87,114 @@
     animation: none;
   }
 }
+
+/* Text box effects. */
+.dashboard-ticker {
+  display: inline-flex;
+  animation: dashboard-ticker linear infinite;
+}
+
+@keyframes dashboard-ticker {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-50%);
+  }
+}
+
+.dashboard-caret {
+  animation: dashboard-blink 1s steps(1) infinite;
+}
+
+@keyframes dashboard-blink {
+  50% {
+    opacity: 0;
+  }
+}
+
+.dashboard-fx-fadeIn {
+  display: inline-block;
+  animation: dashboard-fade ease-out infinite alternate;
+}
+
+@keyframes dashboard-fade {
+  from {
+    opacity: 0.15;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.dashboard-fx-slideUp {
+  display: inline-block;
+  animation: dashboard-slide cubic-bezier(0.2, 0.8, 0.2, 1) infinite;
+}
+
+@keyframes dashboard-slide {
+  0% {
+    opacity: 0;
+    transform: translateY(60%);
+  }
+  25%,
+  80% {
+    opacity: 1;
+    transform: none;
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-40%);
+  }
+}
+
+.dashboard-fx-pulse {
+  display: inline-block;
+  animation: dashboard-pulse ease-in-out infinite;
+}
+
+@keyframes dashboard-pulse {
+  50% {
+    transform: scale(1.06);
+    opacity: 0.75;
+  }
+}
+
+.dashboard-fx-shimmer {
+  background: linear-gradient(100deg, currentColor 40%, var(--primary) 50%, currentColor 60%);
+  background-size: 250% 100%;
+  -webkit-background-clip: text;
+  background-clip: text;
+  -webkit-text-fill-color: transparent;
+  animation: dashboard-shimmer linear infinite;
+}
+
+@keyframes dashboard-shimmer {
+  from {
+    background-position: 100% 0;
+  }
+  to {
+    background-position: -150% 0;
+  }
+}
+
+.dashboard-fx-glow {
+  animation: dashboard-glow ease-in-out infinite alternate;
+}
+
+@keyframes dashboard-glow {
+  from {
+    text-shadow: 0 0 0 transparent;
+  }
+  to {
+    text-shadow: 0 0 6px var(--primary), 0 0 18px color-mix(in srgb, var(--primary) 60%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-ticker,
+  .dashboard-caret,
+  [class^='dashboard-fx-'] {
+    animation: none;
+  }
+}

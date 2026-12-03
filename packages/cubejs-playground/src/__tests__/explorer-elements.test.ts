@@ -84,7 +84,7 @@ describe('the XML import', () => {
     chart.time = { granularity: 'week', dateRange: 'Last 30 days', filter: 'Orders.createdAt' };
     chart.format = { ...chart.format, labels: true, yMax: 500, xInterval: 2, curve: 'step', referenceValue: null };
     const text = newChart('text', { x: 0, y: 9 }, [chart]);
-    text.element = { ...text.element!, text: 'Line one\nLine & <two>', fontSize: 24, italic: true };
+    text.element = { ...text.element!, text: 'Line one\nLine & <two>', fontSize: 24, italic: true, effect: 'ticker', speed: 'fast', direction: 'right' };
     const image = newChart('image', { x: 6, y: 9 }, [chart, text]);
     image.element = { ...image.element!, image: { src: `data:image/png;base64,${PNG}`, name: 'logo.png', mime: 'image/png' }, alt: 'Bossa', fit: 'cover', link: 'https://bossa.example' };
 

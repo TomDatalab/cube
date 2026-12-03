@@ -49,6 +49,7 @@ function chartXml(c: ChartSpec, pad: string): string {
     if (c.visual === 'text') {
       lines.push(`${pad}  <text${attrs({
         fontSize: e.fontSize, bold: e.bold, italic: e.italic, align: e.align, valign: e.valign, tone: e.tone, background: e.background,
+        effect: e.effect, speed: e.speed, direction: e.direction,
       })}>${escapeXml(e.text)}</text>`);
     }
     const data = e.image ? parseDataUrl(e.image.src) : null;
@@ -158,7 +159,7 @@ export function parseDashboardXml(text: string): { name: string; settings: Setti
     if (t || img) {
       const element: Record<string, unknown> = {};
       if (t) {
-        ['fontSize', 'bold', 'italic', 'align', 'valign', 'tone', 'background'].forEach((a) => {
+        ['fontSize', 'bold', 'italic', 'align', 'valign', 'tone', 'background', 'effect', 'speed', 'direction'].forEach((a) => {
           element[a] = typed(t.getAttribute(a));
         });
         element.text = t.textContent ?? '';
