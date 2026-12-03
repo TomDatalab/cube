@@ -40,6 +40,40 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "dremio",
     "druid",
     "duckdb",
+    "minio",
+    // Google Analytics 4 reports as tables (`api::ga4`).
+    "ga4",
+    // YouTube channels, videos and Analytics as tables (`api::youtube`).
+    "youtube",
+    // Google Search Console search performance as tables (`api::searchconsole`).
+    "searchconsole",
+    // Facebook Pages and Instagram Business accounts as tables (`api::meta::pages`).
+    "meta",
+    // Meta ad accounts (Marketing API) as tables (`api::meta::ads`).
+    "metaads",
+    // Google Ads campaigns and daily performance as tables (`api::googleads`).
+    "googleads",
+    // LinkedIn organization pages and ad accounts as tables (`api::linkedin`).
+    "linkedin",
+    // TikTok advertisers and a business account as tables (`api::tiktok`).
+    "tiktok",
+    // Google Business Profile locations, daily metrics, search keywords and
+    // reviews as tables (`api::gbp`).
+    "gbp",
+    // A Threads profile, its daily insights and posts as tables
+    // (`api::threads`).
+    "threads",
+    // WhatsApp Business accounts' phone numbers, templates and daily
+    // messaging, pricing and template analytics as tables
+    // (`api::meta::whatsapp`).
+    "whatsapp",
+    // A Pinterest user's daily analytics and pins, and its ad accounts'
+    // campaigns and daily campaign analytics, as tables
+    // (`api::pinterest`).
+    "pinterest",
+    // Microsoft Advertising accounts' campaigns and daily campaign and
+    // keyword performance reports as tables (`api::microsoftads`).
+    "microsoftads",
     "cubestore",
     "ksql",
     "questdb",
@@ -47,6 +81,9 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "vertica",
     "pinot",
     "databricks-jdbc",
+    // A federated data source: DataFusion over the organization's
+    // connections (`federation::FederatedDriver`).
+    "federated",
 ];
 
 /// Database types with a Rust implementation.
@@ -95,7 +132,41 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "sqlite",
     #[cfg(feature = "duckdb")]
     "duckdb",
+    #[cfg(feature = "minio")]
+    "minio",
+    #[cfg(feature = "ga4")]
+    "ga4",
+    #[cfg(feature = "youtube")]
+    "youtube",
+    #[cfg(feature = "searchconsole")]
+    "searchconsole",
+    #[cfg(feature = "meta")]
+    "meta",
+    #[cfg(feature = "metaads")]
+    "metaads",
+    #[cfg(feature = "googleads")]
+    "googleads",
+    #[cfg(feature = "linkedin")]
+    "linkedin",
+    #[cfg(feature = "tiktok")]
+    "tiktok",
+    #[cfg(feature = "gbp")]
+    "gbp",
+    #[cfg(feature = "threads")]
+    "threads",
+    #[cfg(feature = "whatsapp")]
+    "whatsapp",
+    #[cfg(feature = "pinterest")]
+    "pinterest",
+    #[cfg(feature = "microsoftads")]
+    "microsoftads",
+    #[cfg(feature = "federation")]
+    "federated",
 ];
+
+/// Why `DriverFactory::create` does not build a `federated` driver.
+pub const FEDERATED_NEEDS_SOURCES: &str =
+    "Federação: use FederatedDriver::new com as conexões de origem";
 
 /// Why the generic `jdbc` type is gone: it loads JDBC jars into a JVM, which
 /// the pure-Rust server does not embed. Every database its presets covered
@@ -289,6 +360,89 @@ impl DriverFactory {
                 duckdb.apply_env_source(env)?;
                 Ok(Arc::new(crate::duckdb::DuckDbDriver::new(duckdb)?))
             }
+            #[cfg(feature = "minio")]
+            "minio" => Ok(Arc::new(crate::minio::MinioDriver::new(
+                crate::minio::MinioConfig::from_env_source(config, env)?,
+            )?)),
+            #[cfg(feature = "ga4")]
+            "ga4" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::Ga4Source::new(crate::api::Ga4Config::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "youtube")]
+            "youtube" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::YoutubeSource::new(crate::api::YoutubeConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "searchconsole")]
+            "searchconsole" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::SearchConsoleSource::new(
+                    crate::api::SearchConsoleConfig::from_env_source(config, env)?,
+                ),
+            )?)),
+            #[cfg(feature = "meta")]
+            "meta" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::MetaSource::new(crate::api::MetaConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "metaads")]
+            "metaads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::MetaAdsSource::new(crate::api::MetaAdsConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "googleads")]
+            "googleads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::GoogleAdsSource::new(crate::api::GoogleAdsConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "linkedin")]
+            "linkedin" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::LinkedInSource::new(crate::api::LinkedInConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "tiktok")]
+            "tiktok" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::TikTokSource::new(crate::api::TikTokConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "gbp")]
+            "gbp" => Ok(Arc::new(crate::api::ApiDriver::new(crate::api::GbpSource::new(
+                crate::api::GbpConfig::from_env_source(config, env)?,
+            ))?)),
+            #[cfg(feature = "threads")]
+            "threads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::ThreadsSource::new(crate::api::ThreadsConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "whatsapp")]
+            "whatsapp" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::WhatsAppSource::new(crate::api::WhatsAppConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "pinterest")]
+            "pinterest" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::PinterestSource::new(crate::api::PinterestConfig::from_env_source(
+                    config, env,
+                )?),
+            )?)),
+            #[cfg(feature = "microsoftads")]
+            "microsoftads" => Ok(Arc::new(crate::api::ApiDriver::new(
+                crate::api::MicrosoftAdsSource::new(
+                    crate::api::MicrosoftAdsConfig::from_env_source(config, env)?,
+                ),
+            )?)),
+            // It needs the child drivers of its sources; the server builds it.
+            #[cfg(feature = "federation")]
+            "federated" => Err(DriverError::Config(FEDERATED_NEEDS_SOURCES.to_string())),
             "jdbc" => Err(DriverError::DroppedDriver {
                 db_type: "jdbc".to_string(),
                 reason: JDBC_DROPPED_REASON.to_string(),
@@ -362,6 +516,10 @@ mod tests {
         if db_type == "druid" {
             config.data_source.url = Some("http://localhost:8888".to_string());
         }
+        // MinIO needs its endpoint (or a host) to point the S3 client at.
+        if db_type == "minio" {
+            config.data_source.host = Some("localhost".to_string());
+        }
         // Oracle builds its connect string from host and service name.
         if db_type == "oracle" {
             config.data_source.host = Some("localhost".to_string());
@@ -375,6 +533,7 @@ mod tests {
         if db_type == "pinot" {
             config.data_source.port = Some(8099);
         }
+        config.data_source.db_type = Some(db_type.to_string());
         config
     }
 
@@ -384,6 +543,19 @@ mod tests {
     const NEEDS_ENV: &[(&str, &str)] = &[
         ("databricks-jdbc", "CUBEJS_DB_DATABRICKS_URL"),
         ("mysqlauroraserverless", "secretArn"),
+        ("ga4", "CUBEJS_DB_GA4_PROPERTY_ID"),
+        ("youtube", "CUBEJS_DB_YOUTUBE_API_KEY"),
+        ("searchconsole", "CUBEJS_DB_SEARCHCONSOLE_SITE_URL"),
+        ("meta", "CUBEJS_DB_META_ACCESS_TOKEN"),
+        ("metaads", "CUBEJS_DB_METAADS_ACCESS_TOKEN"),
+        ("googleads", "CUBEJS_DB_GOOGLEADS_DEVELOPER_TOKEN"),
+        ("linkedin", "CUBEJS_DB_LINKEDIN_ACCESS_TOKEN"),
+        ("tiktok", "CUBEJS_DB_TIKTOK_ADVERTISER_IDS"),
+        ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
+        ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
+        ("whatsapp", "CUBEJS_DB_WHATSAPP_ACCESS_TOKEN"),
+        ("pinterest", "CUBEJS_DB_PINTEREST_ACCESS_TOKEN"),
+        ("microsoftads", "CUBEJS_DB_MICROSOFTADS_DEVELOPER_TOKEN"),
     ];
 
     #[test]
@@ -407,6 +579,15 @@ mod tests {
     async fn every_implemented_type_is_created_without_connecting() {
         for db_type in IMPLEMENTED_DB_TYPES {
             if NEEDS_ENV.iter().any(|(t, _)| t == db_type) {
+                continue;
+            }
+            // Built by the server from its sources' drivers
+            // (`FederatedDriver::new`), never by the factory.
+            if *db_type == "federated" {
+                let err = DriverFactory::create(db_type, config_for(db_type))
+                    .err()
+                    .expect("federated is not built by the factory");
+                assert_eq!(err.to_string(), FEDERATED_NEEDS_SOURCES);
                 continue;
             }
             let driver = DriverFactory::create(db_type, config_for(db_type))

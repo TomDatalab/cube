@@ -28,6 +28,8 @@ pub mod error;
 pub mod escape;
 pub mod factory;
 pub mod firebolt;
+#[cfg(feature = "federation")]
+pub mod federation;
 #[cfg(feature = "hive")]
 pub mod hive;
 pub mod mssql;
@@ -56,7 +58,7 @@ pub use pinot::{PinotConfig, PinotDriver};
 pub mod athena;
 #[cfg(feature = "mysqlauroraserverless")]
 pub mod mysql_aurora_serverless;
-#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless")))]
+#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless", feature = "minio", feature = "api")))]
 mod aws_test_server;
 #[cfg(feature = "dremio")]
 pub mod dremio;
@@ -66,6 +68,40 @@ pub mod ksql;
 pub mod sqlite;
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
+#[cfg(feature = "minio")]
+pub mod minio;
+#[cfg(feature = "minio")]
+pub use minio::{MinioConfig, MinioDriver};
+#[cfg(feature = "api")]
+pub mod api;
+#[cfg(feature = "ga4")]
+pub use api::{Ga4Config, Ga4Source};
+#[cfg(feature = "youtube")]
+pub use api::{YoutubeConfig, YoutubeSource};
+#[cfg(feature = "searchconsole")]
+pub use api::{SearchConsoleConfig, SearchConsoleSource};
+#[cfg(feature = "meta")]
+pub use api::{MetaConfig, MetaSource};
+#[cfg(feature = "metaads")]
+pub use api::{MetaAdsConfig, MetaAdsSource};
+#[cfg(feature = "googleads")]
+pub use api::{GoogleAdsConfig, GoogleAdsSource};
+#[cfg(feature = "gbp")]
+pub use api::{GbpConfig, GbpSource};
+#[cfg(feature = "threads")]
+pub use api::{ThreadsConfig, ThreadsSource};
+#[cfg(feature = "whatsapp")]
+pub use api::{WhatsAppConfig, WhatsAppSource};
+#[cfg(feature = "pinterest")]
+pub use api::{PinterestConfig, PinterestSource};
+#[cfg(feature = "microsoftads")]
+pub use api::{MicrosoftAdsConfig, MicrosoftAdsSource};
+#[cfg(feature = "linkedin")]
+pub use api::{LinkedInConfig, LinkedInSource};
+#[cfg(feature = "tiktok")]
+pub use api::{TikTokConfig, TikTokSource};
+#[cfg(feature = "api")]
+pub use api::{ApiDriver, ApiSource, TableStore};
 
 #[cfg(feature = "cratedb")]
 pub mod crate_db;

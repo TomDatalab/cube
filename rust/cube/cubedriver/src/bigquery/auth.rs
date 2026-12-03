@@ -25,7 +25,9 @@ pub const DEFAULT_TOKEN_URI: &str = "https://oauth2.googleapis.com/token";
 
 /// A Google service-account key (the JSON of `CUBEJS_DB_BQ_KEY_FILE` /
 /// `CUBEJS_DB_BQ_CREDENTIALS`).
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+///
+/// `Debug` leaves the private key out.
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct ServiceAccount {
     #[serde(default)]
     pub project_id: Option<String>,
@@ -35,6 +37,18 @@ pub struct ServiceAccount {
     pub private_key_id: Option<String>,
     #[serde(default)]
     pub token_uri: Option<String>,
+}
+
+impl std::fmt::Debug for ServiceAccount {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ServiceAccount")
+            .field("project_id", &self.project_id)
+            .field("client_email", &self.client_email)
+            .field("private_key", &"<redacted>")
+            .field("private_key_id", &self.private_key_id)
+            .field("token_uri", &self.token_uri)
+            .finish()
+    }
 }
 
 impl ServiceAccount {
@@ -94,12 +108,20 @@ struct TokenResponse {
     expires_in: Option<u64>,
 }
 
-/// Cached access token.
-#[derive(Debug, Clone)]
+/// Cached access token. `Debug` leaves the token out.
+#[derive(Clone)]
 struct CachedToken {
     token: String,
     /// Seconds since the Unix epoch at which the token must be refreshed.
     expires_at: u64,
+}
+
+impl std::fmt::Debug for CachedToken {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CachedToken")
+            .field("expires_at", &self.expires_at)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Signs assertions for `account` and caches the resulting access token.
@@ -107,14 +129,31 @@ struct CachedToken {
 pub struct TokenProvider {
     account: ServiceAccount,
     client: reqwest::Client,
+    /// The OAuth scopes asked for.
+    scopes: Vec<String>,
+    /// The service named in errors (`BigQuery`, `Google Analytics`).
+    service: &'static str,
     cached: Mutex<Option<CachedToken>>,
 }
 
 impl TokenProvider {
+    /// A provider with BigQuery's [`SCOPES`].
     pub fn new(account: ServiceAccount, client: reqwest::Client) -> Self {
+        Self::with_scopes(account, client, SCOPES, "BigQuery")
+    }
+
+    /// A provider asking for `scopes`; `service` names it in errors.
+    pub fn with_scopes(
+        account: ServiceAccount,
+        client: reqwest::Client,
+        scopes: &[&str],
+        service: &'static str,
+    ) -> Self {
         Self {
             account,
             client,
+            scopes: scopes.iter().map(|s| s.to_string()).collect(),
+            service,
             cached: Mutex::new(None),
         }
     }
@@ -148,7 +187,7 @@ impl TokenProvider {
             .send()
             .await
             .map_err(|e| DriverError::Connection {
-                pool_name: "bigquery".to_string(),
+                pool_name: self.service.to_ascii_lowercase().replace(' ', "_"),
                 message: format!("Unable to request a Google access token: {e}"),
             })?;
 
@@ -159,13 +198,15 @@ impl TokenProvider {
             .map_err(|e| DriverError::Query(e.to_string()))?;
         if !status.is_success() {
             return Err(DriverError::Config(format!(
-                "Unable to authenticate the BigQuery service account ({status}): {}",
+                "Unable to authenticate the {} service account ({status}): {}",
+                self.service,
                 body.trim()
             )));
         }
 
         let token: TokenResponse = serde_json::from_str(&body).map_err(|e| {
-            DriverError::Config(format!("Unexpected Google token response: {e}: {body}"))
+            // The body may hold a token: it is not quoted.
+            DriverError::Config(format!("Unexpected Google token response: {e}"))
         })?;
         // Refresh a minute early so an in-flight request never races the expiry.
         let expires_in = token.expires_in.unwrap_or(3600).saturating_sub(60);
@@ -181,15 +222,16 @@ impl TokenProvider {
         let key = jsonwebtoken::EncodingKey::from_rsa_pem(self.account.private_key.as_bytes())
             .map_err(|e| {
                 DriverError::Config(format!(
-                    "Invalid BigQuery service account private key: {e}. \
-                     Only unencrypted PKCS#1/PKCS#8 RSA keys are supported."
+                    "Invalid {} service account private key: {e}. \
+                     Only unencrypted PKCS#1/PKCS#8 RSA keys are supported.",
+                    self.service
                 ))
             })?;
         let mut header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::RS256);
         header.kid = self.account.private_key_id.clone();
         let claims = Claims {
             iss: &self.account.client_email,
-            scope: SCOPES.join(" "),
+            scope: self.scopes.join(" "),
             aud: self.account.token_uri(),
             exp: now + 3600,
             iat: now,

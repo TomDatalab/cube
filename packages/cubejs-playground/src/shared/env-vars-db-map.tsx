@@ -15,6 +15,20 @@ import logoMongodb from '../img/db/mongodb.svg';
 import logoDruid from '../img/db/druid.svg';
 import logoQuestdb from '../img/db/questdb.svg';
 import logoMaterialize from '../img/db/materialize.svg';
+import logoMinio from '../img/db/minio.svg';
+import logoGa4 from '../img/db/ga4.svg';
+import logoYoutube from '../img/db/youtube.svg';
+import logoSearchconsole from '../img/db/searchconsole.svg';
+import logoMeta from '../img/db/meta.svg';
+import logoMetaads from '../img/db/metaads.svg';
+import logoGoogleads from '../img/db/googleads.svg';
+import logoGbp from '../img/db/gbp.svg';
+import logoLinkedin from '../img/db/linkedin.svg';
+import logoTiktok from '../img/db/tiktok.svg';
+import logoThreads from '../img/db/threads.svg';
+import logoWhatsapp from '../img/db/whatsapp.svg';
+import logoPinterest from '../img/db/pinterest.svg';
+import logoMicrosoftads from '../img/db/microsoftads.svg';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -157,6 +171,353 @@ Specify the Firebolt Service Account <a href="https://docs.firebolt.io/godocs/Gu
       ...BASE_CRED,
       { env: 'CUBEJS_DB_CATALOG', title: 'Catalog' },
       { env: 'CUBEJS_DB_SCHEMA', title: 'Schema' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'MinIO',
+        driver: 'minio',
+        logo: logoMinio,
+        instructions: `
+Each folder of the bucket is a table: its Parquet, CSV, JSON, Delta Lake or Iceberg files, Hive-style
+partition folders (<code>ano=2026/</code>) included. Leave the bucket empty to list every bucket.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Endpoint (host or http://host:9000)' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (9000)' },
+      { env: 'CUBEJS_DB_NAME', title: 'Bucket' },
+      { env: 'CUBEJS_DB_USER', title: 'Access Key' },
+      { env: 'CUBEJS_DB_PASS', title: 'Secret Key' },
+      { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
+      { env: 'CUBEJS_DB_MINIO_REGION', title: 'Region (us-east-1)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Analytics 4',
+        driver: 'ga4',
+        logo: logoGa4,
+        instructions: `
+Add the service account's e-mail as Viewer in the GA4 property (Admin → Property access management). Data refreshes every hour.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GA4_PROPERTY_ID', title: 'Property ID' },
+      { env: 'CUBEJS_DB_GA4_CREDENTIALS', title: 'Service account JSON' },
+      { env: 'CUBEJS_DB_GA4_DAYS', title: 'Days of history (90)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Search Console',
+        driver: 'searchconsole',
+        logo: logoSearchconsole,
+        instructions: `
+Use a Google Cloud service account key (JSON) with the Search Console API enabled, and add the service account's e-mail as a user
+of the property in Search Console (Settings → Users and permissions; Restricted is enough). The site URL is the property as
+Search Console shows it: <code>https://example.com/</code> or <code>sc-domain:example.com</code>. History: up to 480 days.
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_SEARCHCONSOLE_SITE_URL', title: 'Site URL (https://example.com/ or sc-domain:example.com)' },
+      { env: 'CUBEJS_DB_SEARCHCONSOLE_CREDENTIALS', title: 'Service account JSON' },
+      { env: 'CUBEJS_DB_SEARCHCONSOLE_DAYS', title: 'Days of history (90, max 480)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Meta (Facebook + Instagram)',
+        driver: 'meta',
+        logo: logoMeta,
+        instructions: `
+Use a token of a Business Manager system user (Business Settings → Users → System users → Generate token) with
+<code>pages_read_engagement</code>, <code>pages_show_list</code>, <code>instagram_basic</code>,
+<code>instagram_manage_insights</code> and <code>read_insights</code>, and assign the pages to that system user. Leave the page IDs
+empty to read every page the token manages; each page's Instagram Business account is read with it. The metric lists are
+optional (comma-separated); a metric Meta no longer accepts is skipped with a warning. History: up to 730 days. Data refreshes
+every 6 hours. Graph API v26.0 is used (set <code>CUBEJS_DB_META_API_VERSION</code> to use another).
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_META_ACCESS_TOKEN', title: 'Access token' },
+      { env: 'CUBEJS_DB_META_PAGE_IDS', title: 'Page IDs (comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_META_PAGE_METRICS', title: 'Page metrics (optional)' },
+      { env: 'CUBEJS_DB_META_IG_METRICS', title: 'Instagram daily metrics (optional)' },
+      { env: 'CUBEJS_DB_META_IG_MEDIA_METRICS', title: 'Instagram media metrics (optional)' },
+      { env: 'CUBEJS_DB_META_DAYS', title: 'Days of history (90, max 730)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Meta Ads',
+        driver: 'metaads',
+        logo: logoMetaads,
+        instructions: `
+Use a token of a Business Manager system user (Business Settings → Users → System users → Generate token) with
+<code>ads_read</code>, and assign the ad accounts to that system user. Ad account IDs look like <code>act_123456789</code>;
+leave them empty to read every account the token can see. Conversions add up the listed action types
+(default <code>offsite_conversion.fb_pixel_purchase,lead,complete_registration</code>). The last 28 days are read again on each
+refresh (attribution window). Changing the conversion action types starts a new history (what <code>conversions</code>
+means changes; the rows of the previous list are kept, but not shown). History: up to 1095 days. Data refreshes every 6 hours.
+Marketing API v26.0 is used (set <code>CUBEJS_DB_METAADS_API_VERSION</code> to use another).
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_METAADS_ACCESS_TOKEN', title: 'Access token' },
+      { env: 'CUBEJS_DB_METAADS_ACCOUNT_IDS', title: 'Ad account IDs (act_…, comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_METAADS_CONVERSION_ACTIONS', title: 'Conversion action types (optional)' },
+      { env: 'CUBEJS_DB_METAADS_DAYS', title: 'Days of history (90, max 1095)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Ads',
+        driver: 'googleads',
+        logo: logoGoogleads,
+        instructions: `
+Needs a developer token (Google Ads API Center, in a manager account; Basic access or higher), an OAuth client of a Google Cloud
+project with the Google Ads API enabled, and a refresh token of a user with access to the accounts, granted the
+<code>https://www.googleapis.com/auth/adwords</code> scope (e.g. with the OAuth Playground using your own client). Customer IDs are
+the client accounts to read (<code>123-456-7890</code>, comma-separated; not manager accounts). When they are reached through a
+manager account, put its ID as the login customer ID. Cost is in the account's currency. The last 14 days are read again on each
+refresh. History: up to 1095 days. Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GOOGLEADS_DEVELOPER_TOKEN', title: 'Developer token' },
+      { env: 'CUBEJS_DB_GOOGLEADS_CLIENT_ID', title: 'OAuth client ID' },
+      { env: 'CUBEJS_DB_GOOGLEADS_CLIENT_SECRET', title: 'OAuth client secret' },
+      { env: 'CUBEJS_DB_GOOGLEADS_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_GOOGLEADS_CUSTOMER_IDS', title: 'Customer IDs (123-456-7890, comma-separated)' },
+      { env: 'CUBEJS_DB_GOOGLEADS_LOGIN_CUSTOMER_ID', title: 'Login customer ID (manager account, optional)' },
+      { env: 'CUBEJS_DB_GOOGLEADS_DAYS', title: 'Days of history (90, max 1095)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Business Profile',
+        driver: 'gbp',
+        logo: logoGbp,
+        instructions: `
+Needs an OAuth client of a Google Cloud project that Google has approved for the Business Profile APIs (request access in the
+Business Profile APIs contact form; an unapproved project gets a quota of 0) with the My Business Account Management, Business
+Information and Business Profile Performance APIs and the Google My Business API enabled, and a refresh token of a user who
+manages the locations, granted the <code>https://www.googleapis.com/auth/business.manage</code> scope (e.g. with the OAuth
+Playground using your own client). Leave the account and location IDs empty to read every location the user manages, or list
+them (<code>accounts/123</code> or <code>123</code>; <code>locations/456</code> or <code>456</code>, comma-separated). Tables:
+locations, location_daily (searches, Maps views, calls, directions, website clicks, messages, bookings), search_keywords_monthly
+and reviews. The last 7 days are read again on each refresh (Google's data arrives a few days late). History: up to 540 days.
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GBP_CLIENT_ID', title: 'OAuth client ID' },
+      { env: 'CUBEJS_DB_GBP_CLIENT_SECRET', title: 'OAuth client secret' },
+      { env: 'CUBEJS_DB_GBP_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_GBP_ACCOUNT_IDS', title: 'Account IDs (comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_GBP_LOCATION_IDS', title: 'Location IDs (comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_GBP_DAYS', title: 'Days of history (540, max 540)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'LinkedIn',
+        driver: 'linkedin',
+        logo: logoLinkedin,
+        instructions: `
+Create an app in the LinkedIn Developer Portal with the Community Management API (organization pages) and/or the Advertising API
+(ads) products. Generate a token of a member who is an admin of the pages and has access to the ad accounts, with
+<code>r_organization_admin</code> (or <code>rw_organization_admin</code>) and/or <code>r_ads</code> and <code>r_ads_reporting</code>.
+Paste the access token (it expires after 60 days), or the app's client ID and secret with a refresh token so a new access token is
+requested automatically. Organization IDs are the numbers in the page admin URL (<code>linkedin.com/company/12345/admin</code>);
+ad account IDs are in Campaign Manager. Fill in either kind or both. On each refresh the last 7 days of page statistics and the
+last 30 days of ad performance (LinkedIn's conversion window) are read again. History: up to 365 days (page statistics: 360). Leave
+the API version empty unless LinkedIn says the version is no longer active. Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_LINKEDIN_ACCESS_TOKEN', title: 'Access token' },
+      { env: 'CUBEJS_DB_LINKEDIN_CLIENT_ID', title: 'Client ID (refresh, optional)' },
+      { env: 'CUBEJS_DB_LINKEDIN_CLIENT_SECRET', title: 'Client secret (refresh, optional)' },
+      { env: 'CUBEJS_DB_LINKEDIN_REFRESH_TOKEN', title: 'Refresh token (optional)' },
+      { env: 'CUBEJS_DB_LINKEDIN_ORGANIZATION_IDS', title: 'Organization IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_LINKEDIN_AD_ACCOUNT_IDS', title: 'Ad account IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_LINKEDIN_DAYS', title: 'Days of history (90, max 365)' },
+      { env: 'CUBEJS_DB_LINKEDIN_API_VERSION', title: 'API version (YYYYMM, optional)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'TikTok',
+        driver: 'tiktok',
+        logo: logoTiktok,
+        instructions: `
+Ads: create an app in the TikTok API for Business developer portal with the Ads Management and Reporting scopes,
+have an advertiser admin authorize it and paste the long-lived access token; advertiser IDs are in TikTok Ads Manager (comma-separated).
+Account (optional): for a TikTok business account's daily followers, profile and video views and its videos, set the
+account's ID (its open ID) and either an Accounts API access token or the app ID, app secret and a refresh token so a new token is
+requested automatically. Fill in either kind or both. On each refresh the last 28 days of ad performance (TikTok's longest click
+attribution window) and the last 7 days of account metrics are read again. History: up to 365 days of ads (the account: 59 days, inside TikTok's 60-day limit).
+Spend is in the advertiser's currency (see the advertisers table). A new ads token starts a new cache, which re-reads the history.
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_TIKTOK_ACCESS_TOKEN', title: 'Ads access token' },
+      { env: 'CUBEJS_DB_TIKTOK_ADVERTISER_IDS', title: 'Advertiser IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_TIKTOK_BUSINESS_ID', title: 'Business account ID (optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_BUSINESS_ACCESS_TOKEN', title: 'Business account access token (optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_APP_ID', title: 'App ID (refresh, optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_APP_SECRET', title: 'App secret (refresh, optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_REFRESH_TOKEN', title: 'Refresh token (optional)' },
+      { env: 'CUBEJS_DB_TIKTOK_DAYS', title: 'Days of history (90, max 365)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Threads',
+        driver: 'threads',
+        logo: logoThreads,
+        instructions: `
+Create a Meta app with the Threads use case and the <code>threads_basic</code> and <code>threads_manage_insights</code> permissions,
+have the Threads account authorize it and exchange its token for a long-lived one (it lasts 60 days). Paste that token while it is
+valid: it is renewed automatically (<code>th_refresh_token</code>) on the first refresh (a token less than a day old is renewed on a
+later one) and again when half of its lifetime has passed, and the renewed token is kept on the server. The user ID is optional (empty: the token's own user, from <code>/me</code>). Tables: profile (username,
+followers), user_daily (views, likes, replies, reposts, quotes) and posts (with each post's views, likes, replies, reposts, quotes
+and shares). The last 7 days are read again on each refresh. History: up to 730 days, never before 2024-04-13 (when Threads
+insights start). Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_THREADS_ACCESS_TOKEN', title: 'Long-lived access token' },
+      { env: 'CUBEJS_DB_THREADS_USER_ID', title: 'Threads user ID (optional, empty = the token\'s user)' },
+      { env: 'CUBEJS_DB_THREADS_DAYS', title: 'Days of history (90, max 730)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'WhatsApp Business',
+        driver: 'whatsapp',
+        logo: logoWhatsapp,
+        instructions: `
+In Meta Business Settings, create a system user, give it the WhatsApp Business accounts (WABAs) to read and generate a token with
+the <code>whatsapp_business_management</code> permission. Paste that token and the WABA IDs (comma-separated; each is in WhatsApp
+Manager, account settings). Tables: phone_numbers (display number, verified name, quality, messaging limit), templates (name,
+language, category, status), message_daily (messages sent and delivered per phone number), pricing_daily (volume and cost per
+country, pricing category and type) and template_daily (sent, delivered, read and clicked per template). Template analytics must be
+confirmed once for each WABA (in WhatsApp Manager, or <code>POST /&lt;WABA_ID&gt;?is_enabled_for_insights=true</code>); until then
+template_daily stays empty. The last 7 days are read again on each refresh. History: up to 365 days (template analytics: 90 days).
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_WHATSAPP_ACCESS_TOKEN', title: 'System user access token' },
+      { env: 'CUBEJS_DB_WHATSAPP_WABA_IDS', title: 'WhatsApp Business account IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_WHATSAPP_DAYS', title: 'Days of history (90, max 364)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Pinterest',
+        driver: 'pinterest',
+        logo: logoPinterest,
+        instructions: `
+Create an app at developers.pinterest.com, have the Pinterest account authorize it with the <code>user_accounts:read</code>,
+<code>pins:read</code>, <code>boards:read</code> and <code>ads:read</code> scopes and paste the app ID, the app secret and the
+refresh token. The access token comes from <code>/v5/oauth/token</code> and is renewed automatically; Pinterest rotates the refresh
+token on each renewal and the newest one is kept on the server (or paste an access token alone, used as it is). Ad account IDs are
+optional (empty: every ad account the token can read). Tables: user_daily (impressions, saves, pin clicks, outbound clicks,
+engagements), pins (created, title, link, board), ad_accounts, campaigns and campaign_daily (spend in the account's currency,
+impressions, clicks, conversions, checkout value). The ad tables stay empty without an ad account. The last 7 days are read again on
+each refresh. History: up to 90 days (Pinterest's analytics limit). Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_PINTEREST_CLIENT_ID', title: 'App ID' },
+      { env: 'CUBEJS_DB_PINTEREST_CLIENT_SECRET', title: 'App secret' },
+      { env: 'CUBEJS_DB_PINTEREST_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_PINTEREST_ACCESS_TOKEN', title: 'Access token (optional, instead of the three above)' },
+      { env: 'CUBEJS_DB_PINTEREST_AD_ACCOUNT_IDS', title: 'Ad account IDs (optional, comma-separated, empty = all)' },
+      { env: 'CUBEJS_DB_PINTEREST_DAYS', title: 'Days of history (90, max 90)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Microsoft Advertising',
+        driver: 'microsoftads',
+        logo: logoMicrosoftads,
+        instructions: `
+Request a developer token in the Microsoft Advertising Developer Portal (developers.ads.microsoft.com). Register an app in the
+Azure portal (App registrations; for a server, a web app with a client secret), have a user of the ad accounts consent with the
+<code>https://ads.microsoft.com/msads.manage</code> and <code>offline_access</code> scopes, and paste the app (client) ID, the
+client secret (empty for a public/native app), the refresh token, the customer ID (the manager account) and the account IDs
+(both in the Microsoft Advertising URL, <code>cid</code> and <code>aid</code>). The access token is renewed automatically;
+Microsoft rotates the refresh token and the newest one is kept on the server. Tables: campaigns, campaign_daily and keyword_daily
+(impressions, clicks, spend and revenue in the account's currency, conversions), from asynchronous reports: each report is waited
+for at most the report wait (600 s), then retried on the next refresh. The last 14 days are read again on each refresh. History:
+up to 1095 days (Microsoft keeps 36 months of daily data). Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_MICROSOFTADS_DEVELOPER_TOKEN', title: 'Developer token' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_CLIENT_ID', title: 'App (client) ID' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_CLIENT_SECRET', title: 'Client secret (optional, web apps)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_REFRESH_TOKEN', title: 'Refresh token' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_CUSTOMER_ID', title: 'Customer ID (manager account)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_ACCOUNT_IDS', title: 'Account IDs (comma-separated)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_DAYS', title: 'Days of history (90, max 1095)' },
+      { env: 'CUBEJS_DB_MICROSOFTADS_REPORT_TIMEOUT_SECONDS', title: 'Report wait in seconds (600)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'YouTube',
+        driver: 'youtube',
+        logo: logoYoutube,
+        instructions: `
+The API key (Google Cloud, with the YouTube Data API v3 enabled) reads the public data of the channels: channels, videos and a
+daily snapshot of each video's views, likes and comments. Channel IDs start with <code>UC</code>, comma-separated.
+For the daily Analytics tables (<code>channel_daily</code>, <code>video_daily</code>), also fill in the OAuth client ID, client
+secret and a refresh token of the channel owner, granted for <code>https://www.googleapis.com/auth/yt-analytics.readonly</code>
+(for example in the OAuth 2.0 Playground with your own client). Data refreshes every hour.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_YOUTUBE_API_KEY', title: 'API key' },
+      { env: 'CUBEJS_DB_YOUTUBE_CHANNEL_IDS', title: 'Channel IDs (UC…, comma-separated)' },
+      { env: 'CUBEJS_DB_YOUTUBE_CLIENT_ID', title: 'OAuth client ID (Analytics, optional)' },
+      { env: 'CUBEJS_DB_YOUTUBE_CLIENT_SECRET', title: 'OAuth client secret (Analytics, optional)' },
+      { env: 'CUBEJS_DB_YOUTUBE_REFRESH_TOKEN', title: 'Refresh token (Analytics, optional)' },
     ],
   },
   {

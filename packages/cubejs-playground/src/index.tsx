@@ -1,5 +1,5 @@
 import ReactDOM from 'react-dom';
-import { Router, Route } from 'react-router-dom';
+import { Redirect, Router, Route } from 'react-router-dom';
 import { createHashHistory } from 'history';
 
 import App from './App';
@@ -9,9 +9,11 @@ import {
   ConnectionWizardPage,
   SchemaPage,
   IndexPage,
-  FrontendIntegrationsPage,
+  ApiPage,
   DataSourcesPage,
   AdminPage,
+  DashboardPage,
+  DashboardsPage,
 } from './pages';
 import { SecurityContextProvider } from './components/SecurityContext/SecurityContextProvider';
 import { AppContextProvider } from './components/AppContext';
@@ -69,6 +71,9 @@ ReactDOM.render(
             </SecurityContextProvider>
           )}
         />
+        <Route key="explorer-dashboards" path="/explorer/dashboards/:id?" component={DashboardsPage} />
+        <Route key="explorer" exact path="/explorer" render={() => <Redirect to="/explorer/dashboards" />} />
+        <Route key="dashboard" path="/dashboard" render={() => <AdminOnly><DashboardPage /></AdminOnly>} />
         <Route
           key="schema"
           path="/schema"
@@ -90,9 +95,15 @@ ReactDOM.render(
           render={() => <AdminOnly><AdminPage /></AdminOnly>}
         />
         <Route
+          key="api"
+          path="/api"
+          component={ApiPage}
+        />
+        {/* The page's old address, in saved links. */}
+        <Route
           key="frontend-integrations"
           path="/frontend-integrations"
-          component={FrontendIntegrationsPage}
+          render={() => <Redirect to="/api" />}
         />
       </App>
     </AppContextProvider>

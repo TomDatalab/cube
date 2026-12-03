@@ -12,7 +12,10 @@ path = "src/main.rs"
 [features]
 default = ["all-drivers"]
 # Every CUBEJS_DB_TYPE (cubedriver's default feature set).
-all-drivers = ["cubedriver/default"]
+all-drivers = ["cubedriver/default", "federation"]
+# One federated data source per organization (DataFusion over its
+# connections); without it a `federated` data source fails to build.
+federation = ["cubedriver/federation"]
 
 [dependencies]
 argon2 = { version = "0.5", features = ["std"] }
@@ -36,8 +39,10 @@ axum = { version = "0.7.9", features = ["default", "json", "query", "ws"] }
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = "1.0.127"
 serde_yaml = "0.9"
+sha2 = "0.10"
 thiserror = "1"
 futures = "0.3"
+libc = "0.2"
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "fs", "limit", "request-id", "trace"] }

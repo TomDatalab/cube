@@ -42,6 +42,8 @@ import { connectionLabel, DATA_SOURCE_DRAG_TYPE, deleteConfirmation } from './or
 import { OrganizationDropPanel } from './OrganizationDropPanel';
 import { dataSourceSections } from './sections';
 import { Content, Header } from '../components/Ui';
+import { CONNECTOR_LOGOS } from '../../shared/connector-logos';
+import { isSecretSetting } from '../../shared/secret-setting';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -121,7 +123,12 @@ function databasesFor(connectors: string[]): Database[] {
   const list = known.filter((db) => connectors.includes(db.driver));
   connectors
     .filter((driver) => !known.some((db) => db.driver === driver))
-    .forEach((driver) => list.push({ title: driver, driver, settings: GENERIC_SETTINGS }));
+    .forEach((driver) => list.push({
+      title: CONNECTOR_LOGOS[driver]?.title ?? driver,
+      driver,
+      logo: CONNECTOR_LOGOS[driver]?.logo,
+      settings: GENERIC_SETTINGS,
+    }));
   return list;
 }
 
@@ -136,7 +143,7 @@ function DatabaseLogo({ db, size = 24 }: { db?: Database; size?: number }) {
 // Form.Item hands `value` and `onChange` to its direct child, so they must
 // reach the input.
 function SettingControl({ setting, ...props }: { setting: Setting; [prop: string]: any }) {
-  if (/PASS|SECRET/.test(setting.env)) {
+  if (isSecretSetting(setting.env)) {
     return <Input.Password autoComplete="new-password" {...props} />;
   }
   return <Input {...props} />;

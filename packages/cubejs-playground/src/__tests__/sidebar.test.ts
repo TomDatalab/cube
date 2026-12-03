@@ -66,24 +66,63 @@ describe('Sidebar', () => {
     rbac = ADMIN;
     render();
 
-    expect(labels()).toEqual(['Playground', 'Data Model', 'Data Source', 'Frontend Integrations']);
-    expect(host.textContent).toContain('Administração');
+    expect(labels()).toEqual(['Server Monitor', 'Playground', 'Data Model', 'Data Source', 'API']);
+    expect(host.textContent).toContain('Administration');
     expect(group()?.getAttribute('aria-expanded')).toBe('false');
   });
 
-  it('opens the Admin group onto its five pages', () => {
+  it('opens the Admin group onto its six pages', () => {
     rbac = ADMIN;
     render();
 
     act(() => group()!.click());
 
     expect(group()?.getAttribute('aria-expanded')).toBe('true');
-    expect(labels().slice(4)).toEqual(['Organizations', 'Workspaces', 'Roles', 'Rules', 'Users']);
+    expect(labels().slice(5)).toEqual(['Organizations', 'Workspaces', 'Roles', 'Rules', 'Groups', 'Users']);
     expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href')))
-      .toEqual(['/admin/organizations', '/admin/workspaces', '/admin/roles', '/admin/rules', '/admin/users']);
+      .toEqual(['/admin/organizations', '/admin/workspaces', '/admin/roles', '/admin/rules', '/admin/groups', '/admin/users']);
 
     act(() => group()!.click());
-    expect(labels()).toHaveLength(4);
+    expect(labels()).toHaveLength(5);
+  });
+
+  it('puts the admin pages right under the Administration divider, closed, with no Admin row', () => {
+    rbac = ADMIN;
+    render();
+
+    expect(group()?.textContent).toBe('Administration');
+    expect(group()?.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[title="Admin"]')).toBeNull();
+
+    act(() => group()!.click());
+    const pad = (el: Element | null) => getComputedStyle(el as Element).paddingLeft;
+    expect(pad(host.querySelector('[role="group"] a'))).toBe('23px');
+    expect(pad(host.querySelector('nav a[title="Playground"]'))).toBe('5px');
+  });
+
+  const explorer = () => host.querySelector('[data-testid="nav-group-explorer"]') as HTMLButtonElement | null;
+
+  it('shows the Data Explorer section, closed, to any logged-in user', () => {
+    rbac = USER;
+    render();
+
+    expect(explorer()?.textContent).toBe('Data Explorer');
+    expect(explorer()?.getAttribute('aria-expanded')).toBe('false');
+    act(() => explorer()!.click());
+    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/dashboards']);
+  });
+
+  it('has no Data Explorer without RBAC', () => {
+    rbac = NO_RBAC;
+    render();
+    expect(explorer()).toBeNull();
+  });
+
+  it('opens Data Explorer on a dashboard', () => {
+    rbac = USER;
+    render('/explorer/dashboards/abc');
+    expect(explorer()?.getAttribute('aria-expanded')).toBe('true');
+    expect(host.querySelector('[aria-current="page"]')?.getAttribute('title')).toBe('Dashboards');
   });
 
   it('opens the group of the current page and marks the page', () => {
@@ -98,8 +137,8 @@ describe('Sidebar', () => {
     rbac = USER;
     render();
 
-    expect(labels()).toEqual(['Playground', 'Frontend Integrations']);
-    expect(host.textContent).not.toContain('Administração');
+    expect(labels()).toEqual(['Playground', 'API']);
+    expect(host.textContent).not.toContain('Administration');
     expect(group()).toBeNull();
   });
 
@@ -107,7 +146,7 @@ describe('Sidebar', () => {
     rbac = NO_RBAC;
     render();
 
-    expect(labels()).toEqual(['Playground', 'Data Model', 'Data Source', 'Frontend Integrations']);
+    expect(labels()).toEqual(['Server Monitor', 'Playground', 'Data Model', 'Data Source', 'API']);
     expect(group()).toBeNull();
   });
 
@@ -121,7 +160,7 @@ describe('Sidebar', () => {
   it('collapses to icons and remembers it', () => {
     rbac = ADMIN;
     render();
-    expect(host.querySelector('nav a .nav-label')?.textContent).toBe('Playground');
+    expect(host.querySelector('nav a .nav-label')?.textContent).toBe('Server Monitor');
 
     act(() => toggle().click());
 
@@ -149,5 +188,8 @@ describe('pageFor', () => {
     expect(pageTrail('/admin/users').map((p) => p.label)).toEqual(['Admin', 'Users']);
     expect(pageTrail('/admin').map((p) => p.label)).toEqual(['Admin']);
     expect(pageTrail('/build').map((p) => p.label)).toEqual(['Playground']);
+    expect(pageTrail('/api').map((p) => p.label)).toEqual(['API']);
+    expect(pageTrail('/dashboard').map((p) => p.label)).toEqual(['Server Monitor']);
+    expect(pageTrail('/explorer/dashboards/abc').map((p) => p.label)).toEqual(['Data Explorer', 'Dashboards']);
   });
 });

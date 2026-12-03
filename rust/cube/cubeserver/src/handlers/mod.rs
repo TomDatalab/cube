@@ -6,6 +6,7 @@ pub mod graphql;
 pub mod health;
 pub mod meta;
 pub mod meta_groups;
+pub mod metrics;
 pub mod playground;
 pub mod preaggs;
 pub mod tree;

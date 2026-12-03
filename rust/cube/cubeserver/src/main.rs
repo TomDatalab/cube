@@ -126,6 +126,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     cubeserver::orchestrator_adapter::declare_data_sources_from_rbac(
                         &cube_config,
                         report.env,
+                        &report.federated,
                     );
                 }
                 Err(message) => {
@@ -545,6 +546,9 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         state.clone(),
         cubeserver::ws::handler::SUBSCRIPTION_INTERVAL,
     );
+
+    // The Dashboard's numbers: one sample every 5 s, the last hour kept.
+    tokio::spawn(cubeserver::metrics::run_sampler());
 
     let listener = tokio::net::TcpListener::bind(config.listen_address()).await?;
     println!(

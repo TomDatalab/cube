@@ -10,13 +10,16 @@ serde_json = "1"
 tokio = { version = "1", features = ["rt", "sync", "time", "macros", "net", "fs"] }
 async-trait = "0.1"
 thiserror = "1"
-chrono = "0.4"
+chrono = { version = "0.4", features = ["serde"] }
 futures = "0.3"
 log = "0.4"
 bytes = "1"
 base64 = "0.22"
 # Decompresses gzip unload files (pure-Rust `miniz_oxide` backend).
 flate2 = "1"
+# Unzips Microsoft Advertising report downloads: deflate only, through
+# flate2's pure-Rust `miniz_oxide` backend (no bzip2/zstd/lzma/aes, no C).
+zip = { version = "6", default-features = false, features = ["deflate-flate2"], optional = true }
 
 # MySQL (rustls, never native-tls/OpenSSL)
 mysql_async = { version = "0.34", default-features = false, features = ["minimal", "rustls-tls"] }
@@ -73,6 +76,7 @@ oracledb = { version = "=26.0.0-beta.4", optional = true }
 aws-config = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest", "sso", "credentials-process"], optional = true }
 aws-sdk-athena = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"], optional = true }
 aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"], optional = true }
+hdf5-reader = { version = "0.13", optional = true }
 aws-sdk-rdsdata = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"], optional = true }
 
 # Hive (HiveServer2 TCLIService over Thrift; pure Rust, binary protocol only)
@@ -81,6 +85,14 @@ thrift = { version = "0.13", default-features = false, optional = true }
 # Vertica (own wire client: MD5 password hashing, rustls TLS)
 md-5 = { version = "0.10", optional = true }
 tokio-rustls = { version = "0.26", default-features = false, features = ["logging", "tls12"], optional = true }
+
+# Federation: DataFusion (arrow 58) joins tables across connections. The
+# function features cover what the planner's Postgres SQL calls (date_trunc,
+# string, math and regex functions); no file formats, no compression.
+datafusion = { version = "54", default-features = false, features = [
+    "sql", "datetime_expressions", "string_expressions", "unicode_expressions",
+    "math_expressions", "regex_expressions",
+], optional = true }
 
 [features]
 # The optional drivers, all built by default so `cube-server` serves every
@@ -92,8 +104,10 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["loggin
 # (duckdb alone adds ~10 minutes of C++ compilation).
 default = [
     "athena", "cratedb", "databricks", "dremio", "duckdb", "hive", "ksql",
-    "materialize", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
-    "prestodb", "questdb", "sqlite", "trino", "vertica",
+    "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
+    "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
+    "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
+    "whatsapp", "pinterest", "microsoftads",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -110,9 +124,28 @@ dremio = []
 ksql = ["dep:rskafka", "dep:regex"]
 sqlite = ["dep:rusqlite"]
 duckdb = ["dep:duckdb"]
+minio = ["duckdb", "dep:aws-sdk-s3", "dep:hdf5-reader"]
+# Platform APIs (Google, ...) materialized to local Parquet read by DuckDB
+# (`src/api`, internal); reqwest and jsonwebtoken are always built (BigQuery).
+api = ["duckdb"]
+ga4 = ["api"]
+youtube = ["api"]
+searchconsole = ["api"]
+meta = ["api"]
+metaads = ["api"]
+googleads = ["api"]
+linkedin = ["api"]
+tiktok = ["api"]
+gbp = ["api"]
+threads = ["api"]
+whatsapp = ["api"]
+pinterest = ["api"]
+microsoftads = ["api", "dep:zip"]
 databricks = []
 hive = ["dep:thrift"]
+federation = ["dep:datafusion"]
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full"] }
+hdf5-writer = "0.13"
 env_logger = "0.11"

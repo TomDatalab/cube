@@ -367,6 +367,7 @@ pub fn build_app(state: AppState) -> Router {
             axum::routing::post(handlers::preaggs::jobs),
         )
         .route("/cube-system/v1/context", get(handlers::system::context))
+        .route(handlers::metrics::PATH, get(handlers::metrics::snapshot))
         // System routes: reachable only with a playground-signed token.
         .route(
             "/cube-system/v1/pre-aggregations",
@@ -499,6 +500,7 @@ pub fn build_app(state: AppState) -> Router {
 
     router
         .layer(RequestBodyLimitLayer::new(max_request_size))
+        .layer(axum::middleware::from_fn(handlers::metrics::record))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
 }

@@ -4,14 +4,18 @@ import {
   AppstoreOutlined,
   CaretRightOutlined,
   CodeOutlined,
+  CompassOutlined,
+  DashboardOutlined,
   DatabaseOutlined,
   DownOutlined,
   IdcardOutlined,
+  LayoutOutlined,
   LeftOutlined,
   NodeIndexOutlined,
   RightOutlined,
   SafetyOutlined,
   TeamOutlined,
+  UsergroupAddOutlined,
 } from '@ant-design/icons';
 import { ReactNode, useEffect, useState } from 'react';
 import { useMediaQuery } from 'react-responsive';
@@ -26,6 +30,14 @@ const OPEN = 196;
 const COLLAPSED = 64;
 const STORAGE_KEY = 'playground:sidebar-collapsed';
 
+// The sidebar's sections: a divider standing in for a group's own row.
+export type Section = 'explorer' | 'admin';
+
+export const SECTION_LABELS: Record<Section, string> = {
+  explorer: 'Data Explorer',
+  admin: 'Administration',
+};
+
 export type NavPage = {
   path: string;
   label: string;
@@ -34,8 +46,9 @@ export type NavPage = {
   admin?: boolean;
   // Platform admins and organization owners (with RBAC on).
   model?: boolean;
-  // Shown under the "Administração" divider.
-  section?: 'admin';
+  // Shown under its divider (ADMINISTRATION, DATA EXPLORER), which opens
+  // and closes the group's pages.
+  section?: Section;
   // A group: the row opens and closes them instead of being a page itself.
   children?: NavPage[];
 };
@@ -46,14 +59,25 @@ const ADMIN_ICONS: Record<AdminSection, ReactNode> = {
   workspaces: <AppstoreOutlined />,
   roles: <IdcardOutlined />,
   rules: <NodeIndexOutlined />,
+  groups: <UsergroupAddOutlined />,
   users: <TeamOutlined />,
 };
 
 export const NAV_PAGES: NavPage[] = [
+  { path: '/dashboard', label: 'Server Monitor', icon: <DashboardOutlined />, admin: true },
   { path: '/build', label: 'Playground', icon: <CaretRightOutlined /> },
   { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
   { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
-  { path: '/frontend-integrations', label: 'Frontend Integrations', icon: <CodeOutlined /> },
+  { path: '/api', label: 'API', icon: <CodeOutlined /> },
+  {
+    path: '/explorer',
+    label: 'Data Explorer',
+    icon: <CompassOutlined />,
+    section: 'explorer',
+    children: [
+      { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
+    ],
+  },
   {
     path: '/admin',
     label: 'Admin',
@@ -173,8 +197,8 @@ type RowProps = {
   // A group holding the current page: teal text only.
   $current?: boolean;
   $collapsed: boolean;
-  // A page inside a group, indented under it.
-  $nested?: boolean;
+  // How far the row sits in: 1 inside a group or under the divider.
+  $depth?: number;
 };
 
 const row = css<RowProps>`
@@ -186,12 +210,12 @@ const row = css<RowProps>`
     width: 100%;
     height: 30px;
     margin: 3.6px 0;
-    padding: ${(props) => (props.$nested && !props.$collapsed ? '0 5px 0 23px' : '0 5px')};
+    padding: ${(props) => (props.$depth && !props.$collapsed ? `0 5px 0 ${5 + 18 * props.$depth}px` : '0 5px')};
     border: 0;
     border-radius: 8px;
     white-space: nowrap;
     font: inherit;
-    font-size: ${(props) => (props.$nested ? '13px' : '14px')};
+    font-size: ${(props) => (props.$depth ? '13px' : '14px')};
     text-align: left;
     cursor: pointer;
     color: ${(props) => (props.$active || props.$current ? 'var(--pg-nav-accent)' : 'var(--pg-nav-text)')};
@@ -210,7 +234,7 @@ const row = css<RowProps>`
 
   .anticon {
     flex: none;
-    font-size: ${(props) => (props.$nested ? '15px' : '17px')};
+    font-size: ${(props) => (props.$depth ? '15px' : '17px')};
   }
 `;
 
@@ -232,8 +256,26 @@ const Chevron = styled(DownOutlined)<{ $open: boolean }>`
   }
 `;
 
-const Divider = styled.div<{ $collapsed: boolean }>`
+// The Administration divider: it opens and closes the admin pages below it.
+const Divider = styled.button<{ $collapsed: boolean; $current: boolean }>`
   display: flex;
+  width: calc(100% + 24px);
+  background: none;
+  border-left: 0;
+  border-right: 0;
+  font: inherit;
+  cursor: pointer;
+  color: ${(props) => (props.$current ? 'var(--pg-nav-accent)' : 'var(--pg-nav-text)')};
+
+  &:hover {
+    background: var(--pg-nav-hover);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pg-nav-accent);
+    outline-offset: -2px;
+  }
+
   align-items: center;
   justify-content: ${(props) => (props.$collapsed ? 'center' : 'flex-start')};
   gap: 8px;
@@ -248,6 +290,11 @@ const Divider = styled.div<{ $collapsed: boolean }>`
 
   .anticon {
     font-size: 11px;
+    transition: transform 0.15s;
+  }
+
+  &[aria-expanded='false'] .anticon {
+    transform: rotate(-90deg);
   }
 `;
 
@@ -281,13 +328,18 @@ export function Sidebar({ pathname }: Props) {
       // The Admin pages manage logins: there are none without RBAC.
       return session != null && isAdmin;
     }
+    if (page.section === 'explorer') {
+      // Dashboards are workspace objects: RBAC decides who reads and writes
+      // them, so they need a login.
+      return session != null;
+    }
     if (page.model) {
       return canModel;
     }
     return !page.admin || isAdmin;
   });
   const main = visible.filter((page) => page.section == null);
-  const admin = visible.filter((page) => page.section === 'admin');
+  const sections = visible.filter((page) => page.section != null);
 
   function toggle(path: string) {
     const next = new Set(open);
@@ -297,7 +349,7 @@ export function Sidebar({ pathname }: Props) {
     setOpen(next);
   }
 
-  const link = (page: NavPage, nested = false) => (
+  const link = (page: NavPage, depth = 0) => (
     <Item
       key={page.path}
       to={page.path}
@@ -305,16 +357,16 @@ export function Sidebar({ pathname }: Props) {
       aria-current={page === active ? 'page' : undefined}
       $active={page === active}
       $collapsed={collapsed}
-      $nested={nested}
+      $depth={depth}
     >
       {page.icon}
       {collapsed ? null : <span className="nav-label">{page.label}</span>}
     </Item>
   );
 
-  const item = (page: NavPage) => {
+  const item = (page: NavPage, depth = 0) => {
     if (!page.children) {
-      return link(page);
+      return link(page, depth);
     }
     const isOpen = open.has(page.path);
     const listId = `nav-group${page.path.replace(/\//g, '-')}`;
@@ -330,6 +382,7 @@ export function Sidebar({ pathname }: Props) {
           $active={false}
           $current={trail[0] === page}
           $collapsed={collapsed}
+          $depth={depth}
         >
           {page.icon}
           {collapsed ? null : <span className="nav-label">{page.label}</span>}
@@ -337,7 +390,7 @@ export function Sidebar({ pathname }: Props) {
         </GroupButton>
         {isOpen ? (
           <div id={listId} role="group" aria-label={page.label}>
-            {page.children.map((child) => link(child, true))}
+            {page.children.map((child) => link(child, depth + 1))}
           </div>
         ) : null}
       </div>
@@ -354,7 +407,7 @@ export function Sidebar({ pathname }: Props) {
           <CollapseButton
             type="button"
             data-testid="sidebar-toggle"
-            aria-label={collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-expanded={!collapsed}
             onClick={() => setChosen(!chosen)}
           >
@@ -363,18 +416,37 @@ export function Sidebar({ pathname }: Props) {
         )}
       </Brand>
 
-      <nav aria-label="Páginas">
-        {main.map(item)}
+      <nav aria-label="Pages">
+        {main.map((page) => item(page))}
 
-        {admin.length > 0 ? (
-          <>
-            <Divider $collapsed={collapsed}>
-              <DownOutlined />
-              {collapsed ? null : <span>Administração</span>}
-            </Divider>
-            {admin.map(item)}
-          </>
-        ) : null}
+        {sections.map((page) => {
+          // The divider stands in for the group's own row: closed until
+          // opened, or until one of its pages is the current one.
+          const isOpen = open.has(page.path);
+          const listId = `nav-group${page.path.replace(/\//g, '-')}`;
+          return (
+            <div key={page.path}>
+              <Divider
+                type="button"
+                title={SECTION_LABELS[page.section!]}
+                aria-expanded={isOpen}
+                aria-controls={listId}
+                data-testid={listId}
+                onClick={() => toggle(page.path)}
+                $collapsed={collapsed}
+                $current={trail[0] === page}
+              >
+                <DownOutlined />
+                {collapsed ? null : <span>{SECTION_LABELS[page.section!]}</span>}
+              </Divider>
+              {isOpen ? (
+                <div id={listId} role="group" aria-label={SECTION_LABELS[page.section!]}>
+                  {(page.children ?? [page]).map((child) => link(child, 1))}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
       </nav>
     </Aside>
   );

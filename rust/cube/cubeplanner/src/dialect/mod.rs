@@ -120,7 +120,7 @@ pub enum Dialect {
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 29] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 44] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -148,8 +148,36 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 29] = [
     ("questdb", Dialect::QuestDb),
     ("pinot", Dialect::Pinot),
     ("duckdb", Dialect::DuckDb),
+    ("minio", Dialect::DuckDb),
+    // Google Analytics 4 reports, as Parquet read by DuckDB.
+    ("ga4", Dialect::DuckDb),
+    // YouTube Data and Analytics, as Parquet read by DuckDB.
+    ("youtube", Dialect::DuckDb),
+    // Google Search Console, as Parquet read by DuckDB.
+    ("searchconsole", Dialect::DuckDb),
+    // Facebook Pages + Instagram and Meta Ads, as Parquet read by DuckDB.
+    ("meta", Dialect::DuckDb),
+    ("metaads", Dialect::DuckDb),
+    // Google Ads, as Parquet read by DuckDB.
+    ("googleads", Dialect::DuckDb),
+    // LinkedIn, as Parquet read by DuckDB.
+    ("linkedin", Dialect::DuckDb),
+    // TikTok, as Parquet read by DuckDB.
+    ("tiktok", Dialect::DuckDb),
+    // Google Business Profile, as Parquet read by DuckDB.
+    ("gbp", Dialect::DuckDb),
+    // Threads, as Parquet read by DuckDB.
+    ("threads", Dialect::DuckDb),
+    // WhatsApp Business, as Parquet read by DuckDB.
+    ("whatsapp", Dialect::DuckDb),
+    // Pinterest, as Parquet read by DuckDB.
+    ("pinterest", Dialect::DuckDb),
+    // Microsoft Advertising, as Parquet read by DuckDB.
+    ("microsoftads", Dialect::DuckDb),
     ("databricks-jdbc", Dialect::Databricks),
     ("databricks", Dialect::Databricks),
+    // DataFusion runs the federated SQL, written for Postgres.
+    ("federated", Dialect::Postgres),
 ];
 
 impl Dialect {
@@ -315,7 +343,7 @@ impl FromStr for Dialect {
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
         match name.to_ascii_lowercase().replace(['-', '_'], "").as_str() {
-            "postgres" | "postgresql" | "pg" => Ok(Self::Postgres),
+            "postgres" | "postgresql" | "pg" | "federated" => Ok(Self::Postgres),
             "cubestore" => Ok(Self::CubeStore),
             "mysql" => Ok(Self::MySql),
             "clickhouse" => Ok(Self::ClickHouse),
@@ -338,7 +366,7 @@ impl FromStr for Dialect {
             "ksql" => Ok(Self::Ksql),
             "questdb" => Ok(Self::QuestDb),
             "pinot" => Ok(Self::Pinot),
-            "duckdb" => Ok(Self::DuckDb),
+            "duckdb" | "minio" => Ok(Self::DuckDb),
             other => Err(crate::PlannerError::unsupported(format!(
                 "Unknown SQL dialect `{other}`. Supported dialects: {}",
                 Dialect::ALL

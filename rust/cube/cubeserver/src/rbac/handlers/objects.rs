@@ -204,7 +204,7 @@ pub async fn create(
         name: resource_name(&request.name)?,
         content_type: content_type(&request.content_type)?,
         content: content_bytes(request.content, request.encoding.as_deref())?,
-        created_by: user.to_string(),
+        created_by: super::actor(&ctx)?.to_string(),
     };
 
     // The row and the grant together: the transaction rolls back unless
@@ -246,8 +246,17 @@ pub async fn list(
         .objects_of_workspace(ws.id, params.r#type.as_deref())
         .await
         .map_err(store_failed)?;
-    let objects: Vec<Value> = objects.iter().map(|o| Value::Object(metadata(o))).collect();
-    Ok(Json(json!({ "objects": objects })))
+    // Whether the caller may write here, so a client can open them read-only.
+    let can_write = rbac.check(&workspace_ref(ws.id), "write_objects", user).await?;
+    let objects: Vec<Value> = objects
+        .iter()
+        .map(|o| {
+            let mut map = metadata(o);
+            map.insert("canWrite".into(), json!(can_write));
+            Value::Object(map)
+        })
+        .collect();
+    Ok(Json(json!({ "objects": objects, "canWrite": can_write })))
 }
 
 /// `GET /v1/objects/{id}`: `read`. With `Accept` naming the object's content
@@ -279,7 +288,11 @@ pub async fn get(
                 .into_response());
         }
     }
-    Ok(Json(with_content(object)).into_response())
+    let (rbac, user) = caller(&state, &ctx)?;
+    let can_write = rbac.check(&object_ref(object.id), "write", user).await?;
+    let mut body = with_content(object);
+    body["canWrite"] = json!(can_write);
+    Ok(Json(body).into_response())
 }
 
 /// `PUT /v1/objects/{id}`: `write`. 409 unless `version` is the current one.
@@ -290,7 +303,7 @@ pub async fn update(
     request: Result<Json<UpdateObject>, JsonRejection>,
 ) -> Result<Json<Value>, ApiError> {
     let object = visible_object(&state, &ctx, &id, "write").await?;
-    let (rbac, user) = caller(&state, &ctx)?;
+    let (rbac, _) = caller(&state, &ctx)?;
     let request = body(request)?;
     let name = request.name.as_deref().map(resource_name).transpose()?;
     let content_type = request
@@ -310,7 +323,7 @@ pub async fn update(
             name,
             content_type,
             content,
-            user,
+            super::actor(&ctx)?,
         )
         .await
         .map_err(|e| match e {
