@@ -115,3 +115,12 @@ export const DASHBOARD_COLORS = {
   violet: '#8b5cf6',
   sky: '#8fb4e6',
 } as const;
+
+// The Data Explorer's palettes, chosen per visual in its Format pane.
+export const DASHBOARD_PALETTES = {
+  bossa: ['#2f5597', '#19bfad', '#8fb4e6', '#f59e0b', '#8b5cf6', '#ef4444', '#10b981', '#ec4899', '#64748b', '#0ea5e9'],
+  ocean: ['#0b3c5d', '#1d7ea8', '#33a9cf', '#5fd3e6', '#9be7f0', '#2a9d8f', '#264653', '#4c6ef5', '#74c0fc', '#a5d8ff'],
+  sunset: ['#f94144', '#f3722c', '#f8961e', '#f9844a', '#f9c74f', '#90be6d', '#43aa8b', '#4d908e', '#577590', '#277da1'],
+  forest: ['#1b4332', '#2d6a4f', '#40916c', '#52b788', '#74c69d', '#95d5b2', '#b7e4c7', '#6a994e', '#a7c957', '#386641'],
+  mono: ['#1f2937', '#374151', '#4b5563', '#6b7280', '#9ca3af', '#d1d5db', '#111827', '#52525b', '#a1a1aa', '#71717a'],
+} as const;

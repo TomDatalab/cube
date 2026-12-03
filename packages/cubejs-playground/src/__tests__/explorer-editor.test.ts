@@ -77,28 +77,30 @@ describe('DashboardEditor', () => {
 
   const q = (sel: string) => host.querySelector(sel) as HTMLElement | null;
 
-  it('adds a chart from the palette and saves it with the opened version', async () => {
+  it('adds a visual from the Visualizations pane and saves it with the opened version', async () => {
     await render(object(true));
     expect(q('[data-testid="unsaved"]')).toBeNull();
+    expect(q('[data-testid="pane-visualizations"]')).not.toBeNull();
+    expect(q('[data-testid="pane-data"]')).not.toBeNull();
 
-    await act(async () => q('[data-testid="palette-kpi"]')!.click());
+    await act(async () => q('[data-testid="visual-card"]')!.click());
     expect(q('[data-testid="unsaved"]')).not.toBeNull();
-    // The new chart opens on its Cube ear.
-    expect(q('[data-testid="ear-panel-cube"]')).not.toBeNull();
+    // The new visual is selected, its Build tab open.
+    expect(q('[data-testid="pane-build"]')?.textContent).toContain('Fields');
 
     await act(async () => q('[data-testid="save-dashboard"]')!.click());
     const put = fetchMock.mock.calls.find(([, init]) => init?.method === 'PUT')!;
     const body = JSON.parse(put[1].body);
     expect(body.version).toBe(3);
     expect(body.name).toBe('Sales');
-    expect(JSON.parse(body.content).charts.map((c: any) => c.type)).toEqual(['kpi']);
+    expect(JSON.parse(body.content).charts.map((c: any) => c.visual)).toEqual(['card']);
     expect(q('[data-testid="unsaved"]')).toBeNull();
   });
 
   it('says so when someone saved first, without overwriting', async () => {
     saveStatus = 409;
     await render(object(true));
-    await act(async () => q('[data-testid="palette-bar"]')!.click());
+    await act(async () => q('[data-testid="visual-column"]')!.click());
     await act(async () => q('[data-testid="save-dashboard"]')!.click());
     expect(q('[data-testid="save-conflict"]')?.textContent).toContain('Nothing was overwritten');
     expect(q('[data-testid="unsaved"]')).not.toBeNull();
@@ -108,26 +110,52 @@ describe('DashboardEditor', () => {
     const chart = newChart('table', { x: 0, y: 0 }, []);
     await render(object(false, serialize([chart])));
     expect(host.textContent).toContain('Read only');
-    expect(q('[data-testid="palette-bar"]')).toBeNull();
+    expect(q('[data-testid="pane-visualizations"]')).toBeNull();
+    expect(q('[data-testid="pane-data"]')).toBeNull();
     expect(q('[data-testid="save-dashboard"]')).toBeNull();
     expect((q('input[aria-label="Dashboard name"]') as HTMLInputElement).disabled).toBe(true);
     expect(q(`[data-testid="chart-${chart.id}"]`)).not.toBeNull();
   });
 
-  it('opens a chart ear and edits its query', async () => {
-    const chart = newChart('bar', { x: 0, y: 0 }, []);
-    chart.query.cube = 'Orders';
+  it('ticks a field in the Data pane into the selected visual, and loads it', async () => {
+    const chart = newChart('column', { x: 0, y: 0 }, []);
+    chart.cube = 'Orders';
     await render(object(true, serialize([chart])));
 
-    await act(async () => q(`[data-testid="chart-${chart.id}"] [data-testid="ear-measures"]`)!.click());
-    expect(q('[data-testid="ear-panel-measures"]')?.textContent).toContain('Count');
-    await act(async () => (q('[data-testid="ear-panel-measures"] button[role="checkbox"]') as HTMLButtonElement).click());
+    await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
+    expect(q('[data-testid="pane-build"]')).not.toBeNull();
+    await act(async () => (q('[data-testid="field-Orders.count"] button[role="checkbox"]') as HTMLButtonElement).click());
     await act(async () => {
       await new Promise((r) => setTimeout(r, 0));
     });
+    expect(q('[data-testid="well-values"] [data-testid="chip-Orders.count"]')).not.toBeNull();
     expect(q('[data-testid="unsaved"]')).not.toBeNull();
     const load = fetchMock.mock.calls.find(([url]) => url === '/cube/v1/load');
     expect(JSON.parse(load![1].body).query.measures).toEqual(['Orders.count']);
+  });
+
+  it('turns the selected visual into another, keeping its fields', async () => {
+    const chart = newChart('column', { x: 0, y: 0 }, []);
+    chart.cube = 'Orders';
+    chart.wells = { axis: ['Orders.status'], values: ['Orders.count'] };
+    await render(object(true, serialize([chart])));
+    await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
+    await act(async () => q('[data-testid="visual-donut"]')!.click());
+    expect(q('[data-testid="visual-donut"]')?.getAttribute('aria-selected')).toBe('true');
+    expect(q('[data-testid="pane-build"]')?.textContent).toContain('Donut chart');
+    expect(q('[data-testid="well-axis"] [data-testid="chip-Orders.status"]')).not.toBeNull();
+  });
+
+  it('formats a visual in the Format tab', async () => {
+    const chart = newChart('line', { x: 0, y: 0 }, []);
+    await render(object(true, serialize([chart])));
+    await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
+    await act(async () => q('[data-testid="tab-format"]')!.click());
+    const animate = q('[data-testid="format-animate"]') as HTMLButtonElement;
+    expect(animate.getAttribute('aria-checked')).toBe('true');
+    await act(async () => animate.click());
+    expect(animate.getAttribute('aria-checked')).toBe('false');
+    expect(q('[data-testid="unsaved"]')).not.toBeNull();
   });
 
   it('shows a dashboard it cannot open', async () => {

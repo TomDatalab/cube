@@ -5,33 +5,15 @@
 import { authHeaders, onUnauthorized, WORKSPACE_HEADER } from '../../shared/auth';
 import { sessionFetchJson } from '../../shared/helpers';
 
+import {
+  PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
+} from './visuals';
+
 export const OBJECT_TYPE = 'dashboard';
-export const SCHEMA = 1;
+export const SCHEMA = 2;
 export const GRID_COLUMNS = 12;
 export const QUERY_LIMIT = 1000;
-export const PIE_SLICES = 12;
-
-export const CHART_TYPES = ['bar', 'line', 'area', 'pie', 'kpi', 'table'] as const;
-export type ChartType = (typeof CHART_TYPES)[number];
-
-export const CHART_LABELS: Record<ChartType, string> = {
-  bar: 'Bar',
-  line: 'Line',
-  area: 'Area',
-  pie: 'Pie',
-  kpi: 'KPI',
-  table: 'Table',
-};
-
-// Default sizes in grid units (12 columns, rows of ROW_HEIGHT px).
-export const DEFAULT_SIZE: Record<ChartType, { w: number; h: number }> = {
-  bar: { w: 6, h: 8 },
-  line: { w: 6, h: 8 },
-  area: { w: 6, h: 8 },
-  pie: { w: 4, h: 8 },
-  kpi: { w: 3, h: 4 },
-  table: { w: 6, h: 8 },
-};
+export const TOP_SLICES = 12;
 
 export const GRANULARITIES = ['day', 'week', 'month', 'quarter', 'year'] as const;
 export type Granularity = (typeof GRANULARITIES)[number];
@@ -39,23 +21,35 @@ export type Granularity = (typeof GRANULARITIES)[number];
 export const DATE_RANGES = ['Today', 'Last 7 days', 'Last 30 days', 'Last 12 months', 'This year', 'All time'] as const;
 export type DateRange = (typeof DATE_RANGES)[number];
 
-export type ChartQuery = {
-  cube: string | null;
-  measures: string[];
-  dimensions: string[];
-  timeDimension: { dimension: string; granularity: Granularity | null; dateRange: DateRange } | null;
-  limit: number;
+export const LEGEND_POSITIONS = ['none', 'top', 'bottom', 'right'] as const;
+export type LegendPosition = (typeof LEGEND_POSITIONS)[number];
+
+export type Wells = Partial<Record<WellId, string[]>>;
+
+export type ChartFormat = {
+  showTitle: boolean;
+  legend: LegendPosition;
+  labels: boolean;
+  palette: PaletteId;
+  smooth: boolean;
+  grid: boolean;
+  animate: boolean;
+  gaugeMax: number | null;
 };
 
 export type Layout = { x: number; y: number; w: number; h: number };
 
 export type ChartSpec = {
   id: string;
-  type: ChartType;
+  visual: VisualId;
   title: string;
   layout: Layout;
-  query: ChartQuery;
-  options: { legend: boolean; stacked: boolean };
+  cube: string | null;
+  wells: Wells;
+  // The time field's bucket, and the range it filters (on `filter` when no
+  // time field is in a well).
+  time: { granularity: Granularity; dateRange: DateRange; filter: string | null };
+  format: ChartFormat;
 };
 
 export type Dashboard = {
@@ -71,8 +65,8 @@ export type Dashboard = {
 
 export type DashboardSummary = Omit<Dashboard, 'charts'>;
 
-export const emptyQuery = (): ChartQuery => ({
-  cube: null, measures: [], dimensions: [], timeDimension: null, limit: QUERY_LIMIT,
+export const defaultFormat = (): ChartFormat => ({
+  showTitle: true, legend: 'bottom', labels: false, palette: 'bossa', smooth: true, grid: true, animate: true, gaugeMax: null,
 });
 
 let counter = 0;
@@ -86,55 +80,112 @@ export function newChartId(existing: { id: string }[]): string {
   return id;
 }
 
-export function newChart(type: ChartType, at: Partial<Layout>, existing: ChartSpec[]): ChartSpec {
-  const size = DEFAULT_SIZE[type];
+export function newChart(visual: VisualId, at: Partial<Layout>, existing: ChartSpec[]): ChartSpec {
+  const spec = VISUAL_BY_ID[visual];
   return {
     id: newChartId(existing),
-    type,
-    title: `New ${CHART_LABELS[type].toLowerCase()} chart`,
-    layout: { x: at.x ?? 0, y: at.y ?? Infinity, w: at.w ?? size.w, h: at.h ?? size.h },
-    query: emptyQuery(),
-    options: { legend: true, stacked: false },
+    visual,
+    title: spec.label,
+    layout: { x: at.x ?? 0, y: at.y ?? 9999, w: at.w ?? spec.size.w, h: at.h ?? spec.size.h },
+    cube: null,
+    wells: {},
+    time: { granularity: 'month', dateRange: 'All time', filter: null },
+    format: defaultFormat(),
   };
+}
+
+/** The chart as another visual: the wells it shares keep their fields. */
+export function changeVisual(chart: ChartSpec, visual: VisualId): ChartSpec {
+  const spec = VISUAL_BY_ID[visual];
+  const wells: Wells = {};
+  spec.wells.forEach((w) => {
+    const fields = chart.wells[w.id];
+    if (fields?.length) wells[w.id] = w.max ? fields.slice(0, w.max) : fields;
+  });
+  const title = chart.title === VISUAL_BY_ID[chart.visual].label ? spec.label : chart.title;
+  return { ...chart, visual, wells, title };
 }
 
 const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : []);
 const int = (v: unknown, min: number, fallback: number) => (Number.isInteger(v) && (v as number) >= min ? (v as number) : fallback);
 
+// Schema 1's chart types, as visuals.
+const V1_VISUALS: Record<string, VisualId> = { bar: 'column', line: 'line', area: 'area', pie: 'donut', kpi: 'card', table: 'table' };
+
+function parseFormat(raw: unknown, legacy?: Record<string, any>): ChartFormat {
+  const f = isObject(raw) ? raw : {};
+  const d = defaultFormat();
+  return {
+    showTitle: f.showTitle !== false,
+    legend: LEGEND_POSITIONS.includes(f.legend) ? f.legend : (legacy && legacy.legend === false ? 'none' : d.legend),
+    labels: f.labels === true,
+    palette: PALETTE_IDS.includes(f.palette) ? f.palette : d.palette,
+    smooth: f.smooth !== false,
+    grid: f.grid !== false,
+    animate: f.animate !== false,
+    gaugeMax: typeof f.gaugeMax === 'number' && Number.isFinite(f.gaugeMax) ? f.gaugeMax : null,
+  };
+}
+
 function parseChart(raw: unknown, index: number): ChartSpec | null {
-  if (!isObject(raw) || !CHART_TYPES.includes(raw.type)) {
-    return null;
-  }
-  const size = DEFAULT_SIZE[raw.type as ChartType];
+  if (!isObject(raw)) return null;
+  // Schema 1: `type` and `query`.
+  const legacy = !raw.visual && typeof raw.type === 'string';
+  const visual: VisualId | undefined = legacy ? V1_VISUALS[raw.type] : raw.visual;
+  if (!visual || !VISUAL_IDS.includes(visual)) return null;
+  const spec = VISUAL_BY_ID[visual];
   const layout = isObject(raw.layout) ? raw.layout : {};
-  const query = isObject(raw.query) ? raw.query : {};
-  const time = isObject(query.timeDimension) && typeof query.timeDimension.dimension === 'string'
-    ? {
-      dimension: query.timeDimension.dimension,
-      granularity: GRANULARITIES.includes(query.timeDimension.granularity) ? query.timeDimension.granularity : null,
-      dateRange: DATE_RANGES.includes(query.timeDimension.dateRange) ? query.timeDimension.dateRange : 'All time',
-    }
-    : null;
-  const options = isObject(raw.options) ? raw.options : {};
+
+  let cube: string | null = null;
+  let wells: Wells = {};
+  let time: ChartSpec['time'] = { granularity: 'month', dateRange: 'All time', filter: null };
+  if (legacy) {
+    const q = isObject(raw.query) ? raw.query : {};
+    cube = typeof q.cube === 'string' ? q.cube : null;
+    const measures = strings(q.measures);
+    const dims = strings(q.dimensions);
+    const td = isObject(q.timeDimension) && typeof q.timeDimension.dimension === 'string' ? q.timeDimension : null;
+    if (td && GRANULARITIES.includes(td.granularity)) time.granularity = td.granularity;
+    if (td && DATE_RANGES.includes(td.dateRange)) time.dateRange = td.dateRange;
+    const axis = td?.granularity ? [td.dimension] : dims.slice(0, 1);
+    const rest = td?.granularity ? dims : dims.slice(1);
+    if (td && !td.granularity) time.filter = td.dimension;
+    if (visual === 'table') wells = { columns: [...axis, ...rest, ...measures] };
+    else if (visual === 'card') wells = { values: measures.slice(0, 1) };
+    else wells = { axis, values: visual === 'donut' ? measures.slice(0, 1) : measures, legend: visual === 'donut' ? [] : rest.slice(0, 1) };
+  } else {
+    cube = typeof raw.cube === 'string' ? raw.cube : null;
+    const w = isObject(raw.wells) ? raw.wells : {};
+    spec.wells.forEach((well) => {
+      const fields = strings(w[well.id]);
+      if (fields.length) wells[well.id] = well.max ? fields.slice(0, well.max) : fields;
+    });
+    const t = isObject(raw.time) ? raw.time : {};
+    time = {
+      granularity: GRANULARITIES.includes(t.granularity) ? t.granularity : 'month',
+      dateRange: DATE_RANGES.includes(t.dateRange) ? t.dateRange : 'All time',
+      filter: typeof t.filter === 'string' ? t.filter : null,
+    };
+  }
+  Object.keys(wells).forEach((k) => {
+    if (!wells[k as WellId]?.length) delete wells[k as WellId];
+  });
+
   return {
     id: typeof raw.id === 'string' && raw.id ? raw.id : `c${index}`,
-    type: raw.type,
-    title: typeof raw.title === 'string' ? raw.title : '',
+    visual,
+    title: typeof raw.title === 'string' ? raw.title : spec.label,
     layout: {
       x: Math.min(int(layout.x, 0, 0), GRID_COLUMNS - 1),
       y: int(layout.y, 0, 0),
-      w: Math.min(int(layout.w, 1, size.w), GRID_COLUMNS),
-      h: int(layout.h, 1, size.h),
+      w: Math.min(int(layout.w, 1, spec.size.w), GRID_COLUMNS),
+      h: int(layout.h, 1, spec.size.h),
     },
-    query: {
-      cube: typeof query.cube === 'string' ? query.cube : null,
-      measures: strings(query.measures),
-      dimensions: strings(query.dimensions),
-      timeDimension: time,
-      limit: Math.min(int(query.limit, 1, QUERY_LIMIT), QUERY_LIMIT),
-    },
-    options: { legend: options.legend !== false, stacked: options.stacked === true },
+    cube,
+    wells,
+    time,
+    format: parseFormat(raw.format, legacy ? raw.options : undefined),
   };
 }
 
@@ -153,9 +204,7 @@ export function parseContent(text: string): { charts: ChartSpec[]; warning?: str
   const kept = charts.filter((c): c is ChartSpec => c != null);
   const ids = new Set<string>();
   kept.forEach((c, i) => {
-    if (ids.has(c.id)) {
-      c.id = `${c.id}-${i}`;
-    }
+    if (ids.has(c.id)) c.id = `${c.id}-${i}`;
     ids.add(c.id);
   });
   const warning = kept.length < charts.length ? `${charts.length - kept.length} chart(s) could not be read and were left out.` : undefined;
@@ -166,23 +215,39 @@ export function serialize(charts: ChartSpec[]): string {
   return JSON.stringify({ schema: SCHEMA, charts });
 }
 
-/** The `/load` query of a chart, or null while it has nothing to ask. */
-export function toCubeQuery(q: ChartQuery): Record<string, any> | null {
-  const time = q.timeDimension;
-  if (!q.measures.length && !q.dimensions.length && !(time && time.granularity)) {
-    return null;
-  }
-  const query: Record<string, any> = { limit: Math.min(q.limit || QUERY_LIMIT, QUERY_LIMIT) };
-  if (q.measures.length) query.measures = q.measures;
-  if (q.dimensions.length) query.dimensions = q.dimensions;
-  if (time) {
-    const td: Record<string, any> = { dimension: time.dimension };
-    if (time.granularity) td.granularity = time.granularity;
-    if (time.dateRange !== 'All time') td.dateRange = time.dateRange;
-    if (td.granularity || td.dateRange) {
-      query.timeDimensions = [td];
-      if (td.granularity) query.order = { [time.dimension]: 'asc' };
-    }
+export type MemberKind = 'measure' | 'dimension' | 'time';
+
+/** Every field the chart's wells hold, in well order, once each. */
+export function chartFields(chart: ChartSpec): string[] {
+  const seen = new Set<string>();
+  VISUAL_BY_ID[chart.visual].wells.forEach((w) => (chart.wells[w.id] ?? []).forEach((f) => seen.add(f)));
+  return [...seen];
+}
+
+/** The row key of a field in `/load` answers: a time field carries its granularity. */
+export const rowKey = (field: string, kind: MemberKind | undefined, chart: ChartSpec) => (
+  kind === 'time' ? `${field}.${chart.time.granularity}` : field
+);
+
+/** The chart's `/load` query, or null while a required well is empty. */
+export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberKind | undefined): Record<string, any> | null {
+  const spec = VISUAL_BY_ID[chart.visual];
+  if (spec.wells.some((w) => w.required && !(chart.wells[w.id] ?? []).length)) return null;
+  const fields = chartFields(chart);
+  if (!fields.length) return null;
+  const measures = fields.filter((f) => kindOf(f) === 'measure');
+  const dimensions = fields.filter((f) => kindOf(f) === 'dimension');
+  const times = fields.filter((f) => kindOf(f) === 'time');
+  const query: Record<string, any> = { limit: QUERY_LIMIT };
+  if (measures.length) query.measures = measures;
+  if (dimensions.length) query.dimensions = dimensions;
+  const range = chart.time.dateRange !== 'All time' ? { dateRange: chart.time.dateRange } : {};
+  if (times.length) {
+    query.timeDimensions = times.map((t, i) => ({ dimension: t, granularity: chart.time.granularity, ...(i === 0 ? range : {}) }));
+    query.order = { [times[0]]: 'asc' };
+  } else {
+    if (chart.time.filter && range.dateRange) query.timeDimensions = [{ dimension: chart.time.filter, ...range }];
+    if (measures.length && !['table', 'card', 'scatter', 'bubble'].includes(chart.visual)) query.order = { [measures[0]]: 'desc' };
   }
   return query;
 }

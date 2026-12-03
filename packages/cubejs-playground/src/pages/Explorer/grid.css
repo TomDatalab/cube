@@ -12,3 +12,41 @@
 .dashboard-grid .react-grid-item.react-draggable-dragging {
   z-index: 20;
 }
+
+/* The report canvas: a soft dotted page under the visuals, like Power BI's. */
+.dashboard-canvas {
+  background-color: var(--muted);
+  background-image: radial-gradient(var(--border) 1px, transparent 1px);
+  background-size: 16px 16px;
+}
+
+.dashboard-visual {
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--foreground) 6%, transparent), 0 4px 12px -6px color-mix(in srgb, var(--foreground) 12%, transparent);
+  animation: dashboard-pop 450ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dashboard-visual:hover {
+  box-shadow: 0 2px 4px color-mix(in srgb, var(--foreground) 8%, transparent), 0 12px 28px -12px color-mix(in srgb, var(--foreground) 25%, transparent);
+}
+
+.dashboard-pop {
+  animation: dashboard-pop 700ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+@keyframes dashboard-pop {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-visual,
+  .dashboard-pop {
+    animation: none;
+  }
+}

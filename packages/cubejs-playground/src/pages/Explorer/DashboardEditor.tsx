@@ -2,9 +2,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import RGL, { Layout as GridItemLayout } from 'react-grid-layout';
 import { Prompt, useHistory } from 'react-router-dom';
 import {
-  AreaChartOutlined, BarChartOutlined, DeleteOutlined, DragOutlined, LineChartOutlined, NumberOutlined,
-  PieChartOutlined, TableOutlined,
-} from '@ant-design/icons';
+  Copy, Database, GripVertical, LayoutDashboard, Maximize2, Minimize2, Save, Trash2,
+} from 'lucide-react';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
 import './grid.css';
@@ -14,26 +13,19 @@ import { Input } from '@/components/ui/input';
 import { Confirm, EmptyState, notify, Spinner, Tag } from '@/components/kit';
 import { cn } from '@/lib/utils';
 
-import { ChartView } from './ChartView';
-import { EarPanel, EarTabs, Ear } from './ChartEars';
+import { lookup, ChartView } from './ChartView';
+import { Ear, EarTabs } from './ChartEars';
 import {
-  CHART_LABELS, CHART_TYPES, ChartSpec, ChartType, Dashboard, deleteDashboard, getDashboard, GRID_COLUMNS,
-  newChart, saveDashboard,
+  ChartSpec, Dashboard, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId, saveDashboard,
 } from './dashboards';
 import { useWorkspaceMeta } from './meta';
+import {
+  addField, DataPane, FIELD_DRAG, PaneTab, VISUAL_DRAG, VisualizationsPane,
+} from './Panes';
+import { VISUAL_BY_ID, VISUAL_IDS, VisualId } from './visuals';
 
 const Grid = RGL.WidthProvider(RGL);
 export const ROW_HEIGHT = 32;
-const DRAG_TYPE = 'application/x-dashboard-chart';
-
-const ICONS: Record<ChartType, JSX.Element> = {
-  bar: <BarChartOutlined />,
-  line: <LineChartOutlined />,
-  area: <AreaChartOutlined />,
-  pie: <PieChartOutlined />,
-  kpi: <NumberOutlined />,
-  table: <TableOutlined />,
-};
 
 /** The charts with the grid's positions, or the same array when nothing moved. */
 export function applyLayout(charts: ChartSpec[], layout: GridItemLayout[]): ChartSpec[] {
@@ -59,7 +51,9 @@ type Props = {
   onSaved?: (d: Pick<Dashboard, 'id' | 'workspaceId' | 'name'>) => void;
 };
 
-export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
+export function DashboardEditor({
+  basePath, id, onDeleted, onSaved,
+}: Props) {
   const history = useHistory();
   const [dashboard, setDashboard] = useState<Dashboard | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -70,7 +64,9 @@ export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [ear, setEar] = useState<Ear | null>(null);
+  const [tab, setTab] = useState<PaneTab>('build');
+  const [dataOpen, setDataOpen] = useState(true);
+  const [focus, setFocus] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   // The grid's first layout after opening only compacts what was saved: not a change.
   const settled = useRef(false);
@@ -90,7 +86,7 @@ export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
         setDirty(false);
         setConflict(false);
         setSelected(null);
-        setEar(null);
+        setFocus(null);
       },
       (e) => live && setLoadError(e?.message || 'Could not open the dashboard')
     );
@@ -111,6 +107,7 @@ export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
   }, [dirty]);
 
   const { cubes, error: metaError } = useWorkspaceMeta(basePath, dashboard?.workspaceId ?? null);
+  const look = useMemo(() => lookup(cubes), [cubes]);
   const readOnly = !dashboard?.canWrite;
   const layout = useMemo<GridItemLayout[]>(
     () => charts.map((c) => ({ i: c.id, ...c.layout, minW: 2, minH: 3 })),
@@ -123,27 +120,41 @@ export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
     setDirty(true);
   };
   const updateChart = (chart: ChartSpec) => change(charts.map((c) => (c.id === chart.id ? chart : c)));
-  const addChart = (type: ChartType, at: { x?: number; y?: number; w?: number; h?: number } = {}) => {
-    const chart = newChart(type, at, charts);
+  const addChart = (visual: VisualId, at: { x?: number; y?: number } = {}) => {
+    const chart = newChart(visual, at, charts);
+    // A new visual starts on the cube the others use.
+    chart.cube = charts.find((c) => c.cube)?.cube ?? null;
     change([...charts, chart]);
     setSelected(chart.id);
-    setEar('cube');
+    setTab('build');
+  };
+  const duplicate = (chart: ChartSpec) => {
+    const copy = { ...chart, id: newChartId(charts), title: `${chart.title} (copy)`, layout: { ...chart.layout, y: chart.layout.y + chart.layout.h } };
+    change([...charts, copy]);
+    setSelected(copy.id);
   };
   const removeChart = (chartId: string) => {
     change(charts.filter((c) => c.id !== chartId));
-    if (selected === chartId) {
-      setSelected(null);
-      setEar(null);
-    }
+    if (selected === chartId) setSelected(null);
+    if (focus === chartId) setFocus(null);
+  };
+  const openEar = (chart: ChartSpec, ear: Ear) => {
+    setSelected(chart.id);
+    if (ear === 'data') setDataOpen(true);
+    else setTab(ear);
   };
 
   async function save() {
     if (!dashboard || !name.trim()) return;
     setSaving(true);
     try {
-      const result = await saveDashboard(basePath, { id: dashboard.id, name, version: dashboard.version, charts });
+      const result = await saveDashboard(basePath, {
+        id: dashboard.id, name, version: dashboard.version, charts,
+      });
       if ('ok' in result) {
-        setDashboard({ ...dashboard, name: name.trim(), version: result.version, charts });
+        setDashboard({
+          ...dashboard, name: name.trim(), version: result.version, charts,
+        });
         setDirty(false);
         notify.success('Dashboard saved');
         onSaved?.({ id: dashboard.id, workspaceId: dashboard.workspaceId, name: name.trim() });
@@ -177,11 +188,90 @@ export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
     return <EmptyState><Spinner className="tw:mx-auto" /></EmptyState>;
   }
 
+  const card = (chart: ChartSpec) => {
+    const isSelected = chart.id === selected;
+    const spec = VISUAL_BY_ID[chart.visual];
+    return (
+      <div
+        key={chart.id}
+        data-testid={`chart-${chart.id}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          setSelected(chart.id);
+        }}
+        onDragOver={(e) => {
+          if (!readOnly && e.dataTransfer.types.includes(FIELD_DRAG)) e.preventDefault();
+        }}
+        onDrop={(e) => {
+          const field = e.dataTransfer.getData(FIELD_DRAG);
+          if (!field) return;
+          e.preventDefault();
+          e.stopPropagation();
+          updateChart(addField(chart, field, look.kind(field)));
+          setSelected(chart.id);
+        }}
+        className={cn(
+          'dashboard-visual tw:group tw:relative tw:flex tw:h-full tw:flex-col tw:rounded-xl tw:border tw:bg-card tw:text-muted-foreground tw:transition-shadow',
+          isSelected ? 'tw:border-primary tw:ring-2 tw:ring-primary/25' : 'tw:border-border/70 tw:hover:border-border'
+        )}
+      >
+        <div className="tw:flex tw:min-h-8 tw:items-center tw:gap-1.5 tw:px-3 tw:pt-2">
+          {readOnly ? null : (
+            <span className="chart-drag tw:-ml-1 tw:cursor-move tw:text-muted-foreground/40 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100" title="Drag to move" aria-label="Move visual">
+              <GripVertical className="tw:size-4" />
+            </span>
+          )}
+          {chart.format.showTitle ? (
+            <span className="tw:truncate tw:text-sm tw:font-semibold tw:text-foreground">{chart.title || spec.label}</span>
+          ) : null}
+          <div className="tw:ml-auto tw:flex tw:items-center tw:gap-0.5 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100 tw:focus-within:opacity-100">
+            <button
+              type="button"
+              aria-label={focus === chart.id ? 'Back to the dashboard' : 'Focus mode'}
+              title={focus === chart.id ? 'Back to the dashboard' : 'Focus mode'}
+              onClick={(e) => {
+                e.stopPropagation();
+                setFocus(focus === chart.id ? null : chart.id);
+              }}
+              className="tw:cursor-pointer tw:rounded tw:p-1 tw:hover:bg-accent tw:hover:text-foreground"
+            >
+              {focus === chart.id ? <Minimize2 className="tw:size-3.5" /> : <Maximize2 className="tw:size-3.5" />}
+            </button>
+            {readOnly ? null : (
+              <>
+                <button type="button" aria-label="Duplicate visual" title="Duplicate" onClick={(e) => { e.stopPropagation(); duplicate(chart); }} className="tw:cursor-pointer tw:rounded tw:p-1 tw:hover:bg-accent tw:hover:text-foreground">
+                  <Copy className="tw:size-3.5" />
+                </button>
+                <button type="button" aria-label="Remove visual" title="Remove" onClick={(e) => { e.stopPropagation(); removeChart(chart.id); }} className="tw:cursor-pointer tw:rounded tw:p-1 tw:hover:bg-accent tw:hover:text-destructive">
+                  <Trash2 className="tw:size-3.5" />
+                </button>
+              </>
+            )}
+          </div>
+        </div>
+        <div className="tw:min-h-0 tw:flex-1 tw:px-2 tw:pb-2">
+          <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} />
+        </div>
+        {readOnly ? null : (
+          <EarTabs
+            open={isSelected ? (dataOpen ? 'data' : tab) : null}
+            onOpen={(ear) => openEar(chart, ear)}
+            className={cn('tw:absolute tw:-right-[25px] tw:top-10 tw:z-10 tw:transition-opacity', isSelected ? 'tw:opacity-100' : 'tw:opacity-0 tw:group-hover:opacity-100')}
+          />
+        )}
+      </div>
+    );
+  };
+
+  const focused = charts.find((c) => c.id === focus);
+
   return (
     <div className="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col" data-testid="dashboard-editor">
       <Prompt when={dirty} message="This dashboard has changes that are not saved. Leave anyway?" />
 
-      <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-2 tw:border-b tw:border-border tw:px-4 tw:py-3">
+      {/* The ribbon */}
+      <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-2 tw:border-b tw:border-border tw:bg-card tw:px-4 tw:py-2">
+        <LayoutDashboard className="tw:size-5 tw:text-primary" />
         <Input
           aria-label="Dashboard name"
           value={name}
@@ -190,18 +280,21 @@ export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
             setName(e.target.value);
             setDirty(true);
           }}
-          className="tw:h-9 tw:max-w-sm tw:text-base tw:font-semibold"
+          className="tw:h-8 tw:max-w-xs tw:border-transparent tw:bg-transparent tw:text-base tw:font-semibold tw:shadow-none tw:hover:border-border tw:focus-visible:border-border"
         />
         {readOnly ? <Tag title="Your role in this workspace reads dashboards only">Read only</Tag> : null}
         {dirty ? <span className="tw:text-xs tw:text-muted-foreground" data-testid="unsaved">Unsaved changes</span> : null}
-        <div className="tw:ml-auto tw:flex tw:gap-2">
+        <div className="tw:ml-auto tw:flex tw:items-center tw:gap-2">
           {readOnly ? null : (
             <>
+              <Button variant={dataOpen ? 'secondary' : 'outline'} size="sm" onClick={() => setDataOpen(!dataOpen)} aria-pressed={dataOpen}>
+                <Database /> Data
+              </Button>
               <Confirm title={`Delete the dashboard "${dashboard.name}"?`} okText="Delete" onConfirm={remove}>
-                <Button variant="outline" size="sm"><DeleteOutlined /> Delete</Button>
+                <Button variant="outline" size="sm"><Trash2 /> Delete</Button>
               </Confirm>
               <Button size="sm" onClick={save} disabled={saving || !dirty || !name.trim()} data-testid="save-dashboard">
-                {saving ? <Spinner className="tw:text-current" /> : null}
+                {saving ? <Spinner className="tw:text-current" /> : <Save />}
                 Save
               </Button>
             </>
@@ -218,136 +311,74 @@ export function DashboardEditor({ basePath, id, onDeleted, onSaved }: Props) {
       ) : null}
 
       <div className="tw:flex tw:min-h-0 tw:flex-1">
-        {readOnly ? null : (
-          <aside className="tw:w-36 tw:flex-none tw:border-r tw:border-border tw:p-3" aria-label="Charts">
-            <div className="tw:mb-2 tw:text-xs tw:font-medium tw:uppercase tw:text-muted-foreground">Charts</div>
-            <div className="tw:flex tw:flex-col tw:gap-1.5">
-              {CHART_TYPES.map((type) => (
-                <button
-                  key={type}
-                  type="button"
-                  draggable
-                  // react-grid-layout needs some data to accept the drop.
-                  onDragStart={(e) => {
-                    e.dataTransfer.setData(DRAG_TYPE, type);
-                    e.dataTransfer.setData('text/plain', type);
-                    (window as any).__dashboardDragType = type;
-                  }}
-                  onClick={() => addChart(type)}
-                  title={`Drag onto the dashboard, or click to add a ${CHART_LABELS[type].toLowerCase()} chart`}
-                  data-testid={`palette-${type}`}
-                  className="tw:flex tw:cursor-grab tw:items-center tw:gap-2 tw:rounded-md tw:border tw:border-border tw:bg-card tw:px-2 tw:py-1.5 tw:text-sm tw:hover:border-primary tw:active:cursor-grabbing"
-                >
-                  {ICONS[type]}
-                  {CHART_LABELS[type]}
-                </button>
-              ))}
-            </div>
-          </aside>
-        )}
-
-        <div className="tw:relative tw:min-w-0 tw:flex-1 tw:overflow-auto tw:p-2" onClick={() => { setSelected(null); setEar(null); }}>
-          {!charts.length ? (
-            <EmptyState className="tw:pointer-events-none tw:absolute tw:inset-x-0 tw:top-16">
-              {readOnly ? 'This dashboard has no charts yet.' : 'Drag a chart type from the left onto the dashboard.'}
-            </EmptyState>
-          ) : null}
-          <Grid
-            className="dashboard-grid tw:min-h-[60vh]"
-            layout={layout}
-            cols={GRID_COLUMNS}
-            rowHeight={ROW_HEIGHT}
-            margin={[12, 12]}
-            isDraggable={!readOnly}
-            isResizable={!readOnly}
-            isDroppable={!readOnly}
-            droppingItem={{ i: '__dropping__', w: 6, h: 8 }}
-            draggableHandle=".chart-drag"
-            compactType="vertical"
-            onLayoutChange={(next) => {
-              const placed = applyLayout(charts, next.filter((l) => l.i !== '__dropping__'));
-              if (!settled.current) {
-                settled.current = true;
-                if (placed !== charts) setCharts(placed);
-              } else if (placed !== charts) {
-                change(placed);
-              }
-            }}
-            onDrop={(_layout, item, event) => {
-              const type = (event.dataTransfer?.getData(DRAG_TYPE) || (window as any).__dashboardDragType) as ChartType;
-              (window as any).__dashboardDragType = undefined;
-              if (CHART_TYPES.includes(type)) {
-                addChart(type, item ? { x: item.x, y: item.y } : {});
-              }
-            }}
-          >
-            {charts.map((chart) => {
-              const isSelected = chart.id === selected;
-              return (
-                <div
-                  key={chart.id}
-                  data-testid={`chart-${chart.id}`}
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelected(chart.id);
-                  }}
-                  className={cn(
-                    'tw:group tw:relative tw:flex tw:flex-col tw:rounded-lg tw:border tw:bg-card tw:text-muted-foreground tw:shadow-sm',
-                    isSelected ? 'tw:border-primary tw:ring-2 tw:ring-primary/30' : 'tw:border-border'
-                  )}
-                >
-                  <div className="tw:flex tw:items-center tw:gap-2 tw:border-b tw:border-border/60 tw:px-3 tw:py-1.5">
-                    {readOnly ? null : (
-                      <span className="chart-drag tw:cursor-move tw:text-muted-foreground" title="Drag to move" aria-label="Move chart">
-                        <DragOutlined />
-                      </span>
-                    )}
-                    <span className="tw:truncate tw:text-sm tw:font-medium tw:text-foreground">{chart.title || CHART_LABELS[chart.type]}</span>
-                    {readOnly ? null : (
-                      <button
-                        type="button"
-                        aria-label="Remove chart"
-                        title="Remove chart"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          removeChart(chart.id);
-                        }}
-                        className="tw:ml-auto tw:cursor-pointer tw:rounded tw:p-1 tw:text-muted-foreground tw:opacity-0 tw:group-hover:opacity-100 tw:hover:text-destructive tw:focus-visible:opacity-100"
-                      >
-                        <DeleteOutlined />
-                      </button>
-                    )}
-                  </div>
-                  <div className="tw:min-h-0 tw:flex-1 tw:p-2">
-                    <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} />
-                  </div>
-                  {/* The ears: on the right edge, shown on hover and while the chart is selected. */}
-                  <EarTabs
-                    open={isSelected ? ear : null}
-                    onOpen={(next) => {
-                      setSelected(chart.id);
-                      setEar(isSelected && ear === next ? null : next);
-                    }}
-                    className={cn(
-                      'tw:absolute tw:-right-[26px] tw:top-8 tw:z-10',
-                      isSelected ? 'tw:opacity-100' : 'tw:opacity-0 tw:group-hover:opacity-100'
-                    )}
-                  />
-                </div>
-              );
-            })}
-          </Grid>
+        {/* The canvas */}
+        <div className="dashboard-canvas tw:relative tw:min-w-0 tw:flex-1 tw:overflow-auto tw:p-3" onClick={() => setSelected(null)}>
+          {focused ? (
+            <div className="tw:h-[calc(100vh-170px)] tw:min-h-80">{card(focused)}</div>
+          ) : (
+            <>
+              {!charts.length ? (
+                <EmptyState className="tw:pointer-events-none tw:absolute tw:inset-x-0 tw:top-24">
+                  {readOnly ? 'This dashboard has no visuals yet.' : 'Drag a visual from the Visualizations pane onto the canvas.'}
+                </EmptyState>
+              ) : null}
+              <Grid
+                className="dashboard-grid tw:min-h-[70vh]"
+                layout={layout}
+                cols={GRID_COLUMNS}
+                rowHeight={ROW_HEIGHT}
+                margin={[12, 12]}
+                isDraggable={!readOnly}
+                isResizable={!readOnly}
+                isDroppable={!readOnly}
+                droppingItem={{ i: '__dropping__', w: 6, h: 8 }}
+                draggableHandle=".chart-drag"
+                compactType="vertical"
+                onDropDragOver={(e) => {
+                  // Only visuals land on the grid; fields go into a visual.
+                  if (e.dataTransfer?.types.includes(FIELD_DRAG)) return false;
+                  const v = (window as any).__dashboardDragType as VisualId | undefined;
+                  return v && VISUAL_BY_ID[v] ? VISUAL_BY_ID[v].size : undefined;
+                }}
+                onLayoutChange={(next) => {
+                  const placed = applyLayout(charts, next.filter((l) => l.i !== '__dropping__'));
+                  if (!settled.current) {
+                    settled.current = true;
+                    if (placed !== charts) setCharts(placed);
+                  } else if (placed !== charts) {
+                    change(placed);
+                  }
+                }}
+                onDrop={(_layout, item, event) => {
+                  const visual = (event.dataTransfer?.getData(VISUAL_DRAG) || (window as any).__dashboardDragType) as VisualId;
+                  (window as any).__dashboardDragType = undefined;
+                  if (VISUAL_IDS.includes(visual)) addChart(visual, item ? { x: item.x, y: item.y } : {});
+                }}
+              >
+                {charts.map(card)}
+              </Grid>
+            </>
+          )}
         </div>
 
-        {current && ear ? (
-          <aside
-            className="tw:w-72 tw:flex-none tw:overflow-y-auto tw:border-l tw:border-border tw:bg-card tw:p-4"
-            aria-label="Chart settings"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <EarPanel ear={ear} chart={current} cubes={cubes} metaError={metaError} readOnly={readOnly} onChange={updateChart} />
-          </aside>
-        ) : null}
+        {readOnly ? null : (
+          <>
+            <VisualizationsPane
+              chart={current}
+              readOnly={readOnly}
+              tab={tab}
+              onTab={setTab}
+              onAdd={(v) => addChart(v)}
+              onChange={updateChart}
+              kindOf={look.kind}
+              titleOf={look.title}
+              cubes={cubes}
+            />
+            {dataOpen ? (
+              <DataPane cubes={cubes} error={metaError} chart={current} readOnly={readOnly} onChange={updateChart} onClose={() => setDataOpen(false)} />
+            ) : null}
+          </>
+        )}
       </div>
     </div>
   );

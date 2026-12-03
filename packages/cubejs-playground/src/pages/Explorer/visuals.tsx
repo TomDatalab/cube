@@ -1,0 +1,114 @@
+// The visuals the Visualizations pane offers (the recharts example charts)
+// and the wells each one takes.
+
+import {
+  ChartArea, ChartBar, ChartBarStacked, ChartColumn, ChartColumnIncreasing, ChartColumnStacked, ChartLine,
+  ChartNoAxesCombined, ChartPie, ChartScatter, CircleDot, Donut, Funnel, Gauge, Hash, LayoutGrid, Radar, Sun, Table,
+  Layers, ChartSpline, ChartBarBig, ChartGantt,
+} from 'lucide-react';
+import { ReactNode } from 'react';
+
+export const VISUAL_IDS = [
+  'column', 'stackedColumn', 'percentColumn', 'bar', 'stackedBar', 'percentBar',
+  'line', 'area', 'stackedArea', 'percentArea', 'rangeArea',
+  'combo', 'waterfall', 'pyramid', 'scatter', 'bubble',
+  'pie', 'donut', 'gauge', 'radar', 'radialBar', 'treemap', 'sunburst', 'funnel',
+  'card', 'table',
+] as const;
+export type VisualId = (typeof VISUAL_IDS)[number];
+
+export const WELL_IDS = ['axis', 'legend', 'values', 'values2', 'size', 'details', 'columns'] as const;
+export type WellId = (typeof WELL_IDS)[number];
+
+export type WellSpec = {
+  id: WellId;
+  label: string;
+  // What it takes: a measure, a dimension (time included) or either.
+  accepts: 'measure' | 'dimension' | 'any';
+  max?: number;
+  required?: boolean;
+};
+
+export type VisualSpec = {
+  id: VisualId;
+  label: string;
+  icon: ReactNode;
+  wells: WellSpec[];
+  size: { w: number; h: number };
+};
+
+const AXIS: WellSpec = { id: 'axis', label: 'X-axis', accepts: 'dimension', max: 1 };
+const LEGEND: WellSpec = { id: 'legend', label: 'Legend', accepts: 'dimension', max: 1 };
+const VALUES: WellSpec = { id: 'values', label: 'Y-axis', accepts: 'measure', required: true };
+const CATEGORY: WellSpec = { id: 'axis', label: 'Category', accepts: 'dimension', max: 1 };
+const VALUE: WellSpec = { id: 'values', label: 'Values', accepts: 'measure', max: 1, required: true };
+
+const cartesian = (yLabel = 'Y-axis', xLabel = 'X-axis'): WellSpec[] => [
+  { ...AXIS, label: xLabel }, { ...VALUES, label: yLabel }, LEGEND,
+];
+
+const icon = (Icon: any, className?: string) => <Icon className={className} strokeWidth={1.75} />;
+
+export const VISUALS: VisualSpec[] = [
+  { id: 'column', label: 'Clustered column chart', icon: icon(ChartColumn), wells: cartesian(), size: { w: 6, h: 8 } },
+  { id: 'stackedColumn', label: 'Stacked column chart', icon: icon(ChartColumnStacked), wells: cartesian(), size: { w: 6, h: 8 } },
+  { id: 'percentColumn', label: '100% stacked column chart', icon: icon(ChartColumnIncreasing), wells: cartesian(), size: { w: 6, h: 8 } },
+  { id: 'bar', label: 'Clustered bar chart', icon: icon(ChartBar), wells: cartesian('X-axis', 'Y-axis'), size: { w: 6, h: 8 } },
+  { id: 'stackedBar', label: 'Stacked bar chart', icon: icon(ChartBarStacked), wells: cartesian('X-axis', 'Y-axis'), size: { w: 6, h: 8 } },
+  { id: 'percentBar', label: '100% stacked bar chart', icon: icon(ChartBarBig), wells: cartesian('X-axis', 'Y-axis'), size: { w: 6, h: 8 } },
+  { id: 'line', label: 'Line chart', icon: icon(ChartLine), wells: cartesian(), size: { w: 6, h: 8 } },
+  { id: 'area', label: 'Area chart', icon: icon(ChartArea), wells: cartesian(), size: { w: 6, h: 8 } },
+  { id: 'stackedArea', label: 'Stacked area chart', icon: icon(Layers), wells: cartesian(), size: { w: 6, h: 8 } },
+  { id: 'percentArea', label: '100% stacked area chart', icon: icon(ChartSpline), wells: cartesian(), size: { w: 6, h: 8 } },
+  {
+    id: 'rangeArea',
+    label: 'Range area chart',
+    icon: icon(ChartArea, 'tw:opacity-70'),
+    wells: [AXIS, { id: 'values', label: 'Low', accepts: 'measure', max: 1, required: true }, { id: 'values2', label: 'High', accepts: 'measure', max: 1, required: true }],
+    size: { w: 6, h: 8 },
+  },
+  {
+    id: 'combo',
+    label: 'Line and clustered column chart',
+    icon: icon(ChartNoAxesCombined),
+    wells: [AXIS, { id: 'values', label: 'Column y-axis', accepts: 'measure', required: true }, { id: 'values2', label: 'Line y-axis', accepts: 'measure' }],
+    size: { w: 6, h: 8 },
+  },
+  { id: 'waterfall', label: 'Waterfall chart', icon: icon(ChartGantt), wells: [{ ...CATEGORY }, { ...VALUE, label: 'Y-axis' }], size: { w: 6, h: 8 } },
+  {
+    id: 'pyramid',
+    label: 'Population pyramid',
+    icon: icon(ChartBarStacked, 'tw:rotate-90'),
+    wells: [{ ...AXIS, label: 'Y-axis' }, { id: 'values', label: 'Left', accepts: 'measure', max: 1, required: true }, { id: 'values2', label: 'Right', accepts: 'measure', max: 1, required: true }],
+    size: { w: 6, h: 9 },
+  },
+  {
+    id: 'scatter',
+    label: 'Scatter chart',
+    icon: icon(ChartScatter),
+    wells: [{ id: 'values', label: 'X-axis', accepts: 'measure', max: 1, required: true }, { id: 'values2', label: 'Y-axis', accepts: 'measure', max: 1, required: true }, { id: 'details', label: 'Values (points)', accepts: 'dimension', max: 1 }, LEGEND],
+    size: { w: 6, h: 8 },
+  },
+  {
+    id: 'bubble',
+    label: 'Bubble chart',
+    icon: icon(CircleDot),
+    wells: [{ id: 'values', label: 'X-axis', accepts: 'measure', max: 1, required: true }, { id: 'values2', label: 'Y-axis', accepts: 'measure', max: 1, required: true }, { id: 'size', label: 'Size', accepts: 'measure', max: 1 }, { id: 'details', label: 'Values (points)', accepts: 'dimension', max: 1 }, LEGEND],
+    size: { w: 6, h: 8 },
+  },
+  { id: 'pie', label: 'Pie chart', icon: icon(ChartPie), wells: [{ ...CATEGORY, label: 'Legend' }, VALUE], size: { w: 4, h: 8 } },
+  { id: 'donut', label: 'Donut chart', icon: icon(Donut), wells: [{ ...CATEGORY, label: 'Legend' }, VALUE], size: { w: 4, h: 8 } },
+  { id: 'gauge', label: 'Gauge', icon: icon(Gauge), wells: [{ ...VALUE, label: 'Value' }, { id: 'values2', label: 'Target / maximum', accepts: 'measure', max: 1 }], size: { w: 4, h: 6 } },
+  { id: 'radar', label: 'Radar chart', icon: icon(Radar), wells: [{ ...CATEGORY, label: 'Axis' }, { ...VALUES, label: 'Values' }, LEGEND], size: { w: 5, h: 8 } },
+  { id: 'radialBar', label: 'Radial bar chart', icon: icon(Sun, 'tw:rotate-12'), wells: [CATEGORY, VALUE], size: { w: 4, h: 8 } },
+  { id: 'treemap', label: 'Treemap', icon: icon(LayoutGrid), wells: [{ id: 'axis', label: 'Category', accepts: 'dimension', max: 1 }, { id: 'details', label: 'Details', accepts: 'dimension', max: 1 }, VALUE], size: { w: 6, h: 8 } },
+  { id: 'sunburst', label: 'Sunburst', icon: icon(Sun), wells: [{ id: 'axis', label: 'Inner ring', accepts: 'dimension', max: 1 }, { id: 'details', label: 'Outer ring', accepts: 'dimension', max: 1 }, VALUE], size: { w: 5, h: 8 } },
+  { id: 'funnel', label: 'Funnel', icon: icon(Funnel), wells: [CATEGORY, VALUE], size: { w: 5, h: 8 } },
+  { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }], size: { w: 3, h: 4 } },
+  { id: 'table', label: 'Table', icon: icon(Table), wells: [{ id: 'columns', label: 'Columns', accepts: 'any', required: true }], size: { w: 6, h: 8 } },
+];
+
+export const VISUAL_BY_ID = Object.fromEntries(VISUALS.map((v) => [v.id, v])) as Record<VisualId, VisualSpec>;
+
+export const PALETTE_IDS = ['bossa', 'ocean', 'sunset', 'forest', 'mono'] as const;
+export type PaletteId = (typeof PALETTE_IDS)[number];
