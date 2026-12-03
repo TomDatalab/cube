@@ -146,6 +146,20 @@ describe('DashboardEditor', () => {
     expect(q('[data-testid="well-axis"] [data-testid="chip-Orders.status"]')).not.toBeNull();
   });
 
+  it('turns the selected visual into a gallery example', async () => {
+    const chart = newChart('column', { x: 0, y: 0 }, []);
+    await render(object(true, serialize([chart])));
+    await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
+    await act(async () => q('[data-testid="gallery-examples"]')!.click());
+    expect(q('[data-testid="example-list"]')?.textContent).toContain('LineChart');
+    await act(async () => q('[data-testid="example-group-XAxis"]')!.click());
+    await act(async () => q('[data-testid="example-Tick Interval"]')!.click());
+    expect(q(`[data-testid="chart-${chart.id}"]`)?.textContent).toContain('Tick Interval');
+    expect(q('[data-testid="visual-line"]')?.getAttribute('aria-selected')).toBe('true');
+    await act(async () => q('[data-testid="tab-format"]')!.click());
+    expect(q('[data-testid="format-x-interval"]')?.textContent).toContain('Keep both ends');
+  });
+
   it('formats a visual in the Format tab', async () => {
     const chart = newChart('line', { x: 0, y: 0 }, []);
     await render(object(true, serialize([chart])));

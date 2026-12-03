@@ -37,6 +37,9 @@ export const TOOLTIPS = ['card', 'default', 'none'] as const;
 export const DURATIONS = { fast: 400, normal: 900, slow: 1600 } as const;
 export const EASINGS = ['ease-out', 'ease-in-out', 'ease', 'linear'] as const;
 export const TREND_STYLES = ['area', 'line', 'bar'] as const;
+// XAxis `interval` (the Tick Interval example): what hides labels that do not fit, or every N+1-th.
+export const X_INTERVALS = ['preserveStart', 'preserveEnd', 'preserveStartEnd', 'equidistantPreserveStart', 'equidistantPreserveEnd', 0, 1, 2, 3] as const;
+export type XInterval = (typeof X_INTERVALS)[number];
 
 export type ChartFormat = {
   showTitle: boolean;
@@ -49,7 +52,8 @@ export type ChartFormat = {
   fill: (typeof FILLS)[number];
   grid: boolean;
   axisTitles: boolean;
-  xInterval: 'auto' | 'all';
+  xInterval: XInterval;
+  minTickGap: number;
   xAngle: 0 | -45;
   yMin: number | null;
   yMax: number | null;
@@ -127,7 +131,8 @@ export const defaultFormat = (): ChartFormat => ({
   fill: 'solid',
   grid: true,
   axisTitles: false,
-  xInterval: 'auto',
+  xInterval: 'preserveEnd',
+  minTickGap: 16,
   xAngle: 0,
   yMin: null,
   yMax: null,
@@ -218,7 +223,7 @@ const ONE_OF: Partial<Record<keyof ChartFormat, readonly unknown[]>> = {
   tooltip: TOOLTIPS,
   palette: PALETTE_IDS,
   fill: FILLS,
-  xInterval: ['auto', 'all'],
+  xInterval: X_INTERVALS,
   xAngle: [0, -45],
   curve: CURVES,
   dots: DOTS,
@@ -253,6 +258,9 @@ export function parseFormat(raw: unknown, legacy?: Record<string, any>): ChartFo
       if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = v;
     }
   });
+  // The first interval choices.
+  if (f.xInterval === 'auto') out.xInterval = 'preserveEnd';
+  if (f.xInterval === 'all') out.xInterval = 0;
   // Schema 2's first format had `smooth`; schema 1 had `options.legend`.
   if (f.smooth === false && f.curve === undefined) out.curve = 'linear';
   if (legacy && legacy.legend === false && f.legend === undefined) out.legend = 'none';

@@ -16,13 +16,14 @@ import { cn } from '@/lib/utils';
 import { lookup, ChartView } from './ChartView';
 import { Ear, EarTabs } from './ChartEars';
 import {
-  ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
+  changeVisual, ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
   saveDashboard,
 } from './dashboards';
 import { useWorkspaceMeta } from './meta';
 import {
   addField, DataPane, FIELD_DRAG, PaneTab, VISUAL_DRAG, VisualizationsPane,
 } from './Panes';
+import { Example } from './examples';
 import { VISUAL_BY_ID, VISUAL_IDS, VisualId } from './visuals';
 
 const Grid = RGL.WidthProvider(RGL);
@@ -130,6 +131,23 @@ export function DashboardEditor({
     change([...charts, chart]);
     setSelected(chart.id);
     setTab('build');
+  };
+  // An example from the gallery: the selected visual becomes it, keeping the
+  // fields it can, or it lands on the canvas as a new one.
+  const applyExample = (example: Example) => {
+    if (current) {
+      const next = changeVisual(current, example.visual);
+      updateChart({ ...next, title: example.name, format: { ...next.format, ...example.format } });
+    } else {
+      const chart = newChart(example.visual, {}, charts);
+      chart.cube = charts.find((c) => c.cube)?.cube ?? null;
+      chart.title = example.name;
+      chart.format = { ...chart.format, ...example.format };
+      change([...charts, chart]);
+      setSelected(chart.id);
+      setTab('build');
+    }
+    if (example.hint) notify.info(example.hint);
   };
   const duplicate = (chart: ChartSpec) => {
     const copy = { ...chart, id: newChartId(charts), title: `${chart.title} (copy)`, layout: { ...chart.layout, y: chart.layout.y + chart.layout.h } };
@@ -385,6 +403,7 @@ export function DashboardEditor({
               tab={tab}
               onTab={setTab}
               onAdd={(v) => addChart(v)}
+              onExample={applyExample}
               onChange={updateChart}
               kindOf={look.kind}
               titleOf={look.title}

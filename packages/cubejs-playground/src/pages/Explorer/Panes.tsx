@@ -10,6 +10,7 @@ import { EmptyState, Field, SearchInput, SimpleSelect } from '@/components/kit';
 import { cn } from '@/lib/utils';
 
 import { DASHBOARD_PALETTES } from '../../QueryBuilderV2/utils/chart-colors';
+import { Example, EXAMPLE_COUNT, EXAMPLES } from './examples';
 import {
   BAR_SHAPES, ChartSpec, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, EASINGS, FILLS, Granularity,
   GRANULARITIES, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS, TREND_STYLES,
@@ -93,6 +94,7 @@ type VisualsProps = {
   tab: PaneTab;
   onTab: (tab: PaneTab) => void;
   onAdd: (visual: VisualId) => void;
+  onExample: (example: Example) => void;
   onChange: (chart: ChartSpec) => void;
   kindOf: (field: string) => MemberKind | undefined;
   titleOf: (field: string) => string;
@@ -101,9 +103,10 @@ type VisualsProps = {
 
 /** Power BI's Visualizations pane: the visual types, then Build or Format for the selected one. */
 export function VisualizationsPane({
-  chart, readOnly, tab, onTab, onAdd, onChange, kindOf, titleOf, cubes,
+  chart, readOnly, tab, onTab, onAdd, onExample, onChange, kindOf, titleOf, cubes,
 }: VisualsProps) {
   const [over, setOver] = useState<WellId | null>(null);
+  const [gallery, setGallery] = useState<'visuals' | 'examples'>('visuals');
   const spec = chart ? VISUAL_BY_ID[chart.visual] : null;
   const cube = cubes?.find((c) => c.name === chart?.cube);
   const timeFields = chart ? chartFields(chart).filter((f) => kindOf(f) === 'time') : [];
@@ -111,7 +114,26 @@ export function VisualizationsPane({
   return (
     <section className="tw:flex tw:w-[272px] tw:flex-none tw:flex-col tw:border-l tw:border-border tw:bg-card" aria-label="Visualizations" data-testid="pane-visualizations">
       <PaneHeader icon={<Paintbrush />} title="Visualizations" />
-      <div className="tw:grid tw:grid-cols-6 tw:gap-1 tw:border-b tw:border-border tw:p-2" role="listbox" aria-label="Visual types">
+      <div className="tw:flex tw:gap-1 tw:border-b tw:border-border tw:px-2 tw:pt-2" role="tablist" aria-label="Pick from">
+        {(['visuals', 'examples'] as const).map((g) => (
+          <button
+            key={g}
+            type="button"
+            role="tab"
+            aria-selected={gallery === g}
+            data-testid={`gallery-${g}`}
+            onClick={() => setGallery(g)}
+            className={cn(
+              'tw:-mb-px tw:cursor-pointer tw:rounded-t-md tw:border tw:px-2.5 tw:py-1 tw:text-xs tw:font-medium',
+              gallery === g ? 'tw:border-border tw:border-b-card tw:bg-card tw:text-foreground' : 'tw:border-transparent tw:text-muted-foreground tw:hover:text-foreground'
+            )}
+          >
+            {g === 'visuals' ? 'Visuals' : `Examples (${EXAMPLE_COUNT})`}
+          </button>
+        ))}
+      </div>
+      {gallery === 'examples' ? <ExampleList readOnly={readOnly} onPick={onExample} hasChart={Boolean(chart)} /> : null}
+      <div className={cn('tw:grid tw:grid-cols-6 tw:gap-1 tw:border-b tw:border-border tw:p-2', gallery === 'examples' && 'tw:hidden')} role="listbox" aria-label="Visual types">
         {VISUALS.map((v) => (
           <button
             key={v.id}
@@ -253,6 +275,66 @@ export function VisualizationsPane({
   );
 }
 
+/** The recharts example gallery, laid out like the examples page's sidebar. */
+function ExampleList({ readOnly, onPick, hasChart }: { readOnly: boolean; onPick: (e: Example) => void; hasChart: boolean }) {
+  const [open, setOpen] = useState<string | null>(EXAMPLES[0].category);
+  const [search, setSearch] = useState('');
+  const term = search.trim().toLowerCase();
+  return (
+    <div className="tw:flex tw:max-h-[46vh] tw:flex-col tw:border-b tw:border-border" data-testid="example-list">
+      <div className="tw:p-2">
+        <SearchInput value={search} onChange={setSearch} placeholder="Search examples" />
+        <p className="tw:mt-1 tw:text-[11px] tw:text-muted-foreground">
+          {hasChart ? 'Picking one turns the selected visual into it.' : 'Picking one adds it to the canvas.'}
+        </p>
+      </div>
+      <nav className="tw:flex-1 tw:overflow-y-auto tw:px-2 tw:pb-2" aria-label="Examples">
+        {EXAMPLES.map((g) => {
+          const shown = g.examples.filter((x) => !term || x.name.toLowerCase().includes(term) || g.category.toLowerCase().includes(term));
+          if (!shown.length) return null;
+          const expanded = Boolean(term) || open === g.category;
+          return (
+            <div key={g.category}>
+              <button
+                type="button"
+                aria-expanded={expanded}
+                onClick={() => setOpen(open === g.category ? null : g.category)}
+                className="tw:flex tw:w-full tw:cursor-pointer tw:items-center tw:justify-between tw:rounded tw:px-1.5 tw:py-1 tw:text-left tw:text-xs tw:font-semibold tw:text-foreground tw:hover:bg-accent"
+                data-testid={`example-group-${g.category}`}
+              >
+                {g.category}
+                <span className="tw:flex tw:items-center tw:gap-1 tw:font-normal tw:text-muted-foreground">
+                  {shown.length}
+                  <ChevronDown className={cn('tw:size-3 tw:transition-transform', !expanded && 'tw:-rotate-90')} />
+                </span>
+              </button>
+              {expanded ? (
+                <ul className="tw:m-0 tw:mb-1 tw:list-none tw:border-l tw:border-border tw:p-0 tw:pl-2">
+                  {shown.map((x) => (
+                    <li key={x.name}>
+                      <button
+                        type="button"
+                        disabled={readOnly}
+                        title={x.hint ?? x.name}
+                        onClick={() => onPick(x)}
+                        data-testid={`example-${x.name}`}
+                        className="tw:flex tw:w-full tw:cursor-pointer tw:items-center tw:gap-1.5 tw:rounded tw:px-1.5 tw:py-0.5 tw:text-left tw:text-xs tw:text-muted-foreground tw:hover:bg-accent tw:hover:text-foreground"
+                      >
+                        <span className="tw:flex-none tw:[&_svg]:size-3.5">{VISUAL_BY_ID[x.visual].icon}</span>
+                        <span className="tw:truncate">{x.name}</span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
+
 function Toggle({
   label, checked, disabled, onChange, testid,
 }: { label: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void; testid?: string }) {
@@ -365,7 +447,27 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
         <Section title="Axes">
           <Toggle label="Gridlines" checked={f.grid} disabled={off} onChange={(x) => set({ grid: x })} />
           <Toggle label="Axis titles" checked={f.axisTitles} disabled={off} onChange={(x) => set({ axisTitles: x })} />
-          <Choice label="X labels" value={f.xInterval} disabled={off} options={[['auto', 'Fit'], ['all', 'Every one']] as const} onChange={(x) => set({ xInterval: x })} />
+          <Choice
+            label="X labels"
+            value={f.xInterval}
+            disabled={off}
+            testid="format-x-interval"
+            options={[
+              ['preserveStart', 'Keep first'],
+              ['preserveEnd', 'Keep last'],
+              ['preserveStartEnd', 'Keep both ends'],
+              ['equidistantPreserveStart', 'Even, from first'],
+              ['equidistantPreserveEnd', 'Even, from last'],
+              [0, 'Every one'],
+              [1, 'Every 2nd'],
+              [2, 'Every 3rd'],
+              [3, 'Every 4th'],
+            ] as const}
+            onChange={(x) => set({ xInterval: x })}
+          />
+          {typeof f.xInterval === 'string' ? (
+            <NumberField label="Min label gap" value={f.minTickGap} min={0} placeholder="16" disabled={off} onChange={(x) => set({ minTickGap: x ?? 0 })} />
+          ) : null}
           <Choice label="X angle" value={f.xAngle} disabled={off} options={[[0, 'Straight'], [-45, 'Tilted']] as const} onChange={(x) => set({ xAngle: x })} />
           <NumberField label="Value min" value={f.yMin} disabled={off} onChange={(x) => set({ yMin: x })} />
           <NumberField label="Value max" value={f.yMax} disabled={off} onChange={(x) => set({ yMax: x })} />

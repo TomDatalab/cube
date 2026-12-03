@@ -133,7 +133,7 @@ describe('every visual', () => {
     nightingale: { axis: ['Orders.status'], values: ['Orders.count'] },
   };
   const EVERYTHING = {
-    labels: true, labelBackground: true, fill: 'gradient', axisTitles: true, xInterval: 'all', xAngle: -45, yMin: 0, yMax: 100,
+    labels: true, labelBackground: true, fill: 'gradient', axisTitles: true, xInterval: 0, xAngle: -45, yMin: 0, yMax: 100,
     biaxial: true, curve: 'step', dashed: true, dots: 'ring', connectNulls: true, fillByValue: true, stackBySign: true,
     barShape: 'triangle', barBackground: true, minBarHeight: 4, reference: 'average', trendLine: true, brush: true, zoom: true,
     comboLine: 'area', jointLine: true, pieAngle: 'half', activeShape: true, pieLabel: 'name', gaugeStyle: 'needle',

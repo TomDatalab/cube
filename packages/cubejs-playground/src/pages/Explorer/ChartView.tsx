@@ -409,11 +409,13 @@ export function ChartBody({
       ? { value, angle: -90, position: 'insideLeft' as const, fill: 'currentColor', fontSize: 11, style: { textAnchor: 'middle' as const } }
       : { value, position: 'insideBottom' as const, offset: -2, fill: 'currentColor', fontSize: 11 };
   };
+  // Tick Interval and Automatic X Axis Height: tilted labels get the height they need.
   const xTicks = {
-    interval: format.xInterval === 'all' ? 0 : ('preserveEnd' as const),
+    interval: format.xInterval,
+    minTickGap: format.minTickGap,
     angle: format.xAngle,
     textAnchor: format.xAngle ? ('end' as const) : ('middle' as const),
-    height: (format.xAngle ? 56 : 24) + (format.axisTitles ? 14 : 0),
+    height: format.xAngle ? ('auto' as const) : 24 + (format.axisTitles ? 14 : 0),
   };
   const yDomain: [any, any] = [format.yMin ?? 'auto', format.yMax ?? 'auto'];
   const labelList = (key: string, position: string, fill?: string) => (format.labels
@@ -801,7 +803,7 @@ export function ChartBody({
 
   const categoryAxis = layoutVertical
     ? <YAxis type="category" dataKey="__x" width={90} label={axisTitle('axis', true)} {...AXIS} />
-    : <XAxis dataKey="__x" minTickGap={16} label={axisTitle('axis')} {...xTicks} {...AXIS} />;
+    : <XAxis dataKey="__x" label={axisTitle('axis')} {...xTicks} {...AXIS} />;
   const valueAxes = layoutVertical ? (
     <>
       <XAxis type="number" xAxisId={0} tickFormatter={valueTick} domain={yDomain} {...AXIS} />
