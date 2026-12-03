@@ -67,7 +67,7 @@ describe('Sidebar', () => {
     render();
 
     expect(labels()).toEqual(['Dashboard', 'Playground', 'Data Model', 'Data Source', 'API']);
-    expect(host.textContent).toContain('Administração');
+    expect(host.textContent).toContain('Administration');
     expect(group()?.getAttribute('aria-expanded')).toBe('false');
   });
 
@@ -86,6 +86,16 @@ describe('Sidebar', () => {
     expect(labels()).toHaveLength(5);
   });
 
+  it('indents the Admin group under the Administration divider, its pages further', () => {
+    rbac = ADMIN;
+    render('/admin/users');
+
+    const pad = (el: Element | null) => getComputedStyle(el as Element).paddingLeft;
+    expect(pad(group())).toBe('23px');
+    expect(pad(host.querySelector('[role="group"] a'))).toBe('41px');
+    expect(pad(host.querySelector('nav a[title="Playground"]'))).toBe('5px');
+  });
+
   it('opens the group of the current page and marks the page', () => {
     rbac = ADMIN;
     render('/admin/users');
@@ -99,7 +109,7 @@ describe('Sidebar', () => {
     render();
 
     expect(labels()).toEqual(['Playground', 'API']);
-    expect(host.textContent).not.toContain('Administração');
+    expect(host.textContent).not.toContain('Administration');
     expect(group()).toBeNull();
   });
 

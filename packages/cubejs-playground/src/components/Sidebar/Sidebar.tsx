@@ -36,7 +36,7 @@ export type NavPage = {
   admin?: boolean;
   // Platform admins and organization owners (with RBAC on).
   model?: boolean;
-  // Shown under the "Administração" divider.
+  // Shown under the "Administration" divider.
   section?: 'admin';
   // A group: the row opens and closes them instead of being a page itself.
   children?: NavPage[];
@@ -177,8 +177,9 @@ type RowProps = {
   // A group holding the current page: teal text only.
   $current?: boolean;
   $collapsed: boolean;
-  // A page inside a group, indented under it.
-  $nested?: boolean;
+  // How far the row sits in: 1 under the divider or a group, 2 inside a
+  // group under the divider.
+  $depth?: number;
 };
 
 const row = css<RowProps>`
@@ -190,12 +191,12 @@ const row = css<RowProps>`
     width: 100%;
     height: 30px;
     margin: 3.6px 0;
-    padding: ${(props) => (props.$nested && !props.$collapsed ? '0 5px 0 23px' : '0 5px')};
+    padding: ${(props) => (props.$depth && !props.$collapsed ? `0 5px 0 ${5 + 18 * props.$depth}px` : '0 5px')};
     border: 0;
     border-radius: 8px;
     white-space: nowrap;
     font: inherit;
-    font-size: ${(props) => (props.$nested ? '13px' : '14px')};
+    font-size: ${(props) => (props.$depth ? '13px' : '14px')};
     text-align: left;
     cursor: pointer;
     color: ${(props) => (props.$active || props.$current ? 'var(--pg-nav-accent)' : 'var(--pg-nav-text)')};
@@ -214,7 +215,7 @@ const row = css<RowProps>`
 
   .anticon {
     flex: none;
-    font-size: ${(props) => (props.$nested ? '15px' : '17px')};
+    font-size: ${(props) => (props.$depth ? '15px' : '17px')};
   }
 `;
 
@@ -301,7 +302,7 @@ export function Sidebar({ pathname }: Props) {
     setOpen(next);
   }
 
-  const link = (page: NavPage, nested = false) => (
+  const link = (page: NavPage, depth = 0) => (
     <Item
       key={page.path}
       to={page.path}
@@ -309,16 +310,17 @@ export function Sidebar({ pathname }: Props) {
       aria-current={page === active ? 'page' : undefined}
       $active={page === active}
       $collapsed={collapsed}
-      $nested={nested}
+      $depth={depth}
     >
       {page.icon}
       {collapsed ? null : <span className="nav-label">{page.label}</span>}
     </Item>
   );
 
-  const item = (page: NavPage) => {
+  // `depth`: 1 for the pages under the Administration divider.
+  const item = (page: NavPage, depth = 0) => {
     if (!page.children) {
-      return link(page);
+      return link(page, depth);
     }
     const isOpen = open.has(page.path);
     const listId = `nav-group${page.path.replace(/\//g, '-')}`;
@@ -334,6 +336,7 @@ export function Sidebar({ pathname }: Props) {
           $active={false}
           $current={trail[0] === page}
           $collapsed={collapsed}
+          $depth={depth}
         >
           {page.icon}
           {collapsed ? null : <span className="nav-label">{page.label}</span>}
@@ -341,7 +344,7 @@ export function Sidebar({ pathname }: Props) {
         </GroupButton>
         {isOpen ? (
           <div id={listId} role="group" aria-label={page.label}>
-            {page.children.map((child) => link(child, true))}
+            {page.children.map((child) => link(child, depth + 1))}
           </div>
         ) : null}
       </div>
@@ -358,7 +361,7 @@ export function Sidebar({ pathname }: Props) {
           <CollapseButton
             type="button"
             data-testid="sidebar-toggle"
-            aria-label={collapsed ? 'Expandir barra lateral' : 'Recolher barra lateral'}
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
             aria-expanded={!collapsed}
             onClick={() => setChosen(!chosen)}
           >
@@ -367,16 +370,16 @@ export function Sidebar({ pathname }: Props) {
         )}
       </Brand>
 
-      <nav aria-label="Páginas">
-        {main.map(item)}
+      <nav aria-label="Pages">
+        {main.map((page) => item(page))}
 
         {admin.length > 0 ? (
           <>
             <Divider $collapsed={collapsed}>
               <DownOutlined />
-              {collapsed ? null : <span>Administração</span>}
+              {collapsed ? null : <span>Administration</span>}
             </Divider>
-            {admin.map(item)}
+            {admin.map((page) => item(page, 1))}
           </>
         ) : null}
       </nav>
