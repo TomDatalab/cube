@@ -209,3 +209,18 @@
   border-color: color-mix(in srgb, var(--foreground) 14%, transparent);
   box-shadow: 0 1px 2px color-mix(in srgb, var(--pg-bar) 50%, transparent), 0 8px 20px -10px color-mix(in srgb, var(--pg-bar) 80%, transparent);
 }
+
+/*
+ * No Tailwind preflight in the Playground (it would restyle antd), so a bare
+ * <button> gets the browser's grey ButtonFace and an outset border. The
+ * dashboards and the Server Monitor reset theirs; zero specificity, so every
+ * utility class still wins.
+ */
+:where(.pg-plain-buttons) :where(button:not([data-slot])) {
+  background-color: transparent;
+  border: 0 solid var(--border);
+  color: inherit;
+  font: inherit;
+  margin: 0;
+  padding: 0;
+}

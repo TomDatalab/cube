@@ -20,6 +20,7 @@ import { ResizeHandle } from '../Schema/ResizeHandle';
 import { useCollapsed } from '../Schema/useCollapsed';
 import { useResizable } from '../Schema/useResizable';
 import { DashboardEditor } from './DashboardEditor';
+import './grid.css';
 import {
   createDashboard, DashboardSummary, listDashboards, listWorkspaces, WorkspaceSummary,
 } from './dashboards';
@@ -250,7 +251,7 @@ export function DashboardsPage() {
   const canWriteSelected = Boolean(selectedListing && selectedListing !== 'loading' && 'canWrite' in selectedListing && selectedListing.canWrite);
 
   return (
-    <Layout style={{ height: '100%' }} data-testid="dashboards-page">
+    <Layout style={{ height: '100%' }} className="pg-plain-buttons" data-testid="dashboards-page">
       <Sider
         width={treeWidth}
         style={{ position: 'relative', transition: 'none' }}

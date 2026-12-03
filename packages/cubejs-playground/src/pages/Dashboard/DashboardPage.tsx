@@ -6,6 +6,10 @@ import {
   ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 
+import {
+  Activity, Clock, Cpu, MemoryStick, Timer, TriangleAlert,
+} from 'lucide-react';
+
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { EmptyState, Spinner } from '@/components/kit';
 import { cn } from '@/lib/utils';
@@ -13,6 +17,7 @@ import { cn } from '@/lib/utils';
 import { usePlaygroundContext } from '../../hooks';
 import { DASHBOARD_COLORS, readableColor } from '../../QueryBuilderV2/utils/chart-colors';
 import { useThemeColor } from '../../shared/useThemeColor';
+import '../Explorer/grid.css';
 import { authHeaders } from '../../shared/auth';
 import { apiFetch } from '../../shared/helpers';
 import { Content, Header } from '../components/Ui';
@@ -77,10 +82,17 @@ function useMetrics() {
   return { data, error };
 }
 
-function Kpi({ label, value, hint }: { label: string; value: string; hint?: string }) {
+function Kpi({
+  label, value, hint, icon,
+}: { label: string; value: string; hint?: string; icon?: ReactNode }) {
   return (
     <Card className="tw:gap-1 tw:py-4" data-testid="dashboard-kpi">
-      <CardContent className="tw:px-4">
+      <CardContent className="tw:relative tw:px-4">
+        {icon ? (
+          <span className="tw:absolute tw:right-3 tw:top-0 tw:flex tw:size-8 tw:items-center tw:justify-center tw:rounded-full tw:bg-primary/15 tw:text-primary tw:[&_svg]:size-4" aria-hidden="true">
+            {icon}
+          </span>
+        ) : null}
         <div className="tw:text-xs tw:text-muted-foreground">{label}</div>
         <div className="tw:mt-1 tw:text-2xl tw:font-semibold tw:tabular-nums">{value}</div>
         {hint ? <div className="tw:text-xs tw:text-muted-foreground">{hint}</div> : null}
@@ -140,7 +152,7 @@ export function DashboardPage() {
   const secs = data?.intervalSeconds || 5;
 
   return (
-    <div className="tw:text-foreground">
+    <div className="pg-plain-buttons tw:text-foreground">
       <Header className="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3">
         <div>
           <h1 className="tw:text-3xl tw:font-semibold">Server Monitor</h1>
@@ -161,7 +173,7 @@ export function DashboardPage() {
               onClick={() => setMinutes(w)}
               className={cn(
                 'tw:cursor-pointer tw:rounded tw:px-3 tw:py-1 tw:text-sm',
-                minutes === w ? 'tw:bg-primary tw:text-primary-foreground' : 'tw:text-muted-foreground tw:hover:text-foreground'
+                minutes === w ? 'tw:bg-primary tw:text-primary-foreground tw:shadow-sm' : 'tw:text-muted-foreground tw:hover:bg-accent tw:hover:text-foreground'
               )}
             >
               {w === 60 ? '1 h' : `${w} min`}
@@ -185,16 +197,17 @@ export function DashboardPage() {
         {data ? (
           <>
             <div className="tw:grid tw:grid-cols-2 tw:gap-3 tw:md:grid-cols-3 tw:xl:grid-cols-6">
-              <Kpi label="Requests/s" value={formatNumber(summary.rps, 2)} hint={`${summary.requests} in the window`} />
-              <Kpi label="p95 latency (peak)" value={formatMs(summary.p95)} />
-              <Kpi label="5xx errors" value={formatPercent(summary.errorRate)} />
-              <Kpi label="Server CPU" value={formatPercent(summary.procCpu)} hint={`host ${formatPercent(last?.hostCpu)}`} />
+              <Kpi icon={<Activity />} label="Requests/s" value={formatNumber(summary.rps, 2)} hint={`${summary.requests} in the window`} />
+              <Kpi icon={<Timer />} label="p95 latency (peak)" value={formatMs(summary.p95)} />
+              <Kpi icon={<TriangleAlert />} label="5xx errors" value={formatPercent(summary.errorRate)} />
+              <Kpi icon={<Cpu />} label="Server CPU" value={formatPercent(summary.procCpu)} hint={`host ${formatPercent(last?.hostCpu)}`} />
               <Kpi
+                icon={<MemoryStick />}
                 label="Server memory"
                 value={formatBytes(summary.rssBytes)}
                 hint={`host ${formatBytes(last?.memUsed)} of ${formatBytes(last?.memTotal)}`}
               />
-              <Kpi label="Uptime" value={formatUptime(data.uptimeSeconds)} hint={`${formatNumber(last?.inFlight)} in flight`} />
+              <Kpi icon={<Clock />} label="Uptime" value={formatUptime(data.uptimeSeconds)} hint={`${formatNumber(last?.inFlight)} in flight`} />
             </div>
 
             {samples.length === 0 ? (

@@ -288,7 +288,7 @@ export function DashboardEditor({
           {chart.format.showTitle ? (
             <span className="tw:truncate tw:text-sm tw:font-semibold tw:text-foreground">{chart.title || spec.label}</span>
           ) : null}
-          <div className="tw:ml-auto tw:flex tw:items-center tw:gap-0.5 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100 tw:focus-within:opacity-100">
+          <div className="tw:absolute tw:right-2 tw:top-1.5 tw:z-[3] tw:flex tw:items-center tw:gap-0.5 tw:rounded-md tw:border tw:border-border tw:bg-card tw:p-0.5 tw:opacity-0 tw:shadow-sm tw:transition-opacity tw:group-hover:opacity-100 tw:focus-within:opacity-100">
             <button
               type="button"
               aria-label={focus === chart.id ? 'Back to the dashboard' : 'Focus mode'}
