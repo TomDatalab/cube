@@ -32,9 +32,9 @@ describe('dashboard metrics', () => {
     expect(formatMs(250)).toBe('250 ms');
     expect(formatMs(1500)).toBe('1.50 s');
     expect(formatPercent(12.345)).toBe('12.3%');
-    expect(formatUptime(3725)).toBe('1h 2min');
+    expect(formatUptime(3725)).toBe('1h 2m');
     expect(formatUptime(90061)).toBe('1d 1h');
-    expect(formatUptime(65)).toBe('1min 5s');
+    expect(formatUptime(65)).toBe('1m 5s');
   });
 
   it('summarizes a window', () => {

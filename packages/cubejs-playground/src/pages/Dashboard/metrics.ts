@@ -83,12 +83,12 @@ export function formatUptime(seconds: number | null | undefined): string {
   const h = Math.floor((seconds % 86400) / 3600);
   const m = Math.floor((seconds % 3600) / 60);
   if (d > 0) return `${d}d ${h}h`;
-  if (h > 0) return `${h}h ${m}min`;
-  return `${m}min ${Math.floor(seconds % 60)}s`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${Math.floor(seconds % 60)}s`;
 }
 
 export function formatClock(ts: number): string {
-  return new Date(ts).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  return new Date(ts).toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
 /** The window's headline numbers: rates over the window, the rest latest. */

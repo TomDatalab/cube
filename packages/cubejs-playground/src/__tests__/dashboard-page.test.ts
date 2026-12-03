@@ -64,7 +64,7 @@ describe('DashboardPage', () => {
     expect(kpis[2]).toContain('0.0%');
     expect(kpis[3]).toContain('4.5%');
     expect(kpis[4]).toContain('50.0 MB');
-    expect(kpis[5]).toContain('1h 2min');
+    expect(kpis[5]).toContain('1h 2m');
     expect(host.querySelectorAll('[data-testid="dashboard-chart"]')).toHaveLength(8);
   });
 
