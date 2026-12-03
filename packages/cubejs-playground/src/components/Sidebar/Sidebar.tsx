@@ -4,10 +4,12 @@ import {
   AppstoreOutlined,
   CaretRightOutlined,
   CodeOutlined,
+  CompassOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   DownOutlined,
   IdcardOutlined,
+  LayoutOutlined,
   LeftOutlined,
   NodeIndexOutlined,
   RightOutlined,
@@ -28,6 +30,14 @@ const OPEN = 196;
 const COLLAPSED = 64;
 const STORAGE_KEY = 'playground:sidebar-collapsed';
 
+// The sidebar's sections: a divider standing in for a group's own row.
+export type Section = 'explorer' | 'admin';
+
+export const SECTION_LABELS: Record<Section, string> = {
+  explorer: 'Data Explorer',
+  admin: 'Administration',
+};
+
 export type NavPage = {
   path: string;
   label: string;
@@ -36,8 +46,9 @@ export type NavPage = {
   admin?: boolean;
   // Platform admins and organization owners (with RBAC on).
   model?: boolean;
-  // Shown under the "Administration" divider.
-  section?: 'admin';
+  // Shown under its divider (ADMINISTRATION, DATA EXPLORER), which opens
+  // and closes the group's pages.
+  section?: Section;
   // A group: the row opens and closes them instead of being a page itself.
   children?: NavPage[];
 };
@@ -53,11 +64,20 @@ const ADMIN_ICONS: Record<AdminSection, ReactNode> = {
 };
 
 export const NAV_PAGES: NavPage[] = [
-  { path: '/dashboard', label: 'Dashboard', icon: <DashboardOutlined />, admin: true },
+  { path: '/dashboard', label: 'Server Monitor', icon: <DashboardOutlined />, admin: true },
   { path: '/build', label: 'Playground', icon: <CaretRightOutlined /> },
   { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
   { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
   { path: '/api', label: 'API', icon: <CodeOutlined /> },
+  {
+    path: '/explorer',
+    label: 'Data Explorer',
+    icon: <CompassOutlined />,
+    section: 'explorer',
+    children: [
+      { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
+    ],
+  },
   {
     path: '/admin',
     label: 'Admin',
@@ -308,13 +328,18 @@ export function Sidebar({ pathname }: Props) {
       // The Admin pages manage logins: there are none without RBAC.
       return session != null && isAdmin;
     }
+    if (page.section === 'explorer') {
+      // Dashboards are workspace objects: RBAC decides who reads and writes
+      // them, so they need a login.
+      return session != null;
+    }
     if (page.model) {
       return canModel;
     }
     return !page.admin || isAdmin;
   });
   const main = visible.filter((page) => page.section == null);
-  const admin = visible.filter((page) => page.section === 'admin');
+  const sections = visible.filter((page) => page.section != null);
 
   function toggle(path: string) {
     const next = new Set(open);
@@ -394,7 +419,7 @@ export function Sidebar({ pathname }: Props) {
       <nav aria-label="Pages">
         {main.map((page) => item(page))}
 
-        {admin.map((page) => {
+        {sections.map((page) => {
           // The divider stands in for the group's own row: closed until
           // opened, or until one of its pages is the current one.
           const isOpen = open.has(page.path);
@@ -403,7 +428,7 @@ export function Sidebar({ pathname }: Props) {
             <div key={page.path}>
               <Divider
                 type="button"
-                title="Administration"
+                title={SECTION_LABELS[page.section!]}
                 aria-expanded={isOpen}
                 aria-controls={listId}
                 data-testid={listId}
@@ -412,10 +437,10 @@ export function Sidebar({ pathname }: Props) {
                 $current={trail[0] === page}
               >
                 <DownOutlined />
-                {collapsed ? null : <span>Administration</span>}
+                {collapsed ? null : <span>{SECTION_LABELS[page.section!]}</span>}
               </Divider>
               {isOpen ? (
-                <div id={listId} role="group" aria-label="Administration">
+                <div id={listId} role="group" aria-label={SECTION_LABELS[page.section!]}>
                   {(page.children ?? [page]).map((child) => link(child, 1))}
                 </div>
               ) : null}

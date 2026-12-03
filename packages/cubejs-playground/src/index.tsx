@@ -13,6 +13,7 @@ import {
   DataSourcesPage,
   AdminPage,
   DashboardPage,
+  DashboardsPage,
 } from './pages';
 import { SecurityContextProvider } from './components/SecurityContext/SecurityContextProvider';
 import { AppContextProvider } from './components/AppContext';
@@ -70,6 +71,8 @@ ReactDOM.render(
             </SecurityContextProvider>
           )}
         />
+        <Route key="explorer-dashboards" path="/explorer/dashboards/:id?" component={DashboardsPage} />
+        <Route key="explorer" exact path="/explorer" render={() => <Redirect to="/explorer/dashboards" />} />
         <Route key="dashboard" path="/dashboard" render={() => <AdminOnly><DashboardPage /></AdminOnly>} />
         <Route
           key="schema"

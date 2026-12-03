@@ -56,7 +56,7 @@ describe('DashboardPage', () => {
     await render();
 
     expect(apiFetch).toHaveBeenCalledWith('/cube-system/v1/metrics', { headers: { Authorization: 'pg-token' } });
-    expect(host.querySelector('h1')?.textContent).toBe('Dashboard');
+    expect(host.querySelector('h1')?.textContent).toBe('Server Monitor');
     const kpis = [...host.querySelectorAll('[data-testid="dashboard-kpi"]')].map((k) => k.textContent);
     expect(kpis).toHaveLength(6);
     expect(kpis[0]).toContain('2.00');

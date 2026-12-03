@@ -127,7 +127,7 @@ export function DashboardPage() {
     <div className="tw:text-foreground">
       <Header className="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3">
         <div>
-          <h1 className="tw:text-3xl tw:font-semibold">Dashboard</h1>
+          <h1 className="tw:text-3xl tw:font-semibold">Server Monitor</h1>
           <p className="tw:text-sm tw:text-muted-foreground">Server performance, refreshed every 5 seconds</p>
         </div>
         <div role="group" aria-label="Time window" className="tw:inline-flex tw:rounded-md tw:border tw:border-border tw:p-0.5">

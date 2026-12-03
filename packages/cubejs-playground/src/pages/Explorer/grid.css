@@ -1,0 +1,14 @@
+/* react-grid-layout's own placeholder is red; the dashboard's follows the theme. */
+.dashboard-grid .react-grid-item.react-grid-placeholder {
+  background: var(--primary);
+  opacity: 0.15;
+  border-radius: 8px;
+}
+
+.dashboard-grid .react-grid-item > .react-resizable-handle::after {
+  border-color: var(--muted-foreground);
+}
+
+.dashboard-grid .react-grid-item.react-draggable-dragging {
+  z-index: 20;
+}
