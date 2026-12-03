@@ -198,3 +198,14 @@
     animation: none;
   }
 }
+
+/* Dark: the canvas sits below the cards, its dots and the cards' edges show. */
+:root[data-theme='dark'] .dashboard-canvas {
+  background-color: var(--pg-bg);
+  background-image: radial-gradient(color-mix(in srgb, var(--foreground) 16%, transparent) 1px, transparent 1px);
+}
+
+:root[data-theme='dark'] .dashboard-visual {
+  border-color: color-mix(in srgb, var(--foreground) 14%, transparent);
+  box-shadow: 0 1px 2px color-mix(in srgb, var(--pg-bar) 50%, transparent), 0 8px 20px -10px color-mix(in srgb, var(--pg-bar) 80%, transparent);
+}

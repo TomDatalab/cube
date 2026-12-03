@@ -124,3 +124,95 @@ export const DASHBOARD_PALETTES = {
   forest: ['#1b4332', '#2d6a4f', '#40916c', '#52b788', '#74c69d', '#95d5b2', '#b7e4c7', '#6a994e', '#a7c957', '#386641'],
   mono: ['#1f2937', '#374151', '#4b5563', '#6b7280', '#9ca3af', '#d1d5db', '#111827', '#52525b', '#a1a1aa', '#71717a'],
 } as const;
+
+// ---- Contrast against the theme's surface ----
+
+const hexRgb = (hex: string): [number, number, number] | null => {
+  const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return null;
+  const n = parseInt(m[1], 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+
+const luminance = ([r, g, b]: [number, number, number]) => {
+  const f = (c: number) => {
+    const s = c / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b);
+};
+
+/** WCAG contrast of two #rrggbb colors; 1 when either is not one. */
+export function contrast(a: string, b: string): number {
+  const x = hexRgb(a);
+  const y = hexRgb(b);
+  if (!x || !y) return 1;
+  const [hi, lo] = [luminance(x), luminance(y)].sort((p, q) => q - p);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function toHsl([r, g, b]: [number, number, number]): [number, number, number] {
+  const [rr, gg, bb] = [r / 255, g / 255, b / 255];
+  const max = Math.max(rr, gg, bb);
+  const min = Math.min(rr, gg, bb);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, l];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === rr) h = (gg - bb) / d + (gg < bb ? 6 : 0);
+  else if (max === gg) h = (bb - rr) / d + 2;
+  else h = (rr - gg) / d + 4;
+  return [h / 6, s, l];
+}
+
+function toHex([h, s, l]: [number, number, number]): string {
+  const hue = (p: number, q: number, t0: number) => {
+    let t = t0;
+    if (t < 0) t += 1;
+    if (t > 1) t -= 1;
+    if (t < 1 / 6) return p + (q - p) * 6 * t;
+    if (t < 1 / 2) return q;
+    if (t < 2 / 3) return p + (q - p) * (2 / 3 - t) * 6;
+    return p;
+  };
+  let rgb: number[];
+  if (s === 0) rgb = [l, l, l];
+  else {
+    const q = l < 0.5 ? l * (1 + s) : l + s - l * s;
+    const p = 2 * l - q;
+    rgb = [hue(p, q, h + 1 / 3), hue(p, q, h), hue(p, q, h - 1 / 3)];
+  }
+  return `#${rgb.map((c) => Math.round(c * 255).toString(16).padStart(2, '0')).join('')}`;
+}
+
+/**
+ * The color, lightened on a dark surface or darkened on a light one until it
+ * stands out from it (`min` contrast, 3:1 for chart marks); the same hue.
+ */
+export function readableColor(color: string, surface: string, min = 3): string {
+  const rgb = hexRgb(color);
+  const bg = hexRgb(surface);
+  if (!rgb || !bg || contrast(color, surface) >= min) return color;
+  const dark = luminance(bg) < 0.5;
+  const [h, s, l0] = toHsl(rgb);
+  let l = l0;
+  for (let i = 0; i < 50; i += 1) {
+    l = Math.min(1, Math.max(0, l + (dark ? 0.02 : -0.02)));
+    const next = toHex([h, s, l]);
+    if (contrast(next, surface) >= min || l === 0 || l === 1) return next;
+  }
+  return toHex([h, s, l]);
+}
+
+const memo = new Map<string, string[]>();
+/** A palette made readable on `surface`, cached per palette and surface. */
+export function readablePalette(colors: readonly string[], surface: string): string[] {
+  const key = `${surface}|${colors.join(',')}`;
+  let out = memo.get(key);
+  if (!out) {
+    out = colors.map((c) => readableColor(c, surface));
+    memo.set(key, out);
+  }
+  return out;
+}

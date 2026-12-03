@@ -10,7 +10,8 @@ import {
 import { Spinner } from '@/components/kit';
 
 import { onUnauthorized } from '../../shared/auth';
-import { DASHBOARD_PALETTES } from '../../QueryBuilderV2/utils/chart-colors';
+import { DASHBOARD_PALETTES, readablePalette } from '../../QueryBuilderV2/utils/chart-colors';
+import { useThemeColor } from '../../shared/useThemeColor';
 import { formatValue, loadRows, Row } from '../Schema/preview';
 import {
   ChartFormat, ChartSpec, chartFields, dataHeaders, DURATIONS, MemberKind, rowKey, toCubeQuery,
@@ -343,7 +344,9 @@ function VisualBody({
   chart, rows, look, syncId,
 }: Props) {
   const { format, visual } = chart;
-  const palette: readonly string[] = DASHBOARD_PALETTES[format.palette] ?? DASHBOARD_PALETTES.bossa;
+  // Each color stands out from the card in the current theme (3:1), the dark one included.
+  const surface = useThemeColor('--pg-surface');
+  const palette: readonly string[] = readablePalette(DASHBOARD_PALETTES[format.palette] ?? DASHBOARD_PALETTES.bossa, surface);
   const color = (i: number) => palette[i % palette.length];
   // Legend clicks hide a series (Click to Focus Legend); hovering one fades the others (Legend with Opacity).
   const [hidden, setHidden] = useState<Set<string>>(() => new Set());
@@ -478,7 +481,7 @@ function VisualBody({
     return (
       <div className="tw:h-full tw:overflow-auto">
         <table className="tw:w-full tw:border-collapse tw:text-xs tw:text-foreground" data-testid="chart-table">
-          <thead className="tw:sticky tw:top-0 tw:z-[1] tw:bg-muted">
+          <thead className="tw:sticky tw:top-0 tw:z-[1] tw:bg-accent">
             <tr>
               {columns.map((c) => (
                 <th key={c} className={`tw:border-b tw:border-border tw:px-2 tw:py-1.5 tw:font-semibold ${right(c)}`}>{look.title(c)}</th>
@@ -488,7 +491,7 @@ function VisualBody({
           <tbody>
             {rows.map((r, i) => (
               // eslint-disable-next-line react/no-array-index-key
-              <tr key={i} className="tw:even:bg-muted/40 tw:hover:bg-accent/60">
+              <tr key={i} className="tw:even:bg-accent/40 tw:hover:bg-accent">
                 {columns.map((c) => (
                   <td key={c} className={`tw:border-b tw:border-border/40 tw:px-2 tw:py-1 ${right(c)}`}>
                     {label(r[rowKey(c, look.kind(c), chart)], c, look)}

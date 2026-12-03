@@ -11,7 +11,8 @@ import { EmptyState, Spinner } from '@/components/kit';
 import { cn } from '@/lib/utils';
 
 import { usePlaygroundContext } from '../../hooks';
-import { DASHBOARD_COLORS } from '../../QueryBuilderV2/utils/chart-colors';
+import { DASHBOARD_COLORS, readableColor } from '../../QueryBuilderV2/utils/chart-colors';
+import { useThemeColor } from '../../shared/useThemeColor';
 import { authHeaders } from '../../shared/auth';
 import { apiFetch } from '../../shared/helpers';
 import { Content, Header } from '../components/Ui';
@@ -20,9 +21,6 @@ import {
   mergeSnapshot, metricsUrl, MetricsSnapshot, POLL_MS, summarize, WindowMinutes, WINDOWS, windowSamples,
 } from './metrics';
 
-const {
-  blue: BLUE, teal: TEAL, amber: AMBER, red: RED, violet: VIOLET, sky: SKY,
-} = DASHBOARD_COLORS;
 
 const AXIS = { stroke: 'currentColor', fontSize: 11, tickLine: false, axisLine: false } as const;
 const GRID = { stroke: 'currentColor', strokeOpacity: 0.12, vertical: false } as const;
@@ -119,6 +117,13 @@ function timeAxis() {
 }
 
 export function DashboardPage() {
+  // The series stand out from the cards in either theme (3:1).
+  const surface = useThemeColor('--pg-surface');
+  const [BLUE, TEAL, AMBER, RED, VIOLET, SKY] = useMemo(
+    () => [DASHBOARD_COLORS.blue, DASHBOARD_COLORS.teal, DASHBOARD_COLORS.amber, DASHBOARD_COLORS.red, DASHBOARD_COLORS.violet, DASHBOARD_COLORS.sky]
+      .map((c) => readableColor(c, surface)),
+    [surface]
+  );
   const { data, error } = useMetrics();
   const [minutes, setMinutes] = useState<WindowMinutes>(15);
 
