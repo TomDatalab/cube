@@ -26,15 +26,65 @@ export type LegendPosition = (typeof LEGEND_POSITIONS)[number];
 
 export type Wells = Partial<Record<WellId, string[]>>;
 
+export const CURVES = ['monotone', 'linear', 'natural', 'basis', 'bump', 'step'] as const;
+export const DOTS = ['none', 'dot', 'ring'] as const;
+export const REFERENCES = ['none', 'average', 'max', 'min', 'zero', 'value'] as const;
+export const FILLS = ['solid', 'gradient', 'pattern'] as const;
+export const BAR_SHAPES = ['rounded', 'square', 'triangle'] as const;
+export const PIE_LABELS = ['none', 'percent', 'value', 'name'] as const;
+export const LEGEND_ICONS = ['circle', 'square', 'line'] as const;
+export const TOOLTIPS = ['card', 'default', 'none'] as const;
+export const DURATIONS = { fast: 400, normal: 900, slow: 1600 } as const;
+export const EASINGS = ['ease-out', 'ease-in-out', 'ease', 'linear'] as const;
+export const TREND_STYLES = ['area', 'line', 'bar'] as const;
+
 export type ChartFormat = {
   showTitle: boolean;
   legend: LegendPosition;
+  legendIcon: (typeof LEGEND_ICONS)[number];
+  tooltip: (typeof TOOLTIPS)[number];
   labels: boolean;
+  labelBackground: boolean;
   palette: PaletteId;
-  smooth: boolean;
+  fill: (typeof FILLS)[number];
   grid: boolean;
-  animate: boolean;
+  axisTitles: boolean;
+  xInterval: 'auto' | 'all';
+  xAngle: 0 | -45;
+  yMin: number | null;
+  yMax: number | null;
+  vertical: boolean;
+  biaxial: boolean;
+  curve: (typeof CURVES)[number];
+  dashed: boolean;
+  dots: (typeof DOTS)[number];
+  connectNulls: boolean;
+  fillByValue: boolean;
+  stackBySign: boolean;
+  barShape: (typeof BAR_SHAPES)[number];
+  barBackground: boolean;
+  minBarHeight: number;
+  reference: (typeof REFERENCES)[number];
+  referenceValue: number | null;
+  trendLine: boolean;
+  brush: boolean;
+  zoom: boolean;
+  comboLine: 'line' | 'area';
+  jointLine: boolean;
+  pieAngle: 'full' | 'half';
+  padAngle: number;
+  cornerRadius: number;
+  activeShape: boolean;
+  pieLabel: (typeof PIE_LABELS)[number];
+  gaugeStyle: 'arc' | 'needle';
   gaugeMax: number | null;
+  radarMax: number | null;
+  treemapGap: number;
+  trendStyle: (typeof TREND_STYLES)[number];
+  animate: boolean;
+  duration: keyof typeof DURATIONS;
+  easing: (typeof EASINGS)[number];
+  animateOnScroll: boolean;
 };
 
 export type Layout = { x: number; y: number; w: number; h: number };
@@ -61,13 +111,62 @@ export type Dashboard = {
   updatedAt?: string;
   updatedBy?: string;
   charts: ChartSpec[];
+  settings: DashboardSettings;
 };
 
-export type DashboardSummary = Omit<Dashboard, 'charts'>;
+export type DashboardSummary = Omit<Dashboard, 'charts' | 'settings'>;
 
 export const defaultFormat = (): ChartFormat => ({
-  showTitle: true, legend: 'bottom', labels: false, palette: 'bossa', smooth: true, grid: true, animate: true, gaugeMax: null,
+  showTitle: true,
+  legend: 'bottom',
+  legendIcon: 'circle',
+  tooltip: 'card',
+  labels: false,
+  labelBackground: false,
+  palette: 'bossa',
+  fill: 'solid',
+  grid: true,
+  axisTitles: false,
+  xInterval: 'auto',
+  xAngle: 0,
+  yMin: null,
+  yMax: null,
+  vertical: false,
+  biaxial: false,
+  curve: 'monotone',
+  dashed: false,
+  dots: 'none',
+  connectNulls: false,
+  fillByValue: false,
+  stackBySign: false,
+  barShape: 'rounded',
+  barBackground: false,
+  minBarHeight: 0,
+  reference: 'none',
+  referenceValue: null,
+  trendLine: false,
+  brush: false,
+  zoom: false,
+  comboLine: 'line',
+  jointLine: false,
+  pieAngle: 'full',
+  padAngle: 2,
+  cornerRadius: 4,
+  activeShape: true,
+  pieLabel: 'none',
+  gaugeStyle: 'arc',
+  gaugeMax: null,
+  radarMax: null,
+  treemapGap: 2,
+  trendStyle: 'area',
+  animate: true,
+  duration: 'normal',
+  easing: 'ease-out',
+  animateOnScroll: true,
 });
+
+export type DashboardSettings = { sync: boolean };
+export const defaultSettings = (): DashboardSettings => ({ sync: true });
 
 let counter = 0;
 export function newChartId(existing: { id: string }[]): string {
@@ -113,19 +212,51 @@ const int = (v: unknown, min: number, fallback: number) => (Number.isInteger(v) 
 // Schema 1's chart types, as visuals.
 const V1_VISUALS: Record<string, VisualId> = { bar: 'column', line: 'line', area: 'area', pie: 'donut', kpi: 'card', table: 'table' };
 
-function parseFormat(raw: unknown, legacy?: Record<string, any>): ChartFormat {
+const ONE_OF: Partial<Record<keyof ChartFormat, readonly unknown[]>> = {
+  legend: LEGEND_POSITIONS,
+  legendIcon: LEGEND_ICONS,
+  tooltip: TOOLTIPS,
+  palette: PALETTE_IDS,
+  fill: FILLS,
+  xInterval: ['auto', 'all'],
+  xAngle: [0, -45],
+  curve: CURVES,
+  dots: DOTS,
+  barShape: BAR_SHAPES,
+  reference: REFERENCES,
+  comboLine: ['line', 'area'],
+  pieAngle: ['full', 'half'],
+  pieLabel: PIE_LABELS,
+  gaugeStyle: ['arc', 'needle'],
+  trendStyle: TREND_STYLES,
+  duration: Object.keys(DURATIONS),
+  easing: EASINGS,
+};
+const NULLABLE = new Set<keyof ChartFormat>(['yMin', 'yMax', 'referenceValue', 'gaugeMax', 'radarMax']);
+
+/** A stored format over the defaults: what does not fit its option keeps the default. */
+export function parseFormat(raw: unknown, legacy?: Record<string, any>): ChartFormat {
   const f = isObject(raw) ? raw : {};
-  const d = defaultFormat();
-  return {
-    showTitle: f.showTitle !== false,
-    legend: LEGEND_POSITIONS.includes(f.legend) ? f.legend : (legacy && legacy.legend === false ? 'none' : d.legend),
-    labels: f.labels === true,
-    palette: PALETTE_IDS.includes(f.palette) ? f.palette : d.palette,
-    smooth: f.smooth !== false,
-    grid: f.grid !== false,
-    animate: f.animate !== false,
-    gaugeMax: typeof f.gaugeMax === 'number' && Number.isFinite(f.gaugeMax) ? f.gaugeMax : null,
-  };
+  const out = defaultFormat() as Record<string, any>;
+  (Object.keys(out) as (keyof ChartFormat)[]).forEach((key) => {
+    const v = f[key];
+    const d = out[key];
+    if (v === undefined) return;
+    const allowed = ONE_OF[key];
+    if (allowed) {
+      if (allowed.includes(v)) out[key] = v;
+    } else if (NULLABLE.has(key)) {
+      out[key] = typeof v === 'number' && Number.isFinite(v) ? v : null;
+    } else if (typeof d === 'boolean') {
+      if (typeof v === 'boolean') out[key] = v;
+    } else if (typeof d === 'number') {
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = v;
+    }
+  });
+  // Schema 2's first format had `smooth`; schema 1 had `options.legend`.
+  if (f.smooth === false && f.curve === undefined) out.curve = 'linear';
+  if (legacy && legacy.legend === false && f.legend === undefined) out.legend = 'none';
+  return out as ChartFormat;
 }
 
 function parseChart(raw: unknown, index: number): ChartSpec | null {
@@ -190,16 +321,17 @@ function parseChart(raw: unknown, index: number): ChartSpec | null {
 }
 
 /** The charts of stored content; anything unreadable comes back as a warning. */
-export function parseContent(text: string): { charts: ChartSpec[]; warning?: string } {
+export function parseContent(text: string): { charts: ChartSpec[]; settings: DashboardSettings; warning?: string } {
   let raw: unknown;
   try {
     raw = JSON.parse(text);
   } catch {
-    return { charts: [], warning: 'The saved dashboard could not be read; it opens empty.' };
+    return { charts: [], settings: defaultSettings(), warning: 'The saved dashboard could not be read; it opens empty.' };
   }
   if (!isObject(raw) || !Array.isArray(raw.charts)) {
-    return { charts: [], warning: 'The saved dashboard could not be read; it opens empty.' };
+    return { charts: [], settings: defaultSettings(), warning: 'The saved dashboard could not be read; it opens empty.' };
   }
+  const settings: DashboardSettings = { sync: !(isObject(raw.settings) && raw.settings.sync === false) };
   const charts = raw.charts.map(parseChart);
   const kept = charts.filter((c): c is ChartSpec => c != null);
   const ids = new Set<string>();
@@ -208,11 +340,11 @@ export function parseContent(text: string): { charts: ChartSpec[]; warning?: str
     ids.add(c.id);
   });
   const warning = kept.length < charts.length ? `${charts.length - kept.length} chart(s) could not be read and were left out.` : undefined;
-  return warning ? { charts: kept, warning } : { charts: kept };
+  return warning ? { charts: kept, settings, warning } : { charts: kept, settings };
 }
 
-export function serialize(charts: ChartSpec[]): string {
-  return JSON.stringify({ schema: SCHEMA, charts });
+export function serialize(charts: ChartSpec[], settings?: DashboardSettings): string {
+  return JSON.stringify(settings ? { schema: SCHEMA, settings, charts } : { schema: SCHEMA, charts });
 }
 
 export type MemberKind = 'measure' | 'dimension' | 'time';
@@ -314,8 +446,8 @@ export async function getDashboard(basePath: string, id: string): Promise<{ dash
   const r = await send(`${base(basePath)}/v1/objects/${encodeURIComponent(id)}`, 'GET');
   if (r.status !== 200) throw failure(r);
   if (r.body?.type !== OBJECT_TYPE) throw new Error('This object is not a dashboard');
-  const { charts, warning } = parseContent(r.body.encoding === 'utf8' ? r.body.content ?? '' : '');
-  return { dashboard: { ...summary(r.body), charts }, warning };
+  const { charts, settings, warning } = parseContent(r.body.encoding === 'utf8' ? r.body.content ?? '' : '');
+  return { dashboard: { ...summary(r.body), charts, settings }, warning };
 }
 
 export async function createDashboard(basePath: string, workspaceId: string, name: string): Promise<DashboardSummary> {
@@ -328,9 +460,12 @@ export async function createDashboard(basePath: string, workspaceId: string, nam
 
 export type SaveResult = { ok: true; version: number } | { conflict: true } | { error: string };
 
-export async function saveDashboard(basePath: string, d: Pick<Dashboard, 'id' | 'name' | 'version' | 'charts'>): Promise<SaveResult> {
+export async function saveDashboard(
+  basePath: string,
+  d: Pick<Dashboard, 'id' | 'name' | 'version' | 'charts'> & { settings?: DashboardSettings },
+): Promise<SaveResult> {
   const r = await send(`${base(basePath)}/v1/objects/${encodeURIComponent(d.id)}`, 'PUT', {
-    name: d.name.trim(), content: serialize(d.charts), version: d.version,
+    name: d.name.trim(), content: serialize(d.charts, d.settings), version: d.version,
   });
   if (r.status === 200) return { ok: true, version: Number(r.body?.version ?? d.version + 1) };
   if (r.status === 409) return { conflict: true };

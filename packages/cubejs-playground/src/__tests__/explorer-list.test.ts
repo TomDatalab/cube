@@ -42,10 +42,13 @@ describe('DashboardsPage', () => {
   let root: ReturnType<typeof createRoot>;
 
   beforeEach(() => {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false, media: query, addListener: vi.fn(), removeListener: vi.fn(), addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    })) as any;
     sessionFetchJson.mockResolvedValue({ workspaces: WS });
     vi.stubGlobal('fetch', vi.fn((url: string) => {
       if (url === '/cube/v1/workspaces/w1/objects?type=dashboard') {
-        return answer(200, { canWrite: true, objects: [{ id: 'd1', workspaceId: 'w1', name: 'Funnel', version: 1 }] });
+        return answer(200, { canWrite: true, objects: [{ id: 'd1', workspaceId: 'w1', name: 'Funnel', version: 1, updatedBy: 'ana' }] });
       }
       if (url === '/cube/v1/workspaces/w3/objects?type=dashboard') return answer(200, { canWrite: false, objects: [] });
       return answer(404, { error: 'no' });
@@ -64,26 +67,42 @@ describe('DashboardsPage', () => {
   const flush = () => act(async () => {
     await new Promise((r) => setTimeout(r, 0));
   });
-  const click = (testid: string) => act(async () => (host.querySelector(`[data-testid="${testid}"]`) as HTMLElement).click());
+  const titled = (text: string) => Array.from(host.querySelectorAll('.schema-tree-title')).find((t) => t.querySelector('.schema-tree-label')?.textContent === text) as HTMLElement;
 
-  it('lists organizations, then a workspace\'s dashboards, with + only where the role writes', async () => {
+  async function render() {
     await act(async () => {
       root.render(createElement(MemoryRouter, { initialEntries: ['/explorer/dashboards'] },
         createElement(Route, { path: '/explorer/dashboards/:id?', component: DashboardsPage })));
     });
     await flush();
+  }
+
+  it('draws the Data Model tree: organizations, then workspaces', async () => {
+    await render();
     expect(sessionFetchJson).toHaveBeenCalledWith('/cube/v1/workspaces?limit=200&offset=0');
+    expect(host.querySelector('.schema-sidebar')).not.toBeNull();
+    expect(titled('Acme')).toBeTruthy();
+    expect(titled('Bossa')).toBeTruthy();
+  });
 
-    await click('org-o1');
-    await click('ws-w1');
+  it('lists a workspace\'s dashboards on the right, New dashboard only where the role writes', async () => {
+    sessionFetchJson.mockResolvedValue({ workspaces: WS.slice(0, 2) });
+    await render();
+    // One organization opens at once.
+    await act(async () => titled('Marketing').click());
     await flush();
-    expect(host.querySelector('[data-testid="dashboard-d1"]')?.textContent).toBe('Funnel');
-    expect(host.querySelector('[data-testid="new-in-w1"]')).not.toBeNull();
+    const list = host.querySelector('[data-testid="dashboard-list"]')!;
+    expect(list.textContent).toContain('Dashboards of Bossa / Marketing (1)');
+    expect(list.textContent).toContain('Funnel');
+    expect((host.querySelector('[data-testid="new-in-w1"]') as HTMLButtonElement).disabled).toBe(false);
+  });
 
-    await click('org-o2');
-    await click('ws-w3');
+  it('keeps New dashboard off for a viewer', async () => {
+    sessionFetchJson.mockResolvedValue({ workspaces: [WS[2]] });
+    await render();
+    await act(async () => titled('Ops').click());
     await flush();
-    expect(host.querySelector('[data-testid="new-in-w3"]')).toBeNull();
+    expect((host.querySelector('[data-testid="new-in-w3"]') as HTMLButtonElement).disabled).toBe(true);
     expect(host.textContent).toContain('No dashboards yet.');
   });
 });

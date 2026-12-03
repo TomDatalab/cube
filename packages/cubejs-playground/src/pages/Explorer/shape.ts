@@ -31,26 +31,30 @@ export type Series = { key: string; name: string; measure: string };
  * measure, or per Legend value (× measure) when the Legend well is used.
  */
 export function cartesian(rows: Row[], chart: ChartSpec, look: Lookup, measureWell: 'values' | 'values2' = 'values') {
-  const axis = first(chart, 'axis');
+  const [axis, axis2] = chart.wells.axis ?? [];
   const legend = first(chart, 'legend');
   const measures = chart.wells[measureWell] ?? [];
   const axisKey = axis ? rowKey(axis, look.kind(axis), chart) : null;
+  const axis2Key = axis2 ? rowKey(axis2, look.kind(axis2), chart) : null;
   const legendKey = legend ? rowKey(legend, look.kind(legend), chart) : null;
   const series = new Map<string, Series>();
   const points = new Map<string, Record<string, any>>();
 
   rows.forEach((r) => {
     const x = axisKey ? label(r[axisKey], axis, look) : 'Total';
-    const point = points.get(x) ?? { __x: x };
-    points.set(x, point);
+    const x2 = axis2Key ? label(r[axis2Key], axis2, look) : null;
+    const id = x2 == null ? x : `${x}\u0000${x2}`;
+    const point = points.get(id) ?? (x2 == null ? { __x: x } : { __x: x, __x2: x2 });
+    points.set(id, point);
     const lv = legendKey ? label(r[legendKey], legend, look) : null;
     measures.forEach((m) => {
-      const name = lv == null ? look.title(m) : (measures.length > 1 ? `${lv} · ${look.title(m)}` : lv);
-      const id = lv == null ? m : `${lv}\u0000${m}`;
-      let s = series.get(id);
+      let name = look.title(m);
+      if (lv != null) name = measures.length > 1 ? `${lv} · ${look.title(m)}` : lv;
+      const sid = lv == null ? m : `${lv}\u0000${m}`;
+      let s = series.get(sid);
       if (!s) {
         s = { key: `s${series.size}`, name, measure: m };
-        series.set(id, s);
+        series.set(sid, s);
       }
       point[s.key] = (point[s.key] ?? 0) + (num(r[m]) ?? 0);
     });
@@ -162,4 +166,87 @@ export function compact(v: unknown): string {
   const n = num(v);
   if (n == null) return '';
   return new Intl.NumberFormat('en-US', { notation: 'compact', maximumFractionDigits: 1 }).format(n);
+}
+
+const value = (r: Row, chart: ChartSpec, well: keyof ChartSpec['wells']) => {
+  const f = first(chart, well);
+  return f ? num(r[f]) : null;
+};
+
+const axisLabel = (r: Row, chart: ChartSpec, look: Lookup) => {
+  const axis = first(chart, 'axis');
+  return axis ? label(r[rowKey(axis, look.kind(axis), chart)], axis, look) : '';
+};
+
+/** Floating bars between Low and High (ranged columns, timeline). */
+export function ranges(rows: Row[], chart: ChartSpec, look: Lookup) {
+  return rows.map((r) => {
+    const lo = value(r, chart, 'low') ?? 0;
+    const hi = value(r, chart, 'high') ?? 0;
+    return { __x: axisLabel(r, chart, look), range: [Math.min(lo, hi), Math.max(lo, hi)] as [number, number], low: lo, high: hi };
+  });
+}
+
+/** Candles: the low-high wick as the bar's range, open and close inside it. */
+export function candles(rows: Row[], chart: ChartSpec, look: Lookup) {
+  return rows.map((r) => {
+    const open = value(r, chart, 'open') ?? 0;
+    const close = value(r, chart, 'close') ?? 0;
+    const lo = Math.min(value(r, chart, 'low') ?? Math.min(open, close), open, close);
+    const hi = Math.max(value(r, chart, 'high') ?? Math.max(open, close), open, close);
+    return { __x: axisLabel(r, chart, look), range: [lo, hi] as [number, number], open, close, low: lo, high: hi, up: close >= open };
+  });
+}
+
+/** Boxes: minimum to maximum as the bar's range, the quartiles and median inside. */
+export function boxes(rows: Row[], chart: ChartSpec, look: Lookup) {
+  return rows.map((r) => {
+    const vals = (['qmin', 'q1', 'median', 'q3', 'qmax'] as const).map((w) => value(r, chart, w) ?? 0);
+    const [qmin, q1, median, q3, qmax] = [...vals].sort((a, b) => a - b);
+    return { __x: axisLabel(r, chart, look), range: [qmin, qmax] as [number, number], qmin, q1, median, q3, qmax };
+  });
+}
+
+/** The least-squares line through (i, y): its value at each i. */
+export function bestFit(ys: (number | null)[]): (number | null)[] {
+  const pts = ys.map((y, i) => [i, y] as const).filter((p): p is readonly [number, number] => p[1] != null);
+  if (pts.length < 2) return ys.map(() => null);
+  const n = pts.length;
+  const sx = pts.reduce((s, p) => s + p[0], 0);
+  const sy = pts.reduce((s, p) => s + p[1], 0);
+  const sxx = pts.reduce((s, p) => s + p[0] * p[0], 0);
+  const sxy = pts.reduce((s, p) => s + p[0] * p[1], 0);
+  const d = n * sxx - sx * sx;
+  const slope = d === 0 ? 0 : (n * sxy - sx * sy) / d;
+  const icpt = (sy - slope * sx) / n;
+  return ys.map((_y, i) => Math.round((icpt + slope * i) * 1000) / 1000);
+}
+
+/** The least-squares line through scattered points, as its two ends. */
+export function fitLine(pts: { x: number | null; y: number | null }[]) {
+  const ok = pts.filter((p): p is { x: number; y: number } => p.x != null && p.y != null);
+  if (ok.length < 2) return [];
+  const n = ok.length;
+  const sx = ok.reduce((s, p) => s + p.x, 0);
+  const sy = ok.reduce((s, p) => s + p.y, 0);
+  const sxx = ok.reduce((s, p) => s + p.x * p.x, 0);
+  const sxy = ok.reduce((s, p) => s + p.x * p.y, 0);
+  const d = n * sxx - sx * sx;
+  const slope = d === 0 ? 0 : (n * sxy - sx * sy) / d;
+  const icpt = (sy - slope * sx) / n;
+  const xs = ok.map((p) => p.x);
+  const [lo, hi] = [Math.min(...xs), Math.max(...xs)];
+  return [{ x: lo, y: icpt + slope * lo }, { x: hi, y: icpt + slope * hi }];
+}
+
+/** Where the reference line goes over the series' values, or null. */
+export function referenceAt(kind: string, values: (number | null | undefined)[], fixed: number | null): number | null {
+  const v = values.filter((x): x is number => typeof x === 'number' && Number.isFinite(x));
+  if (kind === 'value') return fixed;
+  if (kind === 'zero') return 0;
+  if (!v.length) return null;
+  if (kind === 'average') return v.reduce((s, x) => s + x, 0) / v.length;
+  if (kind === 'max') return Math.max(...v);
+  if (kind === 'min') return Math.min(...v);
+  return null;
 }

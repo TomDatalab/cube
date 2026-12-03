@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import RGL, { Layout as GridItemLayout } from 'react-grid-layout';
 import { Prompt, useHistory } from 'react-router-dom';
 import {
-  Copy, Database, GripVertical, LayoutDashboard, Maximize2, Minimize2, Save, Trash2,
+  Copy, Database, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Save, Trash2,
 } from 'lucide-react';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -16,7 +16,8 @@ import { cn } from '@/lib/utils';
 import { lookup, ChartView } from './ChartView';
 import { Ear, EarTabs } from './ChartEars';
 import {
-  ChartSpec, Dashboard, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId, saveDashboard,
+  ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
+  saveDashboard,
 } from './dashboards';
 import { useWorkspaceMeta } from './meta';
 import {
@@ -59,6 +60,7 @@ export function DashboardEditor({
   const [loadError, setLoadError] = useState<string | null>(null);
   const [warning, setWarning] = useState<string | null>(null);
   const [charts, setCharts] = useState<ChartSpec[]>([]);
+  const [settings, setSettings] = useState<DashboardSettings>(defaultSettings);
   const [name, setName] = useState('');
   const [dirty, setDirty] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -81,6 +83,7 @@ export function DashboardEditor({
         settled.current = false;
         setDashboard(d);
         setCharts(d.charts);
+        setSettings(d.settings ?? defaultSettings());
         setName(d.name);
         setWarning(w ?? null);
         setDirty(false);
@@ -149,11 +152,11 @@ export function DashboardEditor({
     setSaving(true);
     try {
       const result = await saveDashboard(basePath, {
-        id: dashboard.id, name, version: dashboard.version, charts,
+        id: dashboard.id, name, version: dashboard.version, charts, settings,
       });
       if ('ok' in result) {
         setDashboard({
-          ...dashboard, name: name.trim(), version: result.version, charts,
+          ...dashboard, name: name.trim(), version: result.version, charts, settings,
         });
         setDirty(false);
         notify.success('Dashboard saved');
@@ -250,7 +253,7 @@ export function DashboardEditor({
           </div>
         </div>
         <div className="tw:min-h-0 tw:flex-1 tw:px-2 tw:pb-2">
-          <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} />
+          <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} syncId={settings.sync ? `dash-${dashboard.id}` : undefined} />
         </div>
         {readOnly ? null : (
           <EarTabs
@@ -287,6 +290,19 @@ export function DashboardEditor({
         <div className="tw:ml-auto tw:flex tw:items-center tw:gap-2">
           {readOnly ? null : (
             <>
+              <Button
+                variant={settings.sync ? 'secondary' : 'outline'}
+                size="sm"
+                aria-pressed={settings.sync}
+                title="Hovering one chart shows the same point on the others (Synchronized charts)"
+                data-testid="sync-tooltips"
+                onClick={() => {
+                  setSettings({ ...settings, sync: !settings.sync });
+                  setDirty(true);
+                }}
+              >
+                <Link2 /> Sync
+              </Button>
               <Button variant={dataOpen ? 'secondary' : 'outline'} size="sm" onClick={() => setDataOpen(!dataOpen)} aria-pressed={dataOpen}>
                 <Database /> Data
               </Button>

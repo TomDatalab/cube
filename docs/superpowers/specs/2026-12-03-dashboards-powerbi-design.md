@@ -49,3 +49,45 @@ header; panes collapsible, 280 px, Power BI order Format/Build tabs over a
 Visualizations icon grid, Data pane beside it.
 
 **RBAC** unchanged: viewers see the canvas only (no panes, no ribbon edits).
+
+## Coverage of recharts.github.io/en-US/examples (124 examples)
+
+Each example is a visual type or a Format option of one:
+
+- **Line (21):** line visual; dashed, vertical layout, second axis (biaxial),
+  value min/max (specified domain), connect gaps, axis titles, X labels every
+  one/tilted (axis interval, padding), reference lines (average/max/min/zero/
+  target, auto zero line on negatives), markers dots/rings (customized dot),
+  data labels (customized label), Sync (synchronized, different data), legend
+  hover fade (animates opacity), zoom by dragging (highlight and zoom),
+  several measures/legend split (multi series, compare two lines), Card trend
+  (tiny), animation on data change (animated time series).
+- **Area (12):** area, stacked, 100%, range area, connect gaps, curves (basis
+  for cardinal), Sync, Card trend, color by sign (fill by value), easing and
+  speed (custom animation).
+- **Bar (28):** column/bar clustered, stacked, 100%; population pyramid,
+  timeline, candlestick, box plot, waterfall, ranged column; triangle shape
+  (custom shape), auto zero line (positive and negative), brush, min height,
+  stack by sign, second axis, background, labels on a pill (label
+  background), gradient and pattern fills, two fields on the X-axis (multi X
+  axis), Card trend (tiny), animate when scrolled into view, target line.
+- **Composed (7):** line and clustered column (line or area), vertical layout,
+  axis titles, scatter best fit, range area with a line (banded), target
+  reference line.
+- **Scatter (9):** scatter, bubble (three dimensions), join the points, labels,
+  legend groups, trend line.
+- **Pie (10):** pie, donut, two-level pie, half circle (straight angle), grow
+  on hover (custom active shape), slice labels, gap and corner radius,
+  gauge with needle, nightingale, gradient fill.
+- **Radar (3), RadialBar (3), Treemap (5), Sunburst (3):** radar with scale
+  maximum; radial bar with legend click to focus, wind rose; treemap with
+  nested details, custom tiles and gap; sunburst with palettes.
+- **Tooltip, Legend, ResponsiveContainer, XAxis (11):** card or simple
+  tooltip, legend position/icon/hover/click, every visual responsive, multiple
+  X axes, tilted labels, tick interval.
+
+Not taken (demo or interaction specifics with no dashboard meaning): custom
+click events, preventing the context menu, dynamic z-index, the many-points
+performance test, flexbox/grid containers, per-example custom animations of
+ranged radar/area and animated bar width; mixed clustered+stacked bars,
+ranged stacked bars and multiple Y axes on scatter (left for later).

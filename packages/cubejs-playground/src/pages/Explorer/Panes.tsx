@@ -11,8 +11,8 @@ import { cn } from '@/lib/utils';
 
 import { DASHBOARD_PALETTES } from '../../QueryBuilderV2/utils/chart-colors';
 import {
-  ChartSpec, chartFields, changeVisual, DATE_RANGES, DateRange, Granularity, GRANULARITIES, LEGEND_POSITIONS,
-  LegendPosition, MemberKind,
+  BAR_SHAPES, ChartSpec, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, EASINGS, FILLS, Granularity,
+  GRANULARITIES, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS, TREND_STYLES,
 } from './dashboards';
 import { CubeMeta, Member } from './meta';
 import {
@@ -253,7 +253,9 @@ export function VisualizationsPane({
   );
 }
 
-function Toggle({ label, checked, disabled, onChange, testid }: { label: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void; testid?: string }) {
+function Toggle({
+  label, checked, disabled, onChange, testid,
+}: { label: string; checked: boolean; disabled?: boolean; onChange: (v: boolean) => void; testid?: string }) {
   return (
     <label className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:py-1 tw:text-sm">
       {label}
@@ -262,23 +264,72 @@ function Toggle({ label, checked, disabled, onChange, testid }: { label: string;
   );
 }
 
+function Choice<T extends string | number>({
+  label, value, options, disabled, onChange, testid,
+}: { label: string; value: T; options: readonly (readonly [T, string])[]; disabled?: boolean; onChange: (v: T) => void; testid?: string }) {
+  return (
+    <div className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:py-1 tw:text-sm" data-testid={testid}>
+      <span className="tw:shrink-0">{label}</span>
+      <SimpleSelect
+        size="sm"
+        className="tw:w-32"
+        value={String(value)}
+        disabled={disabled}
+        options={options.map(([v, l]) => ({ value: String(v), label: l }))}
+        onChange={(v) => {
+          const hit = options.find(([o]) => String(o) === v);
+          if (hit) onChange(hit[0]);
+        }}
+      />
+    </div>
+  );
+}
+
+function NumberField({
+  label, value, disabled, onChange, placeholder, min,
+}: { label: string; value: number | null; disabled?: boolean; onChange: (v: number | null) => void; placeholder?: string; min?: number }) {
+  return (
+    <label className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:py-1 tw:text-sm">
+      <span className="tw:shrink-0">{label}</span>
+      <Input
+        type="number"
+        min={min}
+        value={value ?? ''}
+        placeholder={placeholder ?? 'Auto'}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.value === '' ? null : Number(e.target.value))}
+        className="tw:h-8 tw:w-32"
+      />
+    </label>
+  );
+}
+
+const CARTESIAN = new Set<VisualId>([
+  'column', 'stackedColumn', 'percentColumn', 'bar', 'stackedBar', 'percentBar', 'line', 'area', 'stackedArea', 'percentArea',
+  'rangeArea', 'combo', 'waterfall', 'pyramid', 'rangeBar', 'timeline', 'candlestick', 'boxPlot', 'scatter', 'bubble',
+]);
+const SERIES = new Set<VisualId>(['column', 'stackedColumn', 'percentColumn', 'bar', 'stackedBar', 'percentBar', 'line', 'area', 'stackedArea', 'percentArea', 'combo']);
+const LINES = new Set<VisualId>(['line', 'area', 'stackedArea', 'percentArea', 'rangeArea', 'combo', 'radar']);
+const BARS = new Set<VisualId>(['column', 'stackedColumn', 'percentColumn', 'bar', 'stackedBar', 'percentBar', 'combo', 'rangeBar', 'timeline', 'pyramid']);
+const STACKED = new Set<VisualId>(['stackedColumn', 'stackedBar', 'stackedArea']);
+const PIES = new Set<VisualId>(['pie', 'donut', 'twoLevelPie', 'radialBar', 'sunburst']);
+const VERTICAL = new Set<VisualId>(['line', 'area', 'stackedArea', 'percentArea', 'combo', 'rangeArea']);
+
 function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void }) {
   const f = chart.format;
+  const v = chart.visual;
   const set = (patch: Partial<ChartSpec['format']>) => onChange({ ...chart, format: { ...f, ...patch } });
+  const off = readOnly;
   return (
     <>
       <Section title="Title">
-        <Toggle label="Show title" checked={f.showTitle} disabled={readOnly} onChange={(v) => set({ showTitle: v })} />
-        <Input aria-label="Title text" value={chart.title} disabled={readOnly} onChange={(e) => onChange({ ...chart, title: e.target.value })} className="tw:mt-1 tw:h-8" />
+        <Toggle label="Show title" checked={f.showTitle} disabled={off} onChange={(x) => set({ showTitle: x })} />
+        <Input aria-label="Title text" value={chart.title} disabled={off} onChange={(e) => onChange({ ...chart, title: e.target.value })} className="tw:mt-1 tw:h-8" />
       </Section>
-      <Section title="Legend">
-        <SimpleSelect
-          size="sm"
-          value={f.legend}
-          disabled={readOnly}
-          options={LEGEND_POSITIONS.map((p) => ({ value: p, label: p === 'none' ? 'Hidden' : p[0].toUpperCase() + p.slice(1) }))}
-          onChange={(p) => p && set({ legend: p as LegendPosition })}
-        />
+      <Section title="Legend and tooltip">
+        <Choice label="Legend" value={f.legend} disabled={off} options={LEGEND_POSITIONS.map((p) => [p, p === 'none' ? 'Hidden' : p[0].toUpperCase() + p.slice(1)] as const)} onChange={(x) => set({ legend: x as LegendPosition })} />
+        <Choice label="Legend icon" value={f.legendIcon} disabled={off || f.legend === 'none'} options={LEGEND_ICONS.map((p) => [p, p[0].toUpperCase() + p.slice(1)] as const)} onChange={(x) => set({ legendIcon: x })} />
+        <Choice label="Tooltip" value={f.tooltip} disabled={off} options={[['card', 'Card'], ['default', 'Simple'], ['none', 'Hidden']] as const} onChange={(x) => set({ tooltip: x })} />
       </Section>
       <Section title="Colors">
         <div className="tw:flex tw:flex-col tw:gap-1.5" role="radiogroup" aria-label="Palette">
@@ -288,7 +339,7 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
               type="button"
               role="radio"
               aria-checked={f.palette === p}
-              disabled={readOnly}
+              disabled={off}
               onClick={() => set({ palette: p as PaletteId })}
               className={cn('tw:flex tw:cursor-pointer tw:items-center tw:gap-2 tw:rounded tw:border tw:px-2 tw:py-1 tw:text-xs', f.palette === p ? 'tw:border-primary' : 'tw:border-border tw:hover:bg-accent')}
             >
@@ -299,24 +350,93 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
             </button>
           ))}
         </div>
-      </Section>
-      <Section title="Visual">
-        <Toggle label="Data labels" checked={f.labels} disabled={readOnly} onChange={(v) => set({ labels: v })} />
-        <Toggle label="Gridlines" checked={f.grid} disabled={readOnly} onChange={(v) => set({ grid: v })} />
-        <Toggle label="Smooth lines" checked={f.smooth} disabled={readOnly} onChange={(v) => set({ smooth: v })} />
-        <Toggle label="Animation" checked={f.animate} disabled={readOnly} onChange={(v) => set({ animate: v })} testid="format-animate" />
-        {chart.visual === 'gauge' ? (
-          <Field label="Maximum (without a target)" htmlFor="gauge-max" className="tw:mt-2">
-            <Input
-              id="gauge-max"
-              type="number"
-              value={f.gaugeMax ?? ''}
-              disabled={readOnly}
-              onChange={(e) => set({ gaugeMax: e.target.value === '' ? null : Number(e.target.value) })}
-              className="tw:h-8"
-            />
-          </Field>
+        {SERIES.has(v) || PIES.has(v) || v === 'pyramid' || v === 'rangeArea' ? (
+          <Choice label="Fill" value={f.fill} disabled={off} options={FILLS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ fill: x })} />
         ) : null}
+      </Section>
+      <Section title="Data labels">
+        <Toggle label="Show values" checked={f.labels} disabled={off} onChange={(x) => set({ labels: x })} />
+        {BARS.has(v) || LINES.has(v) ? <Toggle label="On a background" checked={f.labelBackground} disabled={off || !f.labels} onChange={(x) => set({ labelBackground: x })} /> : null}
+        {PIES.has(v) || v === 'pie' ? (
+          <Choice label="Slice labels" value={f.pieLabel} disabled={off} options={PIE_LABELS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ pieLabel: x })} />
+        ) : null}
+      </Section>
+      {CARTESIAN.has(v) ? (
+        <Section title="Axes">
+          <Toggle label="Gridlines" checked={f.grid} disabled={off} onChange={(x) => set({ grid: x })} />
+          <Toggle label="Axis titles" checked={f.axisTitles} disabled={off} onChange={(x) => set({ axisTitles: x })} />
+          <Choice label="X labels" value={f.xInterval} disabled={off} options={[['auto', 'Fit'], ['all', 'Every one']] as const} onChange={(x) => set({ xInterval: x })} />
+          <Choice label="X angle" value={f.xAngle} disabled={off} options={[[0, 'Straight'], [-45, 'Tilted']] as const} onChange={(x) => set({ xAngle: x })} />
+          <NumberField label="Value min" value={f.yMin} disabled={off} onChange={(x) => set({ yMin: x })} />
+          <NumberField label="Value max" value={f.yMax} disabled={off} onChange={(x) => set({ yMax: x })} />
+          {SERIES.has(v) && v !== 'combo' ? <Toggle label="Second axis (last series)" checked={f.biaxial} disabled={off} onChange={(x) => set({ biaxial: x })} /> : null}
+          {VERTICAL.has(v) ? <Toggle label="Vertical layout" checked={f.vertical} disabled={off} onChange={(x) => set({ vertical: x })} /> : null}
+        </Section>
+      ) : null}
+      {LINES.has(v) ? (
+        <Section title="Lines">
+          <Choice label="Curve" value={f.curve} disabled={off} options={CURVES.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ curve: x })} />
+          <Choice label="Markers" value={f.dots} disabled={off} options={[['none', 'None'], ['dot', 'Dots'], ['ring', 'Rings']] as const} onChange={(x) => set({ dots: x })} />
+          <Toggle label="Dashed" checked={f.dashed} disabled={off} onChange={(x) => set({ dashed: x })} />
+          <Toggle label="Connect gaps" checked={f.connectNulls} disabled={off} onChange={(x) => set({ connectNulls: x })} />
+          {v === 'area' ? <Toggle label="Color by sign" checked={f.fillByValue} disabled={off} onChange={(x) => set({ fillByValue: x })} /> : null}
+          {v === 'combo' ? <Choice label="Line values as" value={f.comboLine} disabled={off} options={[['line', 'Line'], ['area', 'Area']] as const} onChange={(x) => set({ comboLine: x })} /> : null}
+        </Section>
+      ) : null}
+      {BARS.has(v) ? (
+        <Section title="Bars">
+          <Choice label="Shape" value={f.barShape} disabled={off} options={BAR_SHAPES.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ barShape: x })} />
+          <Toggle label="Background" checked={f.barBackground} disabled={off} onChange={(x) => set({ barBackground: x })} />
+          <NumberField label="Minimum height" value={f.minBarHeight} min={0} placeholder="0" disabled={off} onChange={(x) => set({ minBarHeight: x ?? 0 })} />
+          {STACKED.has(v) ? <Toggle label="Stack by sign" checked={f.stackBySign} disabled={off} onChange={(x) => set({ stackBySign: x })} /> : null}
+        </Section>
+      ) : null}
+      {CARTESIAN.has(v) ? (
+        <Section title="Analytics">
+          <Choice label="Reference line" value={f.reference} disabled={off} options={[['none', 'None'], ['average', 'Average'], ['max', 'Maximum'], ['min', 'Minimum'], ['zero', 'Zero'], ['value', 'Target']] as const} onChange={(x) => set({ reference: x })} />
+          {f.reference === 'value' ? <NumberField label="Target" value={f.referenceValue} disabled={off} onChange={(x) => set({ referenceValue: x })} placeholder="Value" /> : null}
+          {SERIES.has(v) || v === 'scatter' || v === 'bubble' ? <Toggle label="Trend line" checked={f.trendLine} disabled={off} onChange={(x) => set({ trendLine: x })} /> : null}
+          {v === 'scatter' || v === 'bubble' ? <Toggle label="Join the points" checked={f.jointLine} disabled={off} onChange={(x) => set({ jointLine: x })} /> : null}
+          {v !== 'scatter' && v !== 'bubble' ? <Toggle label="Zoom (drag on the chart)" checked={f.zoom} disabled={off} onChange={(x) => set({ zoom: x })} /> : null}
+          {v !== 'scatter' && v !== 'bubble' ? <Toggle label="Brush (range slider)" checked={f.brush} disabled={off} onChange={(x) => set({ brush: x })} /> : null}
+        </Section>
+      ) : null}
+      {PIES.has(v) ? (
+        <Section title="Slices">
+          <Choice label="Angle" value={f.pieAngle} disabled={off} options={[['full', 'Full circle'], ['half', 'Half circle']] as const} onChange={(x) => set({ pieAngle: x })} />
+          <NumberField label="Gap" value={f.padAngle} min={0} placeholder="0" disabled={off} onChange={(x) => set({ padAngle: x ?? 0 })} />
+          <NumberField label="Corner radius" value={f.cornerRadius} min={0} placeholder="0" disabled={off} onChange={(x) => set({ cornerRadius: x ?? 0 })} />
+          {v === 'donut' ? <Toggle label="Grow on hover" checked={f.activeShape} disabled={off} onChange={(x) => set({ activeShape: x })} /> : null}
+        </Section>
+      ) : null}
+      {v === 'gauge' ? (
+        <Section title="Gauge">
+          <Choice label="Style" value={f.gaugeStyle} disabled={off} options={[['arc', 'Arc'], ['needle', 'Needle']] as const} onChange={(x) => set({ gaugeStyle: x })} />
+          <NumberField label="Maximum" value={f.gaugeMax} disabled={off} onChange={(x) => set({ gaugeMax: x })} />
+        </Section>
+      ) : null}
+      {v === 'radar' ? (
+        <Section title="Radar">
+          <NumberField label="Scale maximum" value={f.radarMax} disabled={off} onChange={(x) => set({ radarMax: x })} />
+          <Choice label="Markers" value={f.dots} disabled={off} options={[['none', 'None'], ['dot', 'Dots']] as const} onChange={(x) => set({ dots: x })} />
+        </Section>
+      ) : null}
+      {v === 'treemap' ? (
+        <Section title="Tiles">
+          <NumberField label="Gap" value={f.treemapGap} min={0} placeholder="0" disabled={off} onChange={(x) => set({ treemapGap: x ?? 0 })} />
+        </Section>
+      ) : null}
+      {v === 'card' ? (
+        <Section title="Trend">
+          <Choice label="Tiny chart" value={f.trendStyle} disabled={off} options={TREND_STYLES.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ trendStyle: x })} />
+          <p className="tw:text-xs tw:text-muted-foreground">Put a field in Trend axis to draw it.</p>
+        </Section>
+      ) : null}
+      <Section title="Animation">
+        <Toggle label="Animate" checked={f.animate} disabled={off} onChange={(x) => set({ animate: x })} testid="format-animate" />
+        <Choice label="Speed" value={f.duration} disabled={off || !f.animate} options={[['fast', 'Fast'], ['normal', 'Normal'], ['slow', 'Slow']] as const} onChange={(x) => set({ duration: x })} />
+        <Choice label="Easing" value={f.easing} disabled={off || !f.animate} options={EASINGS.map((x) => [x, x] as const)} onChange={(x) => set({ easing: x })} />
+        <Toggle label="When scrolled into view" checked={f.animateOnScroll} disabled={off || !f.animate} onChange={(x) => set({ animateOnScroll: x })} />
       </Section>
     </>
   );
@@ -369,7 +489,8 @@ export function DataPane({ cubes, error, chart, readOnly, onChange, onClose }: D
               }}
             />
             {kindIcon(kind)}
-            <span className="tw:truncate" title={m.name}>{m.title}</span>
+            <span className="schema-tree-label tw:truncate" title={m.name}>{m.title}</span>
+            {m.type ? <span className="schema-tree-column-type tw:ml-auto">{m.type}</span> : null}
           </div>
         ))}
       </div>

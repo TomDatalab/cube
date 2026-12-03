@@ -123,9 +123,22 @@ describe('every visual', () => {
     gauge: { values: ['Orders.count'], values2: ['Orders.total'] },
     treemap: { axis: ['Orders.status'], details: ['Orders.city'], values: ['Orders.count'] },
     sunburst: { axis: ['Orders.status'], details: ['Orders.city'], values: ['Orders.count'] },
-    card: { values: ['Orders.count'] },
+    card: { values: ['Orders.count'], axis: ['Orders.createdAt'] },
     table: { columns: ['Orders.status', 'Orders.count'] },
+    rangeBar: { axis: ['Orders.status'], low: ['Orders.count'], high: ['Orders.total'] },
+    timeline: { axis: ['Orders.status'], low: ['Orders.count'], high: ['Orders.total'] },
+    candlestick: { axis: ['Orders.status'], open: ['Orders.count'], high: ['Orders.total'], low: ['Orders.count'], close: ['Orders.total'] },
+    boxPlot: { axis: ['Orders.status'], qmin: ['Orders.count'], q1: ['Orders.count'], median: ['Orders.total'], q3: ['Orders.total'], qmax: ['Orders.total'] },
+    twoLevelPie: { axis: ['Orders.status'], details: ['Orders.city'], values: ['Orders.count'] },
+    nightingale: { axis: ['Orders.status'], values: ['Orders.count'] },
   };
+  const EVERYTHING = {
+    labels: true, labelBackground: true, fill: 'gradient', axisTitles: true, xInterval: 'all', xAngle: -45, yMin: 0, yMax: 100,
+    biaxial: true, curve: 'step', dashed: true, dots: 'ring', connectNulls: true, fillByValue: true, stackBySign: true,
+    barShape: 'triangle', barBackground: true, minBarHeight: 4, reference: 'average', trendLine: true, brush: true, zoom: true,
+    comboLine: 'area', jointLine: true, pieAngle: 'half', activeShape: true, pieLabel: 'name', gaugeStyle: 'needle',
+    radarMax: 10, treemapGap: 4, trendStyle: 'bar', legend: 'right', legendIcon: 'square', tooltip: 'default',
+  } as const;
 
   it.each(VISUAL_IDS)('%s draws without failing', (visual) => {
     (globalThis as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
@@ -134,6 +147,16 @@ describe('every visual', () => {
     const c = chart(visual, WELLS[visual] ?? { axis: ['Orders.status'], values: ['Orders.count'], legend: ['Orders.city'] });
     c.format.labels = true;
     expect(() => act(() => root.render(createElement(ChartBody, { chart: c, rows, look: lookup(cubes) })))).not.toThrow();
+    act(() => root.unmount());
+  });
+
+  it.each(VISUAL_IDS)('%s draws with every format option on', (visual) => {
+    (globalThis as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
+    const host = document.createElement('div');
+    const root = createRoot(host);
+    const c = chart(visual, WELLS[visual] ?? { axis: ['Orders.status', 'Orders.city'], values: ['Orders.count', 'Orders.total'], legend: ['Orders.city'] });
+    c.format = { ...c.format, ...EVERYTHING, vertical: visual === 'line' };
+    expect(() => act(() => root.render(createElement(ChartBody, { chart: c, rows, look: lookup(cubes), syncId: 'dash' })))).not.toThrow();
     act(() => root.unmount());
   });
 });

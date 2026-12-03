@@ -4,7 +4,7 @@
 import {
   ChartArea, ChartBar, ChartBarStacked, ChartColumn, ChartColumnIncreasing, ChartColumnStacked, ChartLine,
   ChartNoAxesCombined, ChartPie, ChartScatter, CircleDot, Donut, Funnel, Gauge, Hash, LayoutGrid, Radar, Sun, Table,
-  Layers, ChartSpline, ChartBarBig, ChartGantt,
+  Layers, ChartSpline, ChartBarBig, ChartGantt, ChartCandlestick, Flower2, CircleDashed, Compass,
 } from 'lucide-react';
 import { ReactNode } from 'react';
 
@@ -13,11 +13,15 @@ export const VISUAL_IDS = [
   'line', 'area', 'stackedArea', 'percentArea', 'rangeArea',
   'combo', 'waterfall', 'pyramid', 'scatter', 'bubble',
   'pie', 'donut', 'gauge', 'radar', 'radialBar', 'treemap', 'sunburst', 'funnel',
+  'rangeBar', 'timeline', 'candlestick', 'boxPlot', 'nightingale', 'twoLevelPie', 'windRose',
   'card', 'table',
 ] as const;
 export type VisualId = (typeof VISUAL_IDS)[number];
 
-export const WELL_IDS = ['axis', 'legend', 'values', 'values2', 'size', 'details', 'columns'] as const;
+export const WELL_IDS = [
+  'axis', 'legend', 'values', 'values2', 'size', 'details', 'columns', 'line',
+  'open', 'high', 'low', 'close', 'qmin', 'q1', 'median', 'q3', 'qmax',
+] as const;
 export type WellId = (typeof WELL_IDS)[number];
 
 export type WellSpec = {
@@ -37,10 +41,12 @@ export type VisualSpec = {
   size: { w: number; h: number };
 };
 
-const AXIS: WellSpec = { id: 'axis', label: 'X-axis', accepts: 'dimension', max: 1 };
+// Two fields on the X-axis draw a second axis under the first (the Multiple X Axes example).
+const AXIS: WellSpec = { id: 'axis', label: 'X-axis', accepts: 'dimension', max: 2 };
 const LEGEND: WellSpec = { id: 'legend', label: 'Legend', accepts: 'dimension', max: 1 };
 const VALUES: WellSpec = { id: 'values', label: 'Y-axis', accepts: 'measure', required: true };
 const CATEGORY: WellSpec = { id: 'axis', label: 'Category', accepts: 'dimension', max: 1 };
+const measure = (id: WellId, label: string, required = true): WellSpec => ({ id, label, accepts: 'measure', max: 1, required });
 const VALUE: WellSpec = { id: 'values', label: 'Values', accepts: 'measure', max: 1, required: true };
 
 const cartesian = (yLabel = 'Y-axis', xLabel = 'X-axis'): WellSpec[] => [
@@ -64,7 +70,8 @@ export const VISUALS: VisualSpec[] = [
     id: 'rangeArea',
     label: 'Range area chart',
     icon: icon(ChartArea, 'tw:opacity-70'),
-    wells: [AXIS, { id: 'values', label: 'Low', accepts: 'measure', max: 1, required: true }, { id: 'values2', label: 'High', accepts: 'measure', max: 1, required: true }],
+    // A line well makes it the Banded Chart example.
+    wells: [AXIS, { id: 'values', label: 'Low', accepts: 'measure', max: 1, required: true }, { id: 'values2', label: 'High', accepts: 'measure', max: 1, required: true }, measure('line', 'Line', false)],
     size: { w: 6, h: 8 },
   },
   {
@@ -104,7 +111,27 @@ export const VISUALS: VisualSpec[] = [
   { id: 'treemap', label: 'Treemap', icon: icon(LayoutGrid), wells: [{ id: 'axis', label: 'Category', accepts: 'dimension', max: 1 }, { id: 'details', label: 'Details', accepts: 'dimension', max: 1 }, VALUE], size: { w: 6, h: 8 } },
   { id: 'sunburst', label: 'Sunburst', icon: icon(Sun), wells: [{ id: 'axis', label: 'Inner ring', accepts: 'dimension', max: 1 }, { id: 'details', label: 'Outer ring', accepts: 'dimension', max: 1 }, VALUE], size: { w: 5, h: 8 } },
   { id: 'funnel', label: 'Funnel', icon: icon(Funnel), wells: [CATEGORY, VALUE], size: { w: 5, h: 8 } },
-  { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }], size: { w: 3, h: 4 } },
+  { id: 'rangeBar', label: 'Ranged column chart', icon: icon(ChartColumn, 'tw:opacity-70'), wells: [{ ...AXIS, max: 1 }, measure('low', 'Low'), measure('high', 'High')], size: { w: 6, h: 8 } },
+  { id: 'timeline', label: 'Timeline', icon: icon(ChartGantt), wells: [{ ...CATEGORY, label: 'Task' }, measure('low', 'Start'), measure('high', 'End')], size: { w: 6, h: 8 } },
+  {
+    id: 'candlestick',
+    label: 'Candlestick',
+    icon: icon(ChartCandlestick),
+    wells: [{ ...AXIS, max: 1 }, measure('open', 'Open'), measure('high', 'High'), measure('low', 'Low'), measure('close', 'Close')],
+    size: { w: 6, h: 8 },
+  },
+  {
+    id: 'boxPlot',
+    label: 'Box plot',
+    icon: icon(ChartCandlestick, 'tw:rotate-90'),
+    wells: [{ ...AXIS, max: 1 }, measure('qmin', 'Minimum'), measure('q1', 'Lower quartile'), measure('median', 'Median'), measure('q3', 'Upper quartile'), measure('qmax', 'Maximum')],
+    size: { w: 6, h: 8 },
+  },
+  { id: 'nightingale', label: 'Nightingale (rose) chart', icon: icon(Flower2), wells: [{ ...CATEGORY, label: 'Legend' }, VALUE], size: { w: 4, h: 8 } },
+  { id: 'twoLevelPie', label: 'Two-level pie chart', icon: icon(CircleDashed), wells: [{ ...CATEGORY, label: 'Inner ring' }, { id: 'details', label: 'Outer ring', accepts: 'dimension', max: 1 }, VALUE], size: { w: 4, h: 8 } },
+  { id: 'windRose', label: 'Wind rose', icon: icon(Compass), wells: [{ ...CATEGORY, label: 'Direction' }, { ...VALUES, label: 'Values' }, LEGEND], size: { w: 5, h: 8 } },
+  // A Trend field draws the Tiny chart under the number.
+  { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }, { id: 'axis', label: 'Trend axis', accepts: 'dimension', max: 1 }], size: { w: 3, h: 4 } },
   { id: 'table', label: 'Table', icon: icon(Table), wells: [{ id: 'columns', label: 'Columns', accepts: 'any', required: true }], size: { w: 6, h: 8 } },
 ];
 

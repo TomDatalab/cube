@@ -50,3 +50,40 @@
     animation: none;
   }
 }
+
+/* The rose charts grow from the center; the gauge's needle swings up. */
+.dashboard-rose {
+  animation-name: dashboard-grow;
+  animation-timing-function: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.dashboard-needle {
+  animation: dashboard-swing 1200ms cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+@keyframes dashboard-grow {
+  from {
+    opacity: 0;
+    transform: scale(0.2) rotate(-30deg);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+@keyframes dashboard-swing {
+  from {
+    transform: rotate(-200deg);
+  }
+  to {
+    transform: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .dashboard-rose,
+  .dashboard-needle {
+    animation: none;
+  }
+}

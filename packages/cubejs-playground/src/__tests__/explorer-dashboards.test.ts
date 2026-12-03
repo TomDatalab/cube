@@ -102,6 +102,18 @@ describe('dashboard content', () => {
     expect(changeVisual({ ...c, title: 'Mine' }, 'line').title).toBe('Mine');
   });
 
+  it('reads a format over the defaults, dropping what does not fit', () => {
+    const { charts, settings } = parseContent(JSON.stringify({
+      settings: { sync: false },
+      charts: [{ visual: 'line', format: { curve: 'step', dots: 'stars', yMax: 50, yMin: 'x', smooth: false, minBarHeight: -3, brush: true } }],
+    }));
+    expect(settings).toEqual({ sync: false });
+    expect(charts[0].format).toMatchObject({ curve: 'step', dots: 'none', yMax: 50, yMin: null, minBarHeight: 0, brush: true, animate: true });
+    // The first schema 2 format's `smooth: false` is a linear curve.
+    expect(parseContent(JSON.stringify({ charts: [{ visual: 'line', format: { smooth: false } }] })).charts[0].format.curve).toBe('linear');
+    expect(parseContent(JSON.stringify({ charts: [] })).settings).toEqual({ sync: true });
+  });
+
   it('scopes data requests to the dashboard workspace', () => {
     expect(dataHeaders('ws-1')).toEqual({ Authorization: 'session', 'X-Cube-Workspace': 'ws-1' });
   });
