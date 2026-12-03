@@ -310,26 +310,26 @@ export function DashboardEditor({
             <>
               <Button
                 variant={settings.sync ? 'secondary' : 'outline'}
-                size="sm"
+                size="icon-sm"
                 aria-pressed={settings.sync}
                 title="Hovering one chart shows the same point on the others (Synchronized charts)"
+                aria-label="Sync tooltips"
                 data-testid="sync-tooltips"
                 onClick={() => {
                   setSettings({ ...settings, sync: !settings.sync });
                   setDirty(true);
                 }}
               >
-                <Link2 /> Sync
+                <Link2 />
               </Button>
-              <Button variant={dataOpen ? 'secondary' : 'outline'} size="sm" onClick={() => setDataOpen(!dataOpen)} aria-pressed={dataOpen}>
-                <Database /> Data
+              <Button variant={dataOpen ? 'secondary' : 'outline'} size="icon-sm" onClick={() => setDataOpen(!dataOpen)} aria-pressed={dataOpen} aria-label="Data pane" title="Data pane">
+                <Database />
               </Button>
               <Confirm title={`Delete the dashboard "${dashboard.name}"?`} okText="Delete" onConfirm={remove}>
-                <Button variant="outline" size="sm"><Trash2 /> Delete</Button>
+                <Button variant="outline" size="icon-sm" aria-label="Delete dashboard" title="Delete dashboard"><Trash2 /></Button>
               </Confirm>
-              <Button size="sm" onClick={save} disabled={saving || !dirty || !name.trim()} data-testid="save-dashboard">
+              <Button size="icon-sm" onClick={save} disabled={saving || !dirty || !name.trim()} data-testid="save-dashboard" aria-label="Save" title="Save">
                 {saving ? <Spinner className="tw:text-current" /> : <Save />}
-                Save
               </Button>
             </>
           )}

@@ -1048,7 +1048,7 @@ export function ChartView({
     const missing = spec.wells.filter((w) => w.required && !(chart.wells[w.id] ?? []).length).map((w) => w.label);
     body = (
       <div className="tw:flex tw:h-full tw:flex-col tw:items-center tw:justify-center tw:gap-2 tw:px-4 tw:text-center tw:text-xs" data-testid="chart-hint">
-        <span className="tw:text-muted-foreground/50 tw:[&_svg]:size-9">{spec.icon}</span>
+        <span className="tw:text-primary/60 tw:[&_svg]:size-9">{spec.icon}</span>
         {chart.cube || chartFields(chart).length
           ? `Add fields to ${missing.join(', ') || 'the wells'}.`
           : 'Pick a cube and drag fields from the Data pane.'}

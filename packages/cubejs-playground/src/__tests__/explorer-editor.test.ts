@@ -151,8 +151,7 @@ describe('DashboardEditor', () => {
     await render(object(true, serialize([chart])));
     await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
     await act(async () => q('[data-testid="gallery-examples"]')!.click());
-    expect(q('[data-testid="example-list"]')?.textContent).toContain('LineChart');
-    await act(async () => q('[data-testid="example-group-XAxis"]')!.click());
+    expect(q('[data-testid="example-group-LineChart"]')?.getAttribute('title')).toBe('LineChart');
     await act(async () => q('[data-testid="example-Tick Interval"]')!.click());
     expect(q(`[data-testid="chart-${chart.id}"]`)?.textContent).toContain('Tick Interval');
     expect(q('[data-testid="visual-line"]')?.getAttribute('aria-selected')).toBe('true');

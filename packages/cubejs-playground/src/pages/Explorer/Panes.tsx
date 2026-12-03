@@ -1,6 +1,6 @@
 import { ReactNode, useState } from 'react';
 import {
-  CalendarClock, ChevronDown, Database, GripVertical, Paintbrush, Sigma, Type, Wrench, X,
+  CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Sigma, Type, Wrench, X,
 } from 'lucide-react';
 
 import { Checkbox } from '@/components/ui/checkbox';
@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils';
 
 import { DASHBOARD_PALETTES } from '../../QueryBuilderV2/utils/chart-colors';
 import { Example, EXAMPLE_COUNT, EXAMPLES } from './examples';
+import { Thumb } from './thumbs';
 import {
   BAR_SHAPES, ChartSpec, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, EASINGS, FILLS, Granularity,
   GRANULARITIES, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS, TREND_STYLES,
@@ -53,7 +54,7 @@ export function removeField(chart: ChartSpec, field: string, well?: WellId): Cha
 function PaneHeader({ icon, title, onClose }: { icon: ReactNode; title: string; onClose?: () => void }) {
   return (
     <div className="tw:flex tw:items-center tw:gap-2 tw:border-b tw:border-border tw:px-3 tw:py-2">
-      <span className="tw:text-muted-foreground tw:[&_svg]:size-4">{icon}</span>
+      <span className="tw:text-primary tw:[&_svg]:size-4">{icon}</span>
       <span className="tw:text-sm tw:font-semibold">{title}</span>
       {onClose ? (
         <button type="button" aria-label={`Close ${title}`} onClick={onClose} className="tw:ml-auto tw:cursor-pointer tw:rounded tw:p-0.5 tw:text-muted-foreground tw:hover:bg-accent">
@@ -72,7 +73,7 @@ function Section({ title, children, defaultOpen = true }: { title: string; child
         type="button"
         aria-expanded={open}
         onClick={() => setOpen(!open)}
-        className="tw:flex tw:w-full tw:cursor-pointer tw:items-center tw:justify-between tw:px-3 tw:py-2 tw:text-xs tw:font-semibold tw:uppercase tw:tracking-wide tw:text-muted-foreground tw:hover:text-foreground"
+        className="tw:flex tw:w-full tw:cursor-pointer tw:items-center tw:justify-between tw:px-3 tw:py-2 tw:text-xs tw:font-semibold tw:uppercase tw:tracking-wide tw:text-foreground/75 tw:hover:text-primary"
       >
         {title}
         <ChevronDown className={cn('tw:size-3.5 tw:transition-transform', !open && 'tw:-rotate-90')} />
@@ -84,8 +85,8 @@ function Section({ title, children, defaultOpen = true }: { title: string; child
 
 const kindIcon = (kind: MemberKind | undefined) => {
   if (kind === 'measure') return <Sigma className="tw:size-3.5 tw:text-primary" />;
-  if (kind === 'time') return <CalendarClock className="tw:size-3.5 tw:text-muted-foreground" />;
-  return <Type className="tw:size-3.5 tw:text-muted-foreground" />;
+  if (kind === 'time') return <CalendarClock className="tw:size-3.5 tw:text-foreground/80" />;
+  return <Type className="tw:size-3.5 tw:text-foreground/80" />;
 };
 
 type VisualsProps = {
@@ -121,14 +122,16 @@ export function VisualizationsPane({
             type="button"
             role="tab"
             aria-selected={gallery === g}
+            aria-label={g === 'visuals' ? 'Visuals' : `Examples (${EXAMPLE_COUNT})`}
+            title={g === 'visuals' ? 'Visuals' : `Recharts examples (${EXAMPLE_COUNT})`}
             data-testid={`gallery-${g}`}
             onClick={() => setGallery(g)}
             className={cn(
               'tw:-mb-px tw:cursor-pointer tw:rounded-t-md tw:border tw:px-2.5 tw:py-1 tw:text-xs tw:font-medium',
-              gallery === g ? 'tw:border-border tw:border-b-card tw:bg-card tw:text-foreground' : 'tw:border-transparent tw:text-muted-foreground tw:hover:text-foreground'
+              gallery === g ? 'tw:border-border tw:border-b-card tw:bg-card tw:text-primary' : 'tw:border-transparent tw:text-foreground/70 tw:hover:text-primary'
             )}
           >
-            {g === 'visuals' ? 'Visuals' : `Examples (${EXAMPLE_COUNT})`}
+            {g === 'visuals' ? <LayoutGrid className="tw:size-4" /> : <GalleryVerticalEnd className="tw:size-4" />}
           </button>
         ))}
       </div>
@@ -152,7 +155,7 @@ export function VisualizationsPane({
             data-testid={`visual-${v.id}`}
             className={cn(
               'tw:flex tw:aspect-square tw:cursor-pointer tw:items-center tw:justify-center tw:rounded tw:border tw:transition-colors tw:[&_svg]:size-[18px]',
-              chart?.visual === v.id ? 'tw:border-primary tw:bg-primary/10 tw:text-primary' : 'tw:border-transparent tw:text-muted-foreground tw:hover:border-border tw:hover:bg-accent tw:hover:text-foreground'
+              chart?.visual === v.id ? 'tw:border-primary tw:bg-primary/15 tw:text-primary' : 'tw:border-transparent tw:text-primary/80 tw:hover:border-border tw:hover:bg-accent tw:hover:text-primary'
             )}
           >
             {v.icon}
@@ -171,15 +174,16 @@ export function VisualizationsPane({
                 type="button"
                 role="tab"
                 aria-selected={tab === t}
+                aria-label={t === 'build' ? 'Build visual' : 'Format visual'}
+                title={t === 'build' ? 'Build visual' : 'Format visual'}
                 onClick={() => onTab(t)}
                 data-testid={`tab-${t}`}
                 className={cn(
                   'tw:flex tw:flex-1 tw:cursor-pointer tw:items-center tw:justify-center tw:gap-1.5 tw:border-b-2 tw:py-2 tw:text-xs tw:font-medium',
-                  tab === t ? 'tw:border-primary tw:text-foreground' : 'tw:border-transparent tw:text-muted-foreground tw:hover:text-foreground'
+                  tab === t ? 'tw:border-primary tw:text-primary' : 'tw:border-transparent tw:text-foreground/70 tw:hover:text-primary'
                 )}
               >
-                {t === 'build' ? <Wrench className="tw:size-3.5" /> : <Paintbrush className="tw:size-3.5" />}
-                {t === 'build' ? 'Build visual' : 'Format visual'}
+                {t === 'build' ? <Wrench className="tw:size-4" /> : <Paintbrush className="tw:size-4" />}
               </button>
             ))}
           </div>
@@ -275,62 +279,36 @@ export function VisualizationsPane({
   );
 }
 
-/** The recharts example gallery, laid out like the examples page's sidebar. */
+/** The recharts example gallery as icons, by the examples page's categories. */
 function ExampleList({ readOnly, onPick, hasChart }: { readOnly: boolean; onPick: (e: Example) => void; hasChart: boolean }) {
-  const [open, setOpen] = useState<string | null>(EXAMPLES[0].category);
-  const [search, setSearch] = useState('');
-  const term = search.trim().toLowerCase();
   return (
-    <div className="tw:flex tw:max-h-[46vh] tw:flex-col tw:border-b tw:border-border" data-testid="example-list">
-      <div className="tw:p-2">
-        <SearchInput value={search} onChange={setSearch} placeholder="Search examples" />
-        <p className="tw:mt-1 tw:text-[11px] tw:text-muted-foreground">
-          {hasChart ? 'Picking one turns the selected visual into it.' : 'Picking one adds it to the canvas.'}
-        </p>
-      </div>
-      <nav className="tw:flex-1 tw:overflow-y-auto tw:px-2 tw:pb-2" aria-label="Examples">
-        {EXAMPLES.map((g) => {
-          const shown = g.examples.filter((x) => !term || x.name.toLowerCase().includes(term) || g.category.toLowerCase().includes(term));
-          if (!shown.length) return null;
-          const expanded = Boolean(term) || open === g.category;
-          return (
-            <div key={g.category}>
+    <div className="tw:max-h-[50vh] tw:overflow-y-auto tw:border-b tw:border-border tw:p-2" data-testid="example-list" role="listbox" aria-label="Examples">
+      {EXAMPLES.map((g) => (
+        <div key={g.category} className="tw:mb-1.5" role="group" aria-label={g.category} title={g.category} data-testid={`example-group-${g.category}`}>
+          <div className="tw:mb-0.5 tw:flex tw:items-center tw:gap-1 tw:text-primary" aria-hidden="true">
+            <span className="tw:[&_svg]:size-3">{VISUAL_BY_ID[g.examples[0].visual].icon}</span>
+            <span className="tw:h-px tw:flex-1 tw:bg-border" />
+          </div>
+          <div className="tw:grid tw:grid-cols-6 tw:gap-1">
+            {g.examples.map((x) => (
               <button
+                key={x.name}
                 type="button"
-                aria-expanded={expanded}
-                onClick={() => setOpen(open === g.category ? null : g.category)}
-                className="tw:flex tw:w-full tw:cursor-pointer tw:items-center tw:justify-between tw:rounded tw:px-1.5 tw:py-1 tw:text-left tw:text-xs tw:font-semibold tw:text-foreground tw:hover:bg-accent"
-                data-testid={`example-group-${g.category}`}
+                role="option"
+                aria-selected={false}
+                aria-label={x.name}
+                disabled={readOnly}
+                title={`${g.category} · ${x.name}${x.hint ? `\n${x.hint}` : ''}\n${hasChart ? 'Click: the selected visual becomes it' : 'Click: add it'}`}
+                onClick={() => onPick(x)}
+                data-testid={`example-${x.name}`}
+                className="tw:flex tw:aspect-square tw:cursor-pointer tw:items-center tw:justify-center tw:rounded tw:border tw:border-transparent tw:text-primary/80 tw:transition-colors tw:hover:border-primary/40 tw:hover:bg-primary/10 tw:hover:text-primary"
               >
-                {g.category}
-                <span className="tw:flex tw:items-center tw:gap-1 tw:font-normal tw:text-muted-foreground">
-                  {shown.length}
-                  <ChevronDown className={cn('tw:size-3 tw:transition-transform', !expanded && 'tw:-rotate-90')} />
-                </span>
+                <Thumb visual={x.visual} format={x.format} multiX={x.hint === 'Two fields on the X-axis'} />
               </button>
-              {expanded ? (
-                <ul className="tw:m-0 tw:mb-1 tw:list-none tw:border-l tw:border-border tw:p-0 tw:pl-2">
-                  {shown.map((x) => (
-                    <li key={x.name}>
-                      <button
-                        type="button"
-                        disabled={readOnly}
-                        title={x.hint ?? x.name}
-                        onClick={() => onPick(x)}
-                        data-testid={`example-${x.name}`}
-                        className="tw:flex tw:w-full tw:cursor-pointer tw:items-center tw:gap-1.5 tw:rounded tw:px-1.5 tw:py-0.5 tw:text-left tw:text-xs tw:text-muted-foreground tw:hover:bg-accent tw:hover:text-foreground"
-                      >
-                        <span className="tw:flex-none tw:[&_svg]:size-3.5">{VISUAL_BY_ID[x.visual].icon}</span>
-                        <span className="tw:truncate">{x.name}</span>
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
-          );
-        })}
-      </nav>
+            ))}
+          </div>
+        </div>
+      ))}
     </div>
   );
 }
@@ -568,7 +546,7 @@ export function DataPane({ cubes, error, chart, readOnly, onChange, onClose }: D
     if (!shown.length) return null;
     return (
       <div className="tw:mb-2">
-        <div className="tw:px-1 tw:py-1 tw:text-[11px] tw:font-semibold tw:uppercase tw:tracking-wide tw:text-muted-foreground">{title}</div>
+        <div className="tw:px-1 tw:py-1 tw:text-[11px] tw:font-semibold tw:uppercase tw:tracking-wide tw:text-primary">{title}</div>
         {shown.map((m) => (
           <div
             key={m.name}
