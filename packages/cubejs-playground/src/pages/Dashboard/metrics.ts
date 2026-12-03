@@ -2,7 +2,10 @@
 // Dashboard shows them.
 
 export const METRICS_PATH = '/cube-system/v1/metrics';
-export const POLL_MS = 5000;
+// Live: the server samples every second and the page asks every second, for
+// the samples it has not seen (`?since=`).
+export const POLL_MS = 1000;
+export const KEEP_MS = 60 * 60 * 1000;
 export const WINDOWS = [5, 15, 60] as const;
 export type WindowMinutes = (typeof WINDOWS)[number];
 
@@ -105,4 +108,20 @@ export function summarize(samples: Sample[]) {
     procCpu: last?.procCpu ?? null,
     rssBytes: last?.rssBytes ?? null,
   };
+}
+
+/** The kept samples plus the new ones (none twice), the last hour only; the rest of `next` replaces. */
+export function mergeSnapshot(prev: MetricsSnapshot | null, next: MetricsSnapshot): MetricsSnapshot {
+  if (!prev) return next;
+  const last = prev.samples.length ? prev.samples[prev.samples.length - 1].ts : -Infinity;
+  const fresh = next.samples.filter((s) => s.ts > last);
+  const all = [...prev.samples, ...fresh];
+  const newest = all.length ? all[all.length - 1].ts : 0;
+  return { ...next, samples: all.filter((s) => s.ts > newest - KEEP_MS) };
+}
+
+/** The metrics URL asking only for what came after the last kept sample. */
+export function metricsUrl(prev: MetricsSnapshot | null): string {
+  const last = prev?.samples.length ? prev.samples[prev.samples.length - 1].ts : null;
+  return last == null ? METRICS_PATH : `${METRICS_PATH}?since=${last}`;
 }

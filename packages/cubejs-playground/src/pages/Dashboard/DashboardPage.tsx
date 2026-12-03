@@ -1,4 +1,6 @@
-import { ReactNode, useEffect, useMemo, useState } from 'react';
+import {
+  ReactNode, useEffect, useMemo, useRef, useState,
+} from 'react';
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, Line, LineChart,
   ResponsiveContainer, Tooltip, XAxis, YAxis,
@@ -15,7 +17,7 @@ import { apiFetch } from '../../shared/helpers';
 import { Content, Header } from '../components/Ui';
 import {
   formatBytes, formatClock, formatMs, formatNumber, formatPercent, formatUptime,
-  METRICS_PATH, MetricsSnapshot, POLL_MS, summarize, WindowMinutes, WINDOWS, windowSamples,
+  mergeSnapshot, metricsUrl, MetricsSnapshot, POLL_MS, summarize, WindowMinutes, WINDOWS, windowSamples,
 } from './metrics';
 
 const {
@@ -33,28 +35,37 @@ const TOOLTIP_STYLE = {
 };
 const clockLabel = (ts: any) => formatClock(Number(ts));
 
-/** Polls the metrics every 5 s; keeps the last data through a failure. */
+/** Polls the metrics every second for the new samples; keeps the data through a failure. */
 function useMetrics() {
   const context = usePlaygroundContext();
   const token = authHeaders().Authorization || context?.cubejsToken || '';
   const [data, setData] = useState<MetricsSnapshot | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const kept = useRef<MetricsSnapshot | null>(null);
+  const busy = useRef(false);
 
   useEffect(() => {
     let live = true;
+    kept.current = null;
     const load = async () => {
+      // A slow answer is not asked for again on top of itself.
+      if (busy.current) return;
+      busy.current = true;
       try {
-        const response = await apiFetch(METRICS_PATH, { headers: token ? { Authorization: token } : {} });
+        const response = await apiFetch(metricsUrl(kept.current), { headers: token ? { Authorization: token } : {} });
         const body = await response.json().catch(() => null);
         if (!live) return;
         if (!response.ok) {
           setError(body?.error || `HTTP ${response.status}`);
           return;
         }
-        setData(body);
+        kept.current = mergeSnapshot(kept.current, body);
+        setData(kept.current);
         setError(null);
       } catch (e: any) {
         if (live) setError(e?.message || 'Could not read the metrics');
+      } finally {
+        busy.current = false;
       }
     };
     load();
@@ -128,7 +139,13 @@ export function DashboardPage() {
       <Header className="tw:flex tw:flex-wrap tw:items-center tw:justify-between tw:gap-3">
         <div>
           <h1 className="tw:text-3xl tw:font-semibold">Server Monitor</h1>
-          <p className="tw:text-sm tw:text-muted-foreground">Server performance, refreshed every 5 seconds</p>
+          <p className="tw:flex tw:items-center tw:gap-2 tw:text-sm tw:text-muted-foreground">
+            <span className="tw:relative tw:flex tw:size-2" data-testid="live-dot" title={error ? 'Not receiving' : 'Live'}>
+              {error ? null : <span className="tw:absolute tw:inline-flex tw:size-full tw:animate-ping tw:rounded-full tw:bg-primary tw:opacity-60" />}
+              <span className={`tw:relative tw:inline-flex tw:size-2 tw:rounded-full ${error ? 'tw:bg-destructive' : 'tw:bg-primary'}`} />
+            </span>
+            {error ? 'Not receiving' : 'Live'} · server performance, every second
+          </p>
         </div>
         <div role="group" aria-label="Time window" className="tw:inline-flex tw:rounded-md tw:border tw:border-border tw:p-0.5">
           {WINDOWS.map((w) => (

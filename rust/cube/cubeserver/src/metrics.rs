@@ -13,9 +13,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 
-pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(5);
+/// One sample a second: the Server Monitor is live.
+pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 /// One hour of samples.
-pub const CAPACITY: usize = 720;
+pub const CAPACITY: usize = 3600;
 /// Latencies kept per interval; past it, new ones replace old ones in turn.
 const LATENCY_CAP: usize = 4096;
 const TOP_ROUTES: usize = 8;
@@ -227,15 +228,15 @@ impl Metrics {
     }
 
     pub fn snapshot(&self) -> MetricsSnapshot {
-        let samples: Vec<Sample> = self
-            .samples
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .iter()
-            .cloned()
-            .collect();
+        self.snapshot_since(None)
+    }
+
+    /// The samples taken after `since` (ms since the epoch), all without it;
+    /// the routes always cover every kept sample.
+    pub fn snapshot_since(&self, since: Option<u64>) -> MetricsSnapshot {
+        let kept = self.samples.lock().unwrap_or_else(|e| e.into_inner());
         let mut by_route: HashMap<&str, (u64, f64, f64, u64)> = HashMap::new();
-        for s in &samples {
+        for s in kept.iter() {
             for (route, count, total, max, errors) in &s.routes {
                 let e = by_route.entry(route.as_str()).or_default();
                 e.0 += count;
@@ -257,6 +258,12 @@ impl Metrics {
             .collect();
         routes.sort_by(|a, b| b.avg_ms.total_cmp(&a.avg_ms).then(a.route.cmp(&b.route)));
         routes.truncate(TOP_ROUTES);
+        let samples: Vec<Sample> = kept
+            .iter()
+            .filter(|s| since.is_none_or(|t| s.ts > t))
+            .cloned()
+            .collect();
+        drop(kept);
         MetricsSnapshot {
             started_at: epoch_ms(self.started_at),
             uptime_seconds: self.started.elapsed().as_secs(),
@@ -513,6 +520,21 @@ mod tests {
     }
 
     #[test]
+    fn since_hands_out_only_newer_samples() {
+        let m = Metrics::new(10);
+        m.record("/a", 200, ms(5));
+        for i in 1..=3u64 {
+            m.sample(UNIX_EPOCH + Duration::from_secs(i), SystemReading::default());
+        }
+        let ts: Vec<u64> = m.snapshot_since(Some(2000)).samples.iter().map(|s| s.ts).collect();
+        assert_eq!(ts, vec![3000]);
+        assert_eq!(m.snapshot_since(Some(3000)).samples.len(), 0);
+        // The routes still cover the whole hour.
+        assert_eq!(m.snapshot_since(Some(3000)).routes.len(), 1);
+        assert_eq!(m.snapshot().samples.len(), 3);
+    }
+
+    #[test]
     fn in_flight_is_sampled() {
         let m = Metrics::new(10);
         m.begin();
@@ -567,7 +589,7 @@ mod tests {
         let m = Metrics::new(2);
         m.sample(SystemTime::now(), SystemReading { load: Some([1.0, 2.0, 3.0]), ..Default::default() });
         let v = serde_json::to_value(m.snapshot()).unwrap();
-        assert_eq!(v["intervalSeconds"], 5);
+        assert_eq!(v["intervalSeconds"], 1);
         assert_eq!(v["samples"][0]["load5"], 2.0);
         assert!(v["samples"][0]["procCpu"].is_null());
         assert!(v["samples"][0].get("routes").is_none());

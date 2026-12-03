@@ -669,7 +669,10 @@ async fn metrics_record_requests_and_leave_out_their_own_route() {
 
     let (status, body) = call(a(), get("/cube-system/v1/metrics", Some("valid"))).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["intervalSeconds"], 5);
+    assert_eq!(body["intervalSeconds"], 1);
+    let last = body["samples"].as_array().unwrap().last().unwrap()["ts"].as_u64().unwrap();
+    let (_, newer) = call(a(), get(&format!("/cube-system/v1/metrics?since={last}"), Some("valid"))).await;
+    assert!(newer["samples"].as_array().unwrap().iter().all(|s| s["ts"].as_u64().unwrap() > last), "{newer}");
     assert!(!body["samples"].as_array().unwrap().is_empty());
     let routes: Vec<&str> = body["routes"].as_array().unwrap().iter().map(|r| r["route"].as_str().unwrap()).collect();
     assert!(routes.contains(&"/livez"), "{routes:?}");

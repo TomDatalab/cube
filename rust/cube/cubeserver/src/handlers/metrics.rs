@@ -13,8 +13,15 @@ use crate::metrics;
 
 pub const PATH: &str = "/cube-system/v1/metrics";
 
-pub async fn snapshot() -> impl IntoResponse {
-    Json(metrics::global().snapshot())
+#[derive(serde::Deserialize)]
+pub struct Since {
+    since: Option<u64>,
+}
+
+/// `?since=<ms>` hands out only the samples taken after it, so a live view
+/// asks every second without downloading the hour again.
+pub async fn snapshot(axum::extract::Query(q): axum::extract::Query<Since>) -> impl IntoResponse {
+    Json(metrics::global().snapshot_since(q.since))
 }
 
 /// Records the request's route, status and latency. The Dashboard's own

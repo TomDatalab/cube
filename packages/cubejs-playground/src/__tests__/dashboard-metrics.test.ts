@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  formatBytes, formatMs, formatPercent, formatUptime, Sample, summarize, windowSamples,
+  formatBytes, formatMs, formatPercent, formatUptime, mergeSnapshot, metricsUrl, Sample, summarize, windowSamples,
 } from '../pages/Dashboard/metrics';
 
 const sample = (ts: number, extra: Partial<Sample> = {}): Sample => ({
@@ -47,5 +47,18 @@ describe('dashboard metrics', () => {
 
   it('summarizes an empty window', () => {
     expect(summarize([])).toMatchObject({ rps: null, p95: null, errorRate: null, procCpu: null });
+  });
+
+  it('asks only for the samples after the last one, and merges them once', () => {
+    const snap = (samples: Sample[]) => ({ startedAt: 0, uptimeSeconds: 9, intervalSeconds: 1, samples, routes: [] });
+    expect(metricsUrl(null)).toBe('/cube-system/v1/metrics');
+    const first = mergeSnapshot(null, snap([sample(1000), sample(2000)]));
+    expect(metricsUrl(first)).toBe('/cube-system/v1/metrics?since=2000');
+    const next = mergeSnapshot(first, { ...snap([sample(2000), sample(3000)]), uptimeSeconds: 10 });
+    expect(next.samples.map((s) => s.ts)).toEqual([1000, 2000, 3000]);
+    expect(next.uptimeSeconds).toBe(10);
+    // Past an hour the oldest go.
+    const later = mergeSnapshot(next, snap([sample(3000 + 60 * 60 * 1000)]));
+    expect(later.samples.map((s) => s.ts)).toEqual([3000 + 60 * 60 * 1000]);
   });
 });
