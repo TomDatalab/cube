@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import RGL, { Layout as GridItemLayout } from 'react-grid-layout';
 import { Prompt, useHistory } from 'react-router-dom';
 import {
-  Copy, Database, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Save, Trash2,
+  Copy, Database, FileDown, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Save, Trash2,
 } from 'lucide-react';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -24,7 +24,11 @@ import {
   addField, DataPane, FIELD_DRAG, PaneTab, VISUAL_DRAG, VisualizationsPane,
 } from './Panes';
 import { Example } from './examples';
-import { VISUAL_BY_ID, VISUAL_IDS, VisualId } from './visuals';
+import { ElementView, readImage } from './elements';
+import { dashboardXml, downloadXml, xmlFileName } from './xml';
+import {
+  isElement, VISUAL_BY_ID, VISUAL_IDS, VisualId,
+} from './visuals';
 
 const Grid = RGL.WidthProvider(RGL);
 export const ROW_HEIGHT = 32;
@@ -130,7 +134,7 @@ export function DashboardEditor({
     chart.cube = charts.find((c) => c.cube)?.cube ?? null;
     change([...charts, chart]);
     setSelected(chart.id);
-    setTab('build');
+    setTab(isElement(visual) ? 'format' : 'build');
   };
   // An example from the gallery: the selected visual becomes it, keeping the
   // fields it can, or it lands on the canvas as a new one.
@@ -148,6 +152,26 @@ export function DashboardEditor({
       setTab('build');
     }
     if (example.hint) notify.info(example.hint);
+  };
+  // A logo dropped from the desktop: an image element where it fell.
+  const addImage = async (file: File, at: { x?: number; y?: number }) => {
+    try {
+      const image = await readImage(file);
+      const chart = newChart('image', at, charts);
+      chart.title = file.name;
+      chart.element = { ...chart.element!, image, alt: file.name.replace(/\.[^.]+$/, '') };
+      change([...charts, chart]);
+      setSelected(chart.id);
+      setTab('format');
+    } catch (e: any) {
+      notify.error(e.message);
+    }
+  };
+  const exportXml = () => {
+    if (!dashboard) return;
+    downloadXml(dashboardXml({
+      name: name || dashboard.name, workspaceId: dashboard.workspaceId, charts, settings,
+    }), xmlFileName(name || dashboard.name));
   };
   const duplicate = (chart: ChartSpec) => {
     const copy = { ...chart, id: newChartId(charts), title: `${chart.title} (copy)`, layout: { ...chart.layout, y: chart.layout.y + chart.layout.h } };
@@ -271,7 +295,9 @@ export function DashboardEditor({
           </div>
         </div>
         <div className="tw:min-h-0 tw:flex-1 tw:px-2 tw:pb-2">
-          <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} syncId={settings.sync ? `dash-${dashboard.id}` : undefined} />
+          {isElement(chart.visual)
+            ? <ElementView chart={chart} readOnly={readOnly} onChange={updateChart} onError={(m) => notify.error(m)} />
+            : <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} syncId={settings.sync ? `dash-${dashboard.id}` : undefined} />}
         </div>
         {readOnly ? null : (
           <EarTabs
@@ -306,6 +332,9 @@ export function DashboardEditor({
         {readOnly ? <Tag title="Your role in this workspace reads dashboards only">Read only</Tag> : null}
         {dirty ? <span className="tw:text-xs tw:text-muted-foreground" data-testid="unsaved">Unsaved changes</span> : null}
         <div className="tw:ml-auto tw:flex tw:items-center tw:gap-2">
+          <Button variant="outline" size="icon-sm" onClick={exportXml} aria-label="Export as XML" title="Export as XML (images embedded)" data-testid="export-xml">
+            <FileDown />
+          </Button>
           {readOnly ? null : (
             <>
               <Button
@@ -369,8 +398,9 @@ export function DashboardEditor({
                 draggableHandle=".chart-drag"
                 compactType="vertical"
                 onDropDragOver={(e) => {
-                  // Only visuals land on the grid; fields go into a visual.
+                  // Only visuals and image files land on the grid; fields go into a visual.
                   if (e.dataTransfer?.types.includes(FIELD_DRAG)) return false;
+                  if (e.dataTransfer?.types.includes('Files')) return VISUAL_BY_ID.image.size;
                   const v = (window as any).__dashboardDragType as VisualId | undefined;
                   return v && VISUAL_BY_ID[v] ? VISUAL_BY_ID[v].size : undefined;
                 }}
@@ -384,6 +414,11 @@ export function DashboardEditor({
                   }
                 }}
                 onDrop={(_layout, item, event) => {
+                  const file = event.dataTransfer?.files?.[0];
+                  if (file) {
+                    addImage(file, item ? { x: item.x, y: item.y } : {});
+                    return;
+                  }
                   const visual = (event.dataTransfer?.getData(VISUAL_DRAG) || (window as any).__dashboardDragType) as VisualId;
                   (window as any).__dashboardDragType = undefined;
                   if (VISUAL_IDS.includes(visual)) addChart(visual, item ? { x: item.x, y: item.y } : {});

@@ -4,7 +4,7 @@
 import {
   ChartArea, ChartBar, ChartBarStacked, ChartColumn, ChartColumnIncreasing, ChartColumnStacked, ChartLine,
   ChartNoAxesCombined, ChartPie, ChartScatter, CircleDot, Donut, Funnel, Gauge, Hash, LayoutGrid, Radar, Sun, Table,
-  Layers, ChartSpline, ChartBarBig, ChartGantt, ChartCandlestick, Flower2, CircleDashed, Compass,
+  Layers, ChartSpline, ChartBarBig, ChartGantt, ChartCandlestick, Flower2, CircleDashed, Compass, Type, ImageIcon,
 } from 'lucide-react';
 import { ReactNode } from 'react';
 
@@ -15,6 +15,8 @@ export const VISUAL_IDS = [
   'pie', 'donut', 'gauge', 'radar', 'radialBar', 'treemap', 'sunburst', 'funnel',
   'rangeBar', 'timeline', 'candlestick', 'boxPlot', 'nightingale', 'twoLevelPie', 'windRose',
   'card', 'table',
+  // Elements: no data, laid out like the visuals.
+  'text', 'image',
 ] as const;
 export type VisualId = (typeof VISUAL_IDS)[number];
 
@@ -133,9 +135,15 @@ export const VISUALS: VisualSpec[] = [
   // A Trend field draws the Tiny chart under the number.
   { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }, { id: 'axis', label: 'Trend axis', accepts: 'dimension', max: 1 }], size: { w: 3, h: 4 } },
   { id: 'table', label: 'Table', icon: icon(Table), wells: [{ id: 'columns', label: 'Columns', accepts: 'any', required: true }], size: { w: 6, h: 8 } },
+  { id: 'text', label: 'Text box', icon: icon(Type), wells: [], size: { w: 4, h: 3 } },
+  { id: 'image', label: 'Image', icon: icon(ImageIcon), wells: [], size: { w: 3, h: 4 } },
 ];
 
 export const VISUAL_BY_ID = Object.fromEntries(VISUALS.map((v) => [v.id, v])) as Record<VisualId, VisualSpec>;
 
 export const PALETTE_IDS = ['bossa', 'ocean', 'sunset', 'forest', 'mono'] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
+
+/** Text boxes and images: elements with no query. */
+export const ELEMENTS = new Set<VisualId>(['text', 'image']);
+export const isElement = (v: VisualId) => ELEMENTS.has(v);

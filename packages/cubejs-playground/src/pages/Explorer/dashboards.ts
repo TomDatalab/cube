@@ -6,7 +6,7 @@ import { authHeaders, onUnauthorized, WORKSPACE_HEADER } from '../../shared/auth
 import { sessionFetchJson } from '../../shared/helpers';
 
 import {
-  PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
+  isElement, PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
 } from './visuals';
 
 export const OBJECT_TYPE = 'dashboard';
@@ -93,6 +93,41 @@ export type ChartFormat = {
 
 export type Layout = { x: number; y: number; w: number; h: number };
 
+export const TEXT_SIZES = [12, 14, 16, 20, 24, 32, 40, 56] as const;
+export const ALIGNS = ['left', 'center', 'right'] as const;
+export const TONES = ['foreground', 'muted', 'primary'] as const;
+export const IMAGE_FITS = ['contain', 'cover', 'fill'] as const;
+// An image travels inside the dashboard: keep logos small.
+export const MAX_IMAGE_BYTES = 2 * 1024 * 1024;
+
+/** A text box's text and look, or an image (as a data URL) and its fit. */
+export type ElementSpec = {
+  text: string;
+  fontSize: (typeof TEXT_SIZES)[number];
+  bold: boolean;
+  italic: boolean;
+  align: (typeof ALIGNS)[number];
+  valign: 'top' | 'middle' | 'bottom';
+  tone: (typeof TONES)[number];
+  background: boolean;
+  image: { src: string; name: string; mime: string } | null;
+  alt: string;
+  fit: (typeof IMAGE_FITS)[number];
+  link: string;
+};
+
+export const defaultElement = (): ElementSpec => ({
+  text: '', fontSize: 16, bold: false, italic: false, align: 'left', valign: 'top', tone: 'foreground', background: false,
+  image: null, alt: '', fit: 'contain', link: '',
+});
+
+/** A data URL of an image type, split; null for anything else. */
+export function parseDataUrl(src: unknown): { mime: string; base64: string } | null {
+  if (typeof src !== 'string') return null;
+  const m = /^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/.exec(src);
+  return m ? { mime: m[1], base64: m[2].replace(/\s/g, '') } : null;
+}
+
 export type ChartSpec = {
   id: string;
   visual: VisualId;
@@ -104,6 +139,8 @@ export type ChartSpec = {
   // time field is in a well).
   time: { granularity: Granularity; dateRange: DateRange; filter: string | null };
   format: ChartFormat;
+  // Text boxes and images only.
+  element?: ElementSpec;
 };
 
 export type Dashboard = {
@@ -194,7 +231,32 @@ export function newChart(visual: VisualId, at: Partial<Layout>, existing: ChartS
     cube: null,
     wells: {},
     time: { granularity: 'month', dateRange: 'All time', filter: null },
-    format: defaultFormat(),
+    format: isElement(visual) ? { ...defaultFormat(), showTitle: false } : defaultFormat(),
+    ...(isElement(visual) ? { element: { ...defaultElement(), text: visual === 'text' ? 'Text' : '' } } : {}),
+  };
+}
+
+function parseElement(raw: unknown): ElementSpec {
+  const e = isObject(raw) ? raw : {};
+  const d = defaultElement();
+  const pick = <T,>(v: unknown, list: readonly T[], fb: T) => (list.includes(v as T) ? (v as T) : fb);
+  const img = isObject(e.image) && parseDataUrl(e.image.src) ? {
+    src: String(e.image.src), name: typeof e.image.name === 'string' ? e.image.name : 'image', mime: parseDataUrl(e.image.src)!.mime,
+  } : null;
+  return {
+    text: typeof e.text === 'string' ? e.text : d.text,
+    fontSize: pick(e.fontSize, TEXT_SIZES, d.fontSize),
+    bold: e.bold === true,
+    italic: e.italic === true,
+    align: pick(e.align, ALIGNS, d.align),
+    valign: pick(e.valign, ['top', 'middle', 'bottom'] as const, d.valign),
+    tone: pick(e.tone, TONES, d.tone),
+    background: e.background === true,
+    image: img,
+    alt: typeof e.alt === 'string' ? e.alt : '',
+    fit: pick(e.fit, IMAGE_FITS, d.fit),
+    // Only web links: no javascript: or data: URLs behind a click.
+    link: typeof e.link === 'string' && /^https?:\/\//i.test(e.link) ? e.link : '',
   };
 }
 
@@ -207,7 +269,11 @@ export function changeVisual(chart: ChartSpec, visual: VisualId): ChartSpec {
     if (fields?.length) wells[w.id] = w.max ? fields.slice(0, w.max) : fields;
   });
   const title = chart.title === VISUAL_BY_ID[chart.visual].label ? spec.label : chart.title;
-  return { ...chart, visual, wells, title };
+  const element = isElement(visual) ? (chart.element ?? { ...defaultElement(), text: visual === 'text' ? 'Text' : '' }) : undefined;
+  const next: ChartSpec = { ...chart, visual, wells, title };
+  if (element) next.element = element;
+  else delete next.element;
+  return next;
 }
 
 const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
@@ -325,6 +391,7 @@ function parseChart(raw: unknown, index: number): ChartSpec | null {
     wells,
     time,
     format: parseFormat(raw.format, legacy ? raw.options : undefined),
+    ...(isElement(visual) ? { element: parseElement(raw.element) } : {}),
   };
 }
 
@@ -371,6 +438,7 @@ export const rowKey = (field: string, kind: MemberKind | undefined, chart: Chart
 
 /** The chart's `/load` query, or null while a required well is empty. */
 export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberKind | undefined): Record<string, any> | null {
+  if (isElement(chart.visual)) return null;
   const spec = VISUAL_BY_ID[chart.visual];
   if (spec.wells.some((w) => w.required && !(chart.wells[w.id] ?? []).length)) return null;
   const fields = chartFields(chart);

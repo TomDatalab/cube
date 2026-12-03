@@ -12,13 +12,15 @@ import { cn } from '@/lib/utils';
 import { DASHBOARD_PALETTES } from '../../QueryBuilderV2/utils/chart-colors';
 import { Example, EXAMPLE_COUNT, EXAMPLES } from './examples';
 import { Thumb } from './thumbs';
+import { readImage } from './elements';
 import {
-  BAR_SHAPES, ChartSpec, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, EASINGS, FILLS, Granularity,
-  GRANULARITIES, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS, TREND_STYLES,
+  ALIGNS, BAR_SHAPES, ChartSpec, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, defaultElement, EASINGS,
+  FILLS, Granularity, GRANULARITIES, IMAGE_FITS, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS,
+  TEXT_SIZES, TONES, TREND_STYLES,
 } from './dashboards';
 import { CubeMeta, Member } from './meta';
 import {
-  PALETTE_IDS, PaletteId, VISUALS, VISUAL_BY_ID, VisualId, WellId, WellSpec,
+  isElement, PALETTE_IDS, PaletteId, VISUALS, VISUAL_BY_ID, VisualId, WellId, WellSpec,
 } from './visuals';
 
 export const VISUAL_DRAG = 'application/x-dashboard-visual';
@@ -189,7 +191,10 @@ export function VisualizationsPane({
           </div>
           <div className="tw:flex-1 tw:overflow-y-auto" data-testid={`pane-${tab}`}>
             <div className="tw:px-3 tw:pt-2 tw:text-xs tw:text-muted-foreground">{spec.label}</div>
-            {tab === 'build' ? (
+            {tab === 'build' && isElement(chart.visual) ? (
+              <EmptyState className="tw:px-4">{chart.visual === 'text' ? 'A text box has no data: write in it (double-click) and style it in Format.' : 'An image has no data: choose it and fit it in Format.'}</EmptyState>
+            ) : null}
+            {tab === 'build' && !isElement(chart.visual) ? (
               <>
                 {spec.wells.map((well) => {
                   const fields = chart.wells[well.id] ?? [];
@@ -269,9 +274,8 @@ export function VisualizationsPane({
                   </div>
                 </Section>
               </>
-            ) : (
-              <FormatPane chart={chart} readOnly={readOnly} onChange={onChange} />
-            )}
+            ) : null}
+            {tab === 'format' ? <FormatPane chart={chart} readOnly={readOnly} onChange={onChange} /> : null}
           </div>
         </>
       )}
@@ -375,7 +379,85 @@ const STACKED = new Set<VisualId>(['stackedColumn', 'stackedBar', 'stackedArea']
 const PIES = new Set<VisualId>(['pie', 'donut', 'twoLevelPie', 'radialBar', 'sunburst']);
 const VERTICAL = new Set<VisualId>(['line', 'area', 'stackedArea', 'percentArea', 'combo', 'rangeArea']);
 
+/** A text box's or an image's Format. */
+function ElementFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void }) {
+  const e = chart.element ?? defaultElement();
+  const set = (patch: Partial<typeof e>) => onChange({ ...chart, element: { ...e, ...patch } });
+  const [error, setError] = useState<string | null>(null);
+  const off = readOnly;
+  if (chart.visual === 'text') {
+    return (
+      <>
+        <Section title="Text">
+          <textarea
+            aria-label="Text"
+            value={e.text}
+            disabled={off}
+            onChange={(ev) => set({ text: ev.target.value })}
+            rows={4}
+            className="tw:w-full tw:rounded-md tw:border tw:border-input tw:bg-transparent tw:px-2 tw:py-1 tw:text-sm"
+            data-testid="element-text-input"
+          />
+          <Choice label="Size" value={e.fontSize} disabled={off} options={TEXT_SIZES.map((x) => [x, `${x}px`] as const)} onChange={(x) => set({ fontSize: x })} />
+          <Toggle label="Bold" checked={e.bold} disabled={off} onChange={(x) => set({ bold: x })} />
+          <Toggle label="Italic" checked={e.italic} disabled={off} onChange={(x) => set({ italic: x })} />
+          <Choice label="Align" value={e.align} disabled={off} options={ALIGNS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ align: x })} />
+          <Choice label="Vertical" value={e.valign} disabled={off} options={[['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']] as const} onChange={(x) => set({ valign: x })} />
+          <Choice label="Color" value={e.tone} disabled={off} options={TONES.map((x) => [x, { foreground: 'Text', muted: 'Subtle', primary: 'Accent' }[x]] as const)} onChange={(x) => set({ tone: x })} />
+          <Toggle label="Background" checked={e.background} disabled={off} onChange={(x) => set({ background: x })} />
+        </Section>
+        <Section title="Card">
+          <Toggle label="Show title" checked={chart.format.showTitle} disabled={off} onChange={(x) => onChange({ ...chart, format: { ...chart.format, showTitle: x } })} />
+        </Section>
+      </>
+    );
+  }
+  return (
+    <>
+      <Section title="Image">
+        {e.image ? <img src={e.image.src} alt={e.alt} className="tw:mb-2 tw:max-h-24 tw:w-full tw:rounded tw:border tw:border-border tw:object-contain" /> : null}
+        <label className={cn('tw:flex tw:cursor-pointer tw:items-center tw:justify-center tw:rounded-md tw:border tw:border-dashed tw:border-border tw:px-2 tw:py-2 tw:text-xs tw:text-primary tw:hover:bg-accent', off && 'tw:pointer-events-none tw:opacity-50')}>
+          {e.image ? `Replace ${e.image.name}` : 'Choose an image (PNG, JPEG, GIF, WebP, SVG; up to 2 MB)'}
+          <input
+            type="file"
+            accept="image/png,image/jpeg,image/gif,image/webp,image/svg+xml"
+            className="tw:hidden"
+            disabled={off}
+            data-testid="format-image-file"
+            onChange={async (ev) => {
+              const file = ev.target.files?.[0];
+              if (!file) return;
+              try {
+                const image = await readImage(file);
+                setError(null);
+                set({ image, alt: e.alt || file.name.replace(/\.[^.]+$/, '') });
+              } catch (err: any) {
+                setError(err.message);
+              }
+            }}
+          />
+        </label>
+        {error ? <p className="tw:mt-1 tw:text-xs tw:text-destructive">{error}</p> : null}
+        <Choice label="Fit" value={e.fit} disabled={off} options={IMAGE_FITS.map((x) => [x, { contain: 'Whole image', cover: 'Fill, crop', fill: 'Stretch' }[x]] as const)} onChange={(x) => set({ fit: x })} />
+        <label className="tw:flex tw:flex-col tw:gap-1 tw:py-1 tw:text-sm">
+          Description
+          <Input aria-label="Image description" value={e.alt} disabled={off} onChange={(ev) => set({ alt: ev.target.value })} className="tw:h-8" />
+        </label>
+        <label className="tw:flex tw:flex-col tw:gap-1 tw:py-1 tw:text-sm">
+          Link (opens in the viewer)
+          <Input aria-label="Image link" placeholder="https://" value={e.link} disabled={off} onChange={(ev) => set({ link: ev.target.value.trim() })} className="tw:h-8" />
+        </label>
+        {e.link && !/^https?:\/\//i.test(e.link) ? <p className="tw:text-xs tw:text-destructive">Only http(s) links are kept.</p> : null}
+      </Section>
+      <Section title="Card">
+        <Toggle label="Show title" checked={chart.format.showTitle} disabled={off} onChange={(x) => onChange({ ...chart, format: { ...chart.format, showTitle: x } })} />
+      </Section>
+    </>
+  );
+}
+
 function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void }) {
+  if (isElement(chart.visual)) return <ElementFormat chart={chart} readOnly={readOnly} onChange={onChange} />;
   const f = chart.format;
   const v = chart.visual;
   const set = (patch: Partial<ChartSpec['format']>) => onChange({ ...chart, format: { ...f, ...patch } });

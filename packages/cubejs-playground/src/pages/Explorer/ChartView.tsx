@@ -333,8 +333,13 @@ const legendLayout = (position: ChartFormat['legend']) => (position === 'right'
 
 const LEGEND_ICON = { circle: 'circle', square: 'square', line: 'plainline' } as const;
 
-/** Draws rows that already arrived, as the chart's visual. */
-export function ChartBody({
+/** Draws rows that already arrived, as the chart's visual; text boxes and images draw themselves (elements.tsx). */
+export function ChartBody(props: Props) {
+  if (props.chart.visual === 'text' || props.chart.visual === 'image') return null;
+  return <VisualBody {...props} />;
+}
+
+function VisualBody({
   chart, rows, look, syncId,
 }: Props) {
   const { format, visual } = chart;

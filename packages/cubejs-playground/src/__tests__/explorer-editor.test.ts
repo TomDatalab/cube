@@ -159,6 +159,37 @@ describe('DashboardEditor', () => {
     expect(q('[data-testid="format-x-interval"]')?.textContent).toContain('Keep both ends');
   });
 
+  it('adds a text box, styles it in Format, and exports the dashboard as XML', async () => {
+    await render(object(true));
+    await act(async () => q('[data-testid="visual-text"]')!.click());
+    expect(q('[data-testid="pane-format"]')).not.toBeNull();
+    const input = q('[data-testid="element-text-input"]') as HTMLTextAreaElement;
+    await act(async () => {
+      const set = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      set.call(input, 'Hello board');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(q('[data-testid="element-text"]')?.textContent).toBe('Hello board');
+
+    let saved: Blob | null = null;
+    (URL as any).createObjectURL = (b: Blob) => {
+      saved = b;
+      return 'blob:x';
+    };
+    (URL as any).revokeObjectURL = () => undefined;
+    const clicked = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    await act(async () => q('[data-testid="export-xml"]')!.click());
+    expect(clicked).toHaveBeenCalled();
+    clicked.mockRestore();
+    const xml = await new Promise<string>((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result));
+      reader.readAsText(saved as unknown as Blob);
+    });
+    expect(xml).toContain('<dashboard schema="2" name="Sales"');
+    expect(xml).toContain('>Hello board</text>');
+  });
+
   it('formats a visual in the Format tab', async () => {
     const chart = newChart('line', { x: 0, y: 0 }, []);
     await render(object(true, serialize([chart])));
