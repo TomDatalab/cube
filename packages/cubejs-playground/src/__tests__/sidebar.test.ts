@@ -86,13 +86,17 @@ describe('Sidebar', () => {
     expect(labels()).toHaveLength(5);
   });
 
-  it('indents the Admin group under the Administration divider, its pages further', () => {
+  it('puts the admin pages right under the Administration divider, closed, with no Admin row', () => {
     rbac = ADMIN;
-    render('/admin/users');
+    render();
 
+    expect(group()?.textContent).toBe('Administration');
+    expect(group()?.getAttribute('aria-expanded')).toBe('false');
+    expect(host.querySelector('[title="Admin"]')).toBeNull();
+
+    act(() => group()!.click());
     const pad = (el: Element | null) => getComputedStyle(el as Element).paddingLeft;
-    expect(pad(group())).toBe('23px');
-    expect(pad(host.querySelector('[role="group"] a'))).toBe('41px');
+    expect(pad(host.querySelector('[role="group"] a'))).toBe('23px');
     expect(pad(host.querySelector('nav a[title="Playground"]'))).toBe('5px');
   });
 

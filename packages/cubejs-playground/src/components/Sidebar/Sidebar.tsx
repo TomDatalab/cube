@@ -177,8 +177,7 @@ type RowProps = {
   // A group holding the current page: teal text only.
   $current?: boolean;
   $collapsed: boolean;
-  // How far the row sits in: 1 under the divider or a group, 2 inside a
-  // group under the divider.
+  // How far the row sits in: 1 inside a group or under the divider.
   $depth?: number;
 };
 
@@ -237,8 +236,26 @@ const Chevron = styled(DownOutlined)<{ $open: boolean }>`
   }
 `;
 
-const Divider = styled.div<{ $collapsed: boolean }>`
+// The Administration divider: it opens and closes the admin pages below it.
+const Divider = styled.button<{ $collapsed: boolean; $current: boolean }>`
   display: flex;
+  width: calc(100% + 24px);
+  background: none;
+  border-left: 0;
+  border-right: 0;
+  font: inherit;
+  cursor: pointer;
+  color: ${(props) => (props.$current ? 'var(--pg-nav-accent)' : 'var(--pg-nav-text)')};
+
+  &:hover {
+    background: var(--pg-nav-hover);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pg-nav-accent);
+    outline-offset: -2px;
+  }
+
   align-items: center;
   justify-content: ${(props) => (props.$collapsed ? 'center' : 'flex-start')};
   gap: 8px;
@@ -253,6 +270,11 @@ const Divider = styled.div<{ $collapsed: boolean }>`
 
   .anticon {
     font-size: 11px;
+    transition: transform 0.15s;
+  }
+
+  &[aria-expanded='false'] .anticon {
+    transform: rotate(-90deg);
   }
 `;
 
@@ -317,7 +339,6 @@ export function Sidebar({ pathname }: Props) {
     </Item>
   );
 
-  // `depth`: 1 for the pages under the Administration divider.
   const item = (page: NavPage, depth = 0) => {
     if (!page.children) {
       return link(page, depth);
@@ -373,15 +394,34 @@ export function Sidebar({ pathname }: Props) {
       <nav aria-label="Pages">
         {main.map((page) => item(page))}
 
-        {admin.length > 0 ? (
-          <>
-            <Divider $collapsed={collapsed}>
-              <DownOutlined />
-              {collapsed ? null : <span>Administration</span>}
-            </Divider>
-            {admin.map((page) => item(page, 1))}
-          </>
-        ) : null}
+        {admin.map((page) => {
+          // The divider stands in for the group's own row: closed until
+          // opened, or until one of its pages is the current one.
+          const isOpen = open.has(page.path);
+          const listId = `nav-group${page.path.replace(/\//g, '-')}`;
+          return (
+            <div key={page.path}>
+              <Divider
+                type="button"
+                title="Administration"
+                aria-expanded={isOpen}
+                aria-controls={listId}
+                data-testid={listId}
+                onClick={() => toggle(page.path)}
+                $collapsed={collapsed}
+                $current={trail[0] === page}
+              >
+                <DownOutlined />
+                {collapsed ? null : <span>Administration</span>}
+              </Divider>
+              {isOpen ? (
+                <div id={listId} role="group" aria-label="Administration">
+                  {(page.children ?? [page]).map((child) => link(child, 1))}
+                </div>
+              ) : null}
+            </div>
+          );
+        })}
       </nav>
     </Aside>
   );
