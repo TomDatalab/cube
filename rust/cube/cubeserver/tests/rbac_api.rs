@@ -3195,6 +3195,15 @@ db_test!(
         assert_eq!(status, StatusCode::OK, "{read}");
         assert_eq!(read["content"], "{\"a\":1}");
         assert_eq!(read["name"], "p");
+        assert_eq!(read["canWrite"], json!(false), "a viewer reads only");
+        let (_, mine) = send(&env.router, Method::GET, &path, Some(&d.s.caio), None).await;
+        assert_eq!(mine["canWrite"], json!(true), "{mine}");
+        let list_path = format!("/cube/v1/workspaces/{w1}/objects");
+        let (_, list) = send(&env.router, Method::GET, &list_path, Some(&d.s.bia), None).await;
+        assert_eq!(list["canWrite"], json!(false), "{list}");
+        assert_eq!(list["objects"][0]["canWrite"], json!(false), "{list}");
+        let (_, list) = send(&env.router, Method::GET, &list_path, Some(&d.s.caio), None).await;
+        assert_eq!(list["canWrite"], json!(true), "{list}");
 
         let update = json!({ "content": "{\"a\":2}", "version": 1 });
         let (status, _) = send(

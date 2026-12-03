@@ -246,8 +246,17 @@ pub async fn list(
         .objects_of_workspace(ws.id, params.r#type.as_deref())
         .await
         .map_err(store_failed)?;
-    let objects: Vec<Value> = objects.iter().map(|o| Value::Object(metadata(o))).collect();
-    Ok(Json(json!({ "objects": objects })))
+    // Whether the caller may write here, so a client can open them read-only.
+    let can_write = rbac.check(&workspace_ref(ws.id), "write_objects", user).await?;
+    let objects: Vec<Value> = objects
+        .iter()
+        .map(|o| {
+            let mut map = metadata(o);
+            map.insert("canWrite".into(), json!(can_write));
+            Value::Object(map)
+        })
+        .collect();
+    Ok(Json(json!({ "objects": objects, "canWrite": can_write })))
 }
 
 /// `GET /v1/objects/{id}`: `read`. With `Accept` naming the object's content
@@ -279,7 +288,11 @@ pub async fn get(
                 .into_response());
         }
     }
-    Ok(Json(with_content(object)).into_response())
+    let (rbac, user) = caller(&state, &ctx)?;
+    let can_write = rbac.check(&object_ref(object.id), "write", user).await?;
+    let mut body = with_content(object);
+    body["canWrite"] = json!(can_write);
+    Ok(Json(body).into_response())
 }
 
 /// `PUT /v1/objects/{id}`: `write`. 409 unless `version` is the current one.
