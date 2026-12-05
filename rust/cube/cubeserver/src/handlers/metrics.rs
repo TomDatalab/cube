@@ -24,17 +24,14 @@ pub async fn snapshot(axum::extract::Query(q): axum::extract::Query<Since>) -> i
     Json(metrics::global().snapshot_since(q.since))
 }
 
-/// Records the request's route, status and latency. The Dashboard's own
-/// polling is left out, so watching does not change what is watched.
+/// Records the request's route, status and latency, the Server Monitor's
+/// own polling included: it is an API request like the others.
 pub async fn record(request: Request, next: Next) -> Response {
     let route = request
         .extensions()
         .get::<MatchedPath>()
         .map(|p| p.as_str().to_string())
         .unwrap_or_else(|| "static".to_string());
-    if route == PATH {
-        return next.run(request).await;
-    }
     let m = metrics::global();
     let started = Instant::now();
     m.begin();

@@ -82,7 +82,7 @@ describe('DashboardPage', () => {
     await render();
     const notes = [...host.querySelectorAll('[data-testid="no-requests"]')].map((n) => n.textContent);
     expect(notes).toHaveLength(3);
-    expect(notes[0]).toContain("Monitor's own polling is not counted");
+    expect(notes[0]).toBe('No API requests in the window');
   });
 
   it('switches the window', async () => {

@@ -655,7 +655,7 @@ async fn connectors_needs_a_token_and_the_meta_scope() {
 }
 
 #[tokio::test]
-async fn metrics_record_requests_and_leave_out_their_own_route() {
+async fn metrics_record_every_request_their_own_included() {
     let a = || app(Arc::new(UnimplementedQueryService), Arc::new(AlwaysHealthy));
 
     let (status, _) = call(a(), get("/cube-system/v1/metrics", None)).await;
@@ -676,5 +676,6 @@ async fn metrics_record_requests_and_leave_out_their_own_route() {
     assert!(!body["samples"].as_array().unwrap().is_empty());
     let routes: Vec<&str> = body["routes"].as_array().unwrap().iter().map(|r| r["route"].as_str().unwrap()).collect();
     assert!(routes.contains(&"/livez"), "{routes:?}");
-    assert!(!routes.contains(&"/cube-system/v1/metrics"), "{routes:?}");
+    // The Server Monitor's own polling counts like any other request.
+    assert!(routes.contains(&"/cube-system/v1/metrics"), "{routes:?}");
 }

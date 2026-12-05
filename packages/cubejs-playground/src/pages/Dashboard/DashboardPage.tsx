@@ -41,9 +41,8 @@ const clockLabel = (ts: any) => formatClock(Number(ts));
 // The ticks fall on whole minutes: HH:MM; in the last minute, every 15 s: HH:MM:SS.
 const minuteLabel = (ts: any) => formatClock(Number(ts)).slice(0, 5);
 const secondLabel = (ts: any) => formatClock(Number(ts));
-// Said where the requests would be drawn when there are none: the Monitor's own
-// polling is not counted, so a server nobody else uses has none.
-const NO_REQUESTS = 'No API requests in the window (the Monitor\'s own polling is not counted)';
+// Said where the requests would be drawn when there are none.
+const NO_REQUESTS = 'No API requests in the window';
 function Quiet() {
   return <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:px-4 tw:text-center tw:text-sm" data-testid="no-requests">{NO_REQUESTS}</div>;
 }
