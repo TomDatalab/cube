@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A folder with files going both ways: a file server. -->
+  <path d="M5 13C5 11.3 6.3 10 8 10H18L22 14H40C41.7 14 43 15.3 43 17V36C43 37.7 41.7 39 40 39H8C6.3 39 5 37.7 5 36V13Z" fill="#5B8DEF"/>
+  <path d="M17 22V33M13 29L17 33L21 29" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M31 33V22M27 26L31 22L35 26" stroke="#FFFFFF" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

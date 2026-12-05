@@ -34,6 +34,11 @@ url = "2"
 # BigQuery / Snowflake service-account JWTs (RS256, `ring` backend — no OpenSSL)
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 sha2 = "0.10"
+# FTP / FTPS (tokio, rustls with ring: no OpenSSL)
+suppaftp = { version = "13", default-features = false, features = ["tokio", "tokio-rustls-ring"], optional = true }
+# SFTP: SSH in pure Rust (no aws-lc, no OpenSSL) and its SFTP subsystem
+russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-dh", "key-rsa", "key-ecdsa", "key-encryption", "hash-sha1"], optional = true }
+russh-sftp = { version = "2", optional = true }
 # Azure Storage Shared Key (HMAC-SHA256)
 hmac = { version = "0.12", optional = true }
 
@@ -109,7 +114,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo",
+    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -141,6 +146,16 @@ googleads = ["api"]
 linkedin = ["api"]
 tiktok = ["api"]
 criteo = ["api"]
+# Files of a server folder, a URL, FTP, SFTP, Google Drive, OneDrive,
+# SharePoint or Kaggle as tables (`files`), read by DuckDB.
+files = ["api", "dep:zip"]
+excel = ["files"]
+ftp = ["files", "dep:suppaftp", "dep:tokio-rustls"]
+sftp = ["files", "dep:russh", "dep:russh-sftp"]
+gdrive = ["files"]
+msgraph = ["files"]
+kaggle = ["files"]
+huggingface = ["files"]
 gbp = ["api"]
 threads = ["api"]
 whatsapp = ["api"]

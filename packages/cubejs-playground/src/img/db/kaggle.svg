@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A k on light blue: a dataset community. -->
+  <rect x="4" y="4" width="40" height="40" rx="10" fill="#20BEFF"/>
+  <path d="M17 11V37" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round"/>
+  <path d="M33 13L20 25.5L33 37" stroke="#FFFFFF" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A workbook: a sheet's grid and an X. -->
+  <rect x="14" y="6" width="28" height="36" rx="3" fill="#E7F3EC"/>
+  <path d="M20 14H38M20 21H38M20 28H38M20 35H38M29 9V40" stroke="#21A366" stroke-width="2"/>
+  <rect x="5" y="12" width="20" height="24" rx="3" fill="#107C41"/>
+  <path d="M10 17L20 31M20 17L10 31" stroke="#FFFFFF" stroke-width="3" stroke-linecap="round"/>
+</svg>

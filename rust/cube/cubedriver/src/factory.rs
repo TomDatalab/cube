@@ -48,6 +48,29 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "ozone",
     // Ceph's RADOS Gateway (its S3 API): the MinIO driver.
     "ceph",
+    // Workbooks, CSV, Parquet and JSON in a server folder or at a URL
+    // (`files::local`).
+    "excel",
+    // An FTP or SFTP server's files: each file a table, or each folder
+    // (`*folders`) (`files::ftp`, `files::sftp`).
+    "ftp",
+    "ftpfolders",
+    "sftp",
+    "sftpfolders",
+    // Google Drive (each file or each folder a table), Google Sheets (each
+    // sheet), OneDrive and SharePoint (Microsoft Graph), Kaggle datasets
+    // (`files::gdrive`, `files::msgraph`, `files::kaggle`).
+    "gdrive",
+    "gdrivefolders",
+    "gsheets",
+    "onedrive",
+    "onedrivefolders",
+    "sharepoint",
+    "sharepointfolders",
+    "kaggle",
+    // Hugging Face datasets, each config and split a table
+    // (`files::huggingface`).
+    "huggingface",
     // An Azure Storage Account's containers and file shares, listed only
     // (`azure_storage`).
     "azurestorage",
@@ -156,6 +179,34 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "ceph",
     #[cfg(feature = "azurestorage")]
     "azurestorage",
+    #[cfg(feature = "excel")]
+    "excel",
+    #[cfg(feature = "ftp")]
+    "ftp",
+    #[cfg(feature = "ftp")]
+    "ftpfolders",
+    #[cfg(feature = "sftp")]
+    "sftp",
+    #[cfg(feature = "sftp")]
+    "sftpfolders",
+    #[cfg(feature = "gdrive")]
+    "gdrive",
+    #[cfg(feature = "gdrive")]
+    "gdrivefolders",
+    #[cfg(feature = "gdrive")]
+    "gsheets",
+    #[cfg(feature = "msgraph")]
+    "onedrive",
+    #[cfg(feature = "msgraph")]
+    "onedrivefolders",
+    #[cfg(feature = "msgraph")]
+    "sharepoint",
+    #[cfg(feature = "msgraph")]
+    "sharepointfolders",
+    #[cfg(feature = "kaggle")]
+    "kaggle",
+    #[cfg(feature = "huggingface")]
+    "huggingface",
     #[cfg(feature = "ga4")]
     "ga4",
     #[cfg(feature = "youtube")]
@@ -396,6 +447,55 @@ impl DriverFactory {
                     crate::minio::MinioConfig::from_env_source_as(config, env, flavor)?,
                 )?))
             }
+            #[cfg(feature = "excel")]
+            "excel" => {
+                let remote = crate::files::local::LocalRemote::new(
+                    crate::files::local::LocalConfig::from_env_source(&config, env)?,
+                )?;
+                let options = crate::files::FilesOptions::from_env("excel", crate::files::Layout::Files, env)?;
+                Ok(Arc::new(crate::files::FilesDriver::new(config, Arc::new(remote), options)?))
+            }
+            #[cfg(feature = "ftp")]
+            "ftp" | "ftpfolders" => {
+                let remote = crate::files::ftp::FtpRemote::new(crate::files::ftp::FtpConfig::from_env_source(&config, env)?);
+                files_driver(config, remote, "ftp", db_type, env)
+            }
+            #[cfg(feature = "sftp")]
+            "sftp" | "sftpfolders" => {
+                let remote = crate::files::sftp::SftpRemote::new(crate::files::sftp::SftpConfig::from_env_source(&config, env)?);
+                files_driver(config, remote, "sftp", db_type, env)
+            }
+            #[cfg(feature = "gdrive")]
+            "gdrive" | "gdrivefolders" => {
+                let remote = crate::files::gdrive::DriveRemote::new(crate::files::gdrive::DriveConfig::drive(&config, env)?);
+                files_driver(config, remote, "gdrive", db_type, env)
+            }
+            #[cfg(feature = "gdrive")]
+            "gsheets" => {
+                let remote = crate::files::gdrive::DriveRemote::new(crate::files::gdrive::DriveConfig::sheets(&config, env)?);
+                files_driver(config, remote, "gsheets", db_type, env)
+            }
+            #[cfg(feature = "msgraph")]
+            "onedrive" | "onedrivefolders" => {
+                let remote = crate::files::msgraph::GraphRemote::new(crate::files::msgraph::GraphConfig::onedrive(&config, env)?);
+                files_driver(config, remote, "onedrive", db_type, env)
+            }
+            #[cfg(feature = "msgraph")]
+            "sharepoint" | "sharepointfolders" => {
+                let remote = crate::files::msgraph::GraphRemote::new(crate::files::msgraph::GraphConfig::sharepoint(&config, env)?);
+                files_driver(config, remote, "sharepoint", db_type, env)
+            }
+            #[cfg(feature = "kaggle")]
+            "kaggle" => {
+                let remote = crate::files::kaggle::KaggleRemote::new(crate::files::kaggle::KaggleConfig::from_env_source(&config, env)?);
+                files_driver(config, remote, "kaggle", db_type, env)
+            }
+            #[cfg(feature = "huggingface")]
+            "huggingface" => {
+                let remote = crate::files::huggingface::HfRemote::new(crate::files::huggingface::HfConfig::from_env_source(&config, env)?);
+                // Each config and split is a folder of shards: one table.
+                files_driver(config, remote, "huggingface", "huggingfacefolders", env)
+            }
             #[cfg(feature = "azurestorage")]
             "azurestorage" => Ok(Arc::new(crate::azure_storage::AzureStorageDriver::new(
                 crate::azure_storage::AzureStorageConfig::from_env_source(config, env)?,
@@ -508,6 +608,25 @@ impl DriverFactory {
     }
 }
 
+/// A [`crate::files::FilesDriver`] over `remote`: each folder a table when
+/// `db_type` ends in `folders`, each file else; the tables in `schema`.
+#[cfg(feature = "files")]
+fn files_driver(
+    config: DriverConfig,
+    remote: impl crate::files::Remote,
+    schema: &'static str,
+    db_type: &str,
+    env: &dyn EnvSource,
+) -> Result<Arc<dyn Driver>> {
+    let layout = if db_type.ends_with("folders") {
+        crate::files::Layout::Folders
+    } else {
+        crate::files::Layout::Files
+    };
+    let options = crate::files::FilesOptions::from_env(schema, layout, env)?;
+    Ok(Arc::new(crate::files::FilesDriver::new(config, Arc::new(remote), options)?))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,6 +716,20 @@ mod tests {
         ("linkedin", "CUBEJS_DB_LINKEDIN_ACCESS_TOKEN"),
         ("tiktok", "CUBEJS_DB_TIKTOK_ADVERTISER_IDS"),
         ("criteo", "CUBEJS_DB_CRITEO_CLIENT_ID"),
+        ("excel", "CUBEJS_DB_EXCEL_PATH"),
+        ("ftp", "CUBEJS_DB_HOST"),
+        ("ftpfolders", "CUBEJS_DB_HOST"),
+        ("sftp", "CUBEJS_DB_HOST"),
+        ("sftpfolders", "CUBEJS_DB_HOST"),
+        ("gdrive", "CUBEJS_DB_GDRIVE_CREDENTIALS"),
+        ("gdrivefolders", "CUBEJS_DB_GDRIVE_CREDENTIALS"),
+        ("gsheets", "CUBEJS_DB_GSHEETS_CREDENTIALS"),
+        ("onedrive", "CUBEJS_DB_MS_TENANT_ID"),
+        ("onedrivefolders", "CUBEJS_DB_MS_TENANT_ID"),
+        ("sharepoint", "CUBEJS_DB_MS_TENANT_ID"),
+        ("sharepointfolders", "CUBEJS_DB_MS_TENANT_ID"),
+        ("kaggle", "CUBEJS_DB_KAGGLE_USERNAME"),
+        ("huggingface", "CUBEJS_DB_HF_DATASETS"),
         ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
         ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
         ("whatsapp", "CUBEJS_DB_WHATSAPP_ACCESS_TOKEN"),

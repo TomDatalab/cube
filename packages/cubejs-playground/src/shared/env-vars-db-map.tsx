@@ -22,6 +22,15 @@ import logoOzone from '../img/db/ozone.svg';
 import logoAzureStorage from '../img/db/azurestorage.svg';
 import logoCeph from '../img/db/ceph.svg';
 import logoCriteo from '../img/db/criteo.svg';
+import logoExcel from '../img/db/excel.svg';
+import logoFtp from '../img/db/ftp.svg';
+import logoSftp from '../img/db/sftp.svg';
+import logoGdrive from '../img/db/gdrive.svg';
+import logoGsheets from '../img/db/gsheets.svg';
+import logoOnedrive from '../img/db/onedrive.svg';
+import logoSharepoint from '../img/db/sharepoint.svg';
+import logoKaggle from '../img/db/kaggle.svg';
+import logoHuggingface from '../img/db/huggingface.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
@@ -267,6 +276,218 @@ MinIO. Use the access and secret keys of a gateway user (<code>radosgw-admin use
       { env: 'CUBEJS_DB_USER', title: 'Access Key' },
       { env: 'CUBEJS_DB_PASS', title: 'Secret Key' },
       { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Excel',
+        driver: 'excel',
+        logo: logoExcel,
+        instructions: `
+Workbooks, CSV, Parquet and JSON files in the server's files folder (<code>CUBEJS_FILES_LOCAL_ROOT</code>) or at http(s) URLs.
+Each sheet of a workbook is a table. Paths outside the files folder and URLs to the server's own network are refused.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_EXCEL_PATH', title: 'Files, folders or URLs (comma-separated)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'FTP — files as tables',
+        driver: 'ftp',
+        logo: logoFtp,
+        instructions: `
+An FTP server's files under a folder (and its subfolders). Use SSL for explicit FTPS.
+Each file is a table. Reads CSV, TSV, Parquet, JSON and Excel files (each sheet of a workbook is a table).
+    `,
+      },
+      {
+        title: 'FTP — folders as tables',
+        driver: 'ftpfolders',
+        logo: logoFtp,
+        instructions: `
+An FTP server's files under a folder (and its subfolders). Use SSL for explicit FTPS.
+Each folder is a table: the rows of every file of its most common format in it, together by column name.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Host' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (21)' },
+      { env: 'CUBEJS_DB_USER', title: 'User (anonymous)' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_FTP_PATH', title: 'Folder (the login folder by default)' },
+      { env: 'CUBEJS_DB_SSL', title: 'Use FTPS (true/false)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'SFTP — files as tables',
+        driver: 'sftp',
+        logo: logoSftp,
+        instructions: `
+An SSH server's files under a folder (and its subfolders), with a password or a private key. Pin the server's key with its SHA-256 fingerprint.
+Each file is a table. Reads CSV, TSV, Parquet, JSON and Excel files (each sheet of a workbook is a table).
+    `,
+      },
+      {
+        title: 'SFTP — folders as tables',
+        driver: 'sftpfolders',
+        logo: logoSftp,
+        instructions: `
+An SSH server's files under a folder (and its subfolders), with a password or a private key. Pin the server's key with its SHA-256 fingerprint.
+Each folder is a table: the rows of every file of its most common format in it, together by column name.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Host' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (22)' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_SFTP_PRIVATE_KEY', title: 'Private key (instead of the password)' },
+      { env: 'CUBEJS_DB_SFTP_PASSPHRASE', title: 'Private key passphrase' },
+      { env: 'CUBEJS_DB_SFTP_PATH', title: 'Folder (the login folder by default)' },
+      { env: 'CUBEJS_DB_SFTP_HOST_KEY', title: 'Server key fingerprint (SHA256:…)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Drive — files as tables',
+        driver: 'gdrive',
+        logo: logoGdrive,
+        instructions: `
+A Google Drive folder (and its subfolders), read with a service account: share the folder with its e-mail. Google Sheets spreadsheets in it are read as workbooks.
+Each file is a table. Reads CSV, TSV, Parquet, JSON and Excel files (each sheet of a workbook is a table).
+    `,
+      },
+      {
+        title: 'Google Drive — folders as tables',
+        driver: 'gdrivefolders',
+        logo: logoGdrive,
+        instructions: `
+A Google Drive folder (and its subfolders), read with a service account: share the folder with its e-mail. Google Sheets spreadsheets in it are read as workbooks.
+Each folder is a table: the rows of every file of its most common format in it, together by column name.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GDRIVE_CREDENTIALS', title: 'Service account JSON key' },
+      { env: 'CUBEJS_DB_GDRIVE_FOLDER_ID', title: 'Folder ID or URL' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Google Sheets',
+        driver: 'gsheets',
+        logo: logoGsheets,
+        instructions: `
+Google Sheets spreadsheets, each sheet a table, read with a service account: share each spreadsheet with its e-mail.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GSHEETS_CREDENTIALS', title: 'Service account JSON key' },
+      { env: 'CUBEJS_DB_GSHEETS_SPREADSHEET_IDS', title: 'Spreadsheet IDs or URLs (comma-separated)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'OneDrive — files as tables',
+        driver: 'onedrive',
+        logo: logoOnedrive,
+        instructions: `
+A user's OneDrive folder, through Microsoft Graph with an app registration that has the Files.Read.All application permission (admin consent).
+Each file is a table. Reads CSV, TSV, Parquet, JSON and Excel files (each sheet of a workbook is a table).
+    `,
+      },
+      {
+        title: 'OneDrive — folders as tables',
+        driver: 'onedrivefolders',
+        logo: logoOnedrive,
+        instructions: `
+A user's OneDrive folder, through Microsoft Graph with an app registration that has the Files.Read.All application permission (admin consent).
+Each folder is a table: the rows of every file of its most common format in it, together by column name.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_MS_TENANT_ID', title: 'Tenant ID' },
+      { env: 'CUBEJS_DB_MS_CLIENT_ID', title: 'Client ID' },
+      { env: 'CUBEJS_DB_MS_CLIENT_SECRET', title: 'Client secret' },
+      { env: 'CUBEJS_DB_ONEDRIVE_USER', title: 'User (e-mail or ID)' },
+      { env: 'CUBEJS_DB_MS_PATH', title: 'Folder (the top by default)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'SharePoint — files as tables',
+        driver: 'sharepoint',
+        logo: logoSharepoint,
+        instructions: `
+A SharePoint document library's folder, through Microsoft Graph with an app registration that has the Sites.Read.All application permission (admin consent).
+Each file is a table. Reads CSV, TSV, Parquet, JSON and Excel files (each sheet of a workbook is a table).
+    `,
+      },
+      {
+        title: 'SharePoint — folders as tables',
+        driver: 'sharepointfolders',
+        logo: logoSharepoint,
+        instructions: `
+A SharePoint document library's folder, through Microsoft Graph with an app registration that has the Sites.Read.All application permission (admin consent).
+Each folder is a table: the rows of every file of its most common format in it, together by column name.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_MS_TENANT_ID', title: 'Tenant ID' },
+      { env: 'CUBEJS_DB_MS_CLIENT_ID', title: 'Client ID' },
+      { env: 'CUBEJS_DB_MS_CLIENT_SECRET', title: 'Client secret' },
+      { env: 'CUBEJS_DB_SHAREPOINT_SITE_URL', title: 'Site URL (https://tenant.sharepoint.com/sites/site)' },
+      { env: 'CUBEJS_DB_SHAREPOINT_LIBRARY', title: 'Document library (Documents)' },
+      { env: 'CUBEJS_DB_MS_PATH', title: 'Folder (the top by default)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Kaggle',
+        driver: 'kaggle',
+        logo: logoKaggle,
+        instructions: `
+The files of Kaggle datasets, each a table (<code>dataset_file</code>). Use the username and key of your kaggle.json (Settings › API › Create New Token).
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_KAGGLE_USERNAME', title: 'Username' },
+      { env: 'CUBEJS_DB_KAGGLE_KEY', title: 'API key' },
+      { env: 'CUBEJS_DB_KAGGLE_DATASETS', title: 'Datasets (owner/dataset or URLs, comma-separated)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Hugging Face',
+        driver: 'huggingface',
+        logo: logoHuggingface,
+        instructions: `
+Hugging Face Hub datasets, each config and split a table (<code>dataset_config_split</code>), from the Parquet files the Hub makes of every dataset. A token reads private or gated datasets.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HF_DATASETS', title: 'Datasets (owner/dataset or URLs, comma-separated)' },
+      { env: 'CUBEJS_DB_HF_TOKEN', title: 'Access token (optional)' },
     ],
   },
   {

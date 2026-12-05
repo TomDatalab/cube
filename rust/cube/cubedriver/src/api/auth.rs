@@ -121,6 +121,8 @@ pub struct RefreshTokenProvider {
     service: &'static str,
     /// The `client_credentials` grant instead (no refresh token).
     client_credentials: bool,
+    /// The `scope` the token is asked for (Microsoft's `.default`).
+    scope: Option<String>,
     cached: Mutex<Option<Cached>>,
 }
 
@@ -149,6 +151,7 @@ impl RefreshTokenProvider {
             client,
             service: "Google",
             client_credentials: false,
+            scope: None,
             cached: Mutex::new(None),
         }
     }
@@ -167,6 +170,13 @@ impl RefreshTokenProvider {
         }
     }
 
+    /// Asks for `scope` too (Microsoft identity platform's
+    /// `https://graph.microsoft.com/.default`).
+    pub fn with_scope(mut self, scope: impl Into<String>) -> Self {
+        self.scope = Some(scope.into());
+        self
+    }
+
     /// Names `service` (`LinkedIn`) instead of Google in its errors.
     pub fn with_service(mut self, service: &'static str) -> Self {
         self.service = service;
@@ -182,7 +192,7 @@ impl RefreshTokenProvider {
                 return Ok(token.token.clone());
             }
         }
-        let form: Vec<(&str, &str)> = if self.client_credentials {
+        let mut form: Vec<(&str, &str)> = if self.client_credentials {
             vec![
                 ("client_id", self.client_id.as_str()),
                 ("client_secret", self.client_secret.as_str()),
@@ -196,6 +206,9 @@ impl RefreshTokenProvider {
                 ("grant_type", "refresh_token"),
             ]
         };
+        if let Some(scope) = &self.scope {
+            form.push(("scope", scope.as_str()));
+        }
         let response = self
             .client
             .post(&self.token_url)

@@ -120,7 +120,7 @@ pub enum Dialect {
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 50] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 64] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -157,6 +157,21 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 50] = [
     ("ceph", Dialect::DuckDb),
     // Criteo statistics, as Parquet read by DuckDB.
     ("criteo", Dialect::DuckDb),
+    // Files read by DuckDB.
+    ("excel", Dialect::DuckDb),
+    ("ftp", Dialect::DuckDb),
+    ("ftpfolders", Dialect::DuckDb),
+    ("sftp", Dialect::DuckDb),
+    ("sftpfolders", Dialect::DuckDb),
+    ("gdrive", Dialect::DuckDb),
+    ("gdrivefolders", Dialect::DuckDb),
+    ("gsheets", Dialect::DuckDb),
+    ("onedrive", Dialect::DuckDb),
+    ("onedrivefolders", Dialect::DuckDb),
+    ("sharepoint", Dialect::DuckDb),
+    ("sharepointfolders", Dialect::DuckDb),
+    ("kaggle", Dialect::DuckDb),
+    ("huggingface", Dialect::DuckDb),
     // An Azure Storage Account is only listed; it runs no queries.
     ("azurestorage", Dialect::DuckDb),
     // Google Analytics 4 reports, as Parquet read by DuckDB.

@@ -10,6 +10,7 @@ const CONNECTORS = [
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
   'threads', 'whatsapp', 'pinterest', 'microsoftads', 'sofiadb', 's3', 'ozone', 'azurestorage', 'ceph', 'criteo',
+  'excel', 'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'gdrive', 'gdrivefolders', 'gsheets', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders', 'kaggle', 'huggingface',
 ];
 
 describe('connector logos', () => {
@@ -33,6 +34,10 @@ describe('connector logos', () => {
     expect(envs('azurestorage')).toEqual(['CUBEJS_DB_USER', 'CUBEJS_DB_PASS', 'CUBEJS_DB_AZURE_SAS_TOKEN', 'CUBEJS_DB_NAME']);
     expect(db('azurestorage').instructions).toContain('runs no queries');
     expect(envs('ceph')).toEqual(expect.arrayContaining(['CUBEJS_DB_HOST', 'CUBEJS_DB_PORT', 'CUBEJS_DB_NAME']));
+    expect(envs('sftpfolders')).toEqual(envs('sftp'));
+    expect(db('ftpfolders').title).toBe('FTP — folders as tables');
+    expect(envs('gsheets')).toContain('CUBEJS_DB_GSHEETS_SPREADSHEET_IDS');
+    expect(envs('sharepoint')).toContain('CUBEJS_DB_SHAREPOINT_SITE_URL');
     expect(envs('criteo')).toEqual(expect.arrayContaining(['CUBEJS_DB_CRITEO_CLIENT_ID', 'CUBEJS_DB_CRITEO_CLIENT_SECRET', 'CUBEJS_DB_CRITEO_ADVERTISER_IDS']));
   });
 
