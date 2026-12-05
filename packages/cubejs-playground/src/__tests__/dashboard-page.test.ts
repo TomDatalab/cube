@@ -17,6 +17,7 @@ const sample = (ts: number) => ({
   ts, rps: 2, s2xx: 10, s3xx: 0, s4xx: 0, s5xx: 0, p50: 3, p95: 12, p99: 20, max: 30, inFlight: 1,
   procCpu: 4.5, hostCpu: 10, rssBytes: 50 * 1048576, memUsed: 2 * 1073741824, memTotal: 8 * 1073741824,
   load1: 0.5, load5: 0.4, load15: 0.3, threads: 20, openFiles: 40, diskUsed: 10, diskTotal: 100,
+  cores: [12, 40], netRxBps: 2048, netTxBps: 1024, netRxPps: 20, netTxPps: 10, requests: { '/cube/v1/load': 3 },
 });
 
 const respond = (status: number, body: any) => Promise.resolve({ ok: status < 400, status, json: () => Promise.resolve(body) });
@@ -65,7 +66,12 @@ describe('DashboardPage', () => {
     expect(kpis[3]).toContain('4.5%');
     expect(kpis[4]).toContain('50.0 MB');
     expect(kpis[5]).toContain('1h 2m');
-    expect(host.querySelectorAll('[data-testid="dashboard-chart"]')).toHaveLength(8);
+    expect(host.querySelectorAll('[data-testid="dashboard-chart"]')).toHaveLength(12);
+    const text = host.textContent || '';
+    ['Requests per second, by API', 'Requests by API in the window', 'CPU by core', 'Network'].forEach((title) => expect(text).toContain(title));
+    // It opens on the last minute.
+    const pressed = [...host.querySelectorAll('button[aria-pressed="true"]')].map((b) => b.textContent);
+    expect(pressed).toEqual(['1 min']);
   });
 
   it('switches the window', async () => {

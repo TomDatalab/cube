@@ -6,7 +6,8 @@ export const METRICS_PATH = '/cube-system/v1/metrics';
 // the samples it has not seen (`?since=`).
 export const POLL_MS = 1000;
 export const KEEP_MS = 60 * 60 * 1000;
-export const WINDOWS = [5, 15, 60] as const;
+// The first one is the default: the last minute, second by second.
+export const WINDOWS = [1, 5, 15, 60] as const;
 export type WindowMinutes = (typeof WINDOWS)[number];
 
 export type Sample = {
@@ -33,6 +34,15 @@ export type Sample = {
   openFiles: number | null;
   diskUsed: number | null;
   diskTotal: number | null;
+  /** Busy % of each core; servers before it leave these out. */
+  cores?: number[] | null;
+  /** Network, all interfaces but loopback: bytes and packets per second. */
+  netRxBps?: number | null;
+  netTxBps?: number | null;
+  netRxPps?: number | null;
+  netTxPps?: number | null;
+  /** Requests in the sample by route; left out when there were none. */
+  requests?: Record<string, number>;
 };
 
 export type RouteStat = { route: string; count: number; avgMs: number; maxMs: number; errors: number };
@@ -74,7 +84,7 @@ export function streamDomain(minutes: number, nowMs: number, intervalSeconds: nu
   return [end - minutes * 60_000, end];
 }
 
-const TICK_MINUTES: Record<WindowMinutes, number> = { 5: 1, 15: 3, 60: 10 };
+const TICK_MINUTES: Record<WindowMinutes, number> = { 1: 0.25, 5: 1, 15: 3, 60: 10 };
 
 /** The time axis' ticks: round minutes, so a label keeps its text as it slides. */
 export function streamTicks([from, to]: [number, number], minutes: WindowMinutes): number[] {
@@ -154,4 +164,55 @@ export function mergeSnapshot(prev: MetricsSnapshot | null, next: MetricsSnapsho
 export function metricsUrl(prev: MetricsSnapshot | null): string {
   const last = prev?.samples.length ? prev.samples[prev.samples.length - 1].ts : null;
   return last == null ? METRICS_PATH : `${METRICS_PATH}?since=${last}`;
+}
+
+export type RouteCount = { route: string; count: number };
+
+/** Requests of the window by route, most first. */
+export function requestsByRoute(samples: Sample[]): RouteCount[] {
+  const counts = new Map<string, number>();
+  samples.forEach((s) => Object.entries(s.requests || {}).forEach(([route, n]) => counts.set(route, (counts.get(route) || 0) + n)));
+  return [...counts.entries()]
+    .map(([route, count]) => ({ route, count }))
+    .sort((a, b) => b.count - a.count || a.route.localeCompare(b.route));
+}
+
+export const OTHER_ROUTES = 'Other';
+
+/** Requests per second of the `top` routes, and of the rest as `OTHER_ROUTES`, sample by sample. */
+export function routeSeries(samples: Sample[], top: string[], secs: number): Record<string, number>[] {
+  const per = Math.max(secs, 1e-3);
+  return samples.map((s) => {
+    const row: Record<string, number> = { ts: s.ts };
+    let other = 0;
+    top.forEach((r) => { row[r] = 0; });
+    Object.entries(s.requests || {}).forEach(([route, n]) => {
+      if (top.includes(route)) row[route] = n / per;
+      else other += n;
+    });
+    row[OTHER_ROUTES] = other / per;
+    return row;
+  });
+}
+
+export type CoreUsage = { core: string; now: number | null; avg: number | null };
+
+/** Each core's busy % at the last sample and on average over the window. */
+export function coreUsage(samples: Sample[]): CoreUsage[] {
+  const withCores = samples.filter((s) => Array.isArray(s.cores) && s.cores.length);
+  const last = withCores[withCores.length - 1]?.cores;
+  if (!last) return [];
+  return last.map((now, i) => {
+    const values = withCores.map((s) => s.cores![i]).filter(known);
+    return {
+      core: `cpu${i}`,
+      now: known(now) ? now : null,
+      avg: values.length ? values.reduce((a, b) => a + b, 0) / values.length : null,
+    };
+  });
+}
+
+/** Bytes per second as KB/s, MB/s… */
+export function formatRate(v: number | null | undefined): string {
+  return known(v) ? `${formatBytes(v)}/s` : MISSING;
 }

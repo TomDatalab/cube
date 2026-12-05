@@ -22,9 +22,9 @@ import { authHeaders } from '../../shared/auth';
 import { apiFetch } from '../../shared/helpers';
 import { Content, Header } from '../components/Ui';
 import {
-  formatBytes, formatClock, formatMs, formatNumber, formatPercent, formatUptime,
-  mergeSnapshot, metricsUrl, MetricsSnapshot, POLL_MS, STREAM_MS, streamDomain, streamSamples, streamTicks, summarize,
-  WindowMinutes, WINDOWS, windowSamples,
+  coreUsage, formatBytes, formatClock, formatMs, formatNumber, formatPercent, formatRate, formatUptime,
+  mergeSnapshot, metricsUrl, MetricsSnapshot, OTHER_ROUTES, POLL_MS, requestsByRoute, routeSeries, STREAM_MS, streamDomain,
+  streamSamples, streamTicks, summarize, WindowMinutes, WINDOWS, windowSamples,
 } from './metrics';
 
 
@@ -38,8 +38,11 @@ const TOOLTIP_STYLE = {
   fontSize: 12,
 };
 const clockLabel = (ts: any) => formatClock(Number(ts));
-// The ticks fall on whole minutes: HH:MM.
+// The ticks fall on whole minutes: HH:MM; in the last minute, every 15 s: HH:MM:SS.
 const minuteLabel = (ts: any) => formatClock(Number(ts)).slice(0, 5);
+const secondLabel = (ts: any) => formatClock(Number(ts));
+// The busiest routes drawn on their own over time; the others add up as one.
+const TOP_ROUTES = 5;
 // A series over time: each point is its sample (`ts`) and slides to where the
 // moving window puts it, at a steady pace that ends as the next one arrives.
 // `isAnimationActive` stays 'auto', so reduced motion turns it off.
@@ -124,7 +127,7 @@ function ChartCard({ title, children, className }: { title: string; children: Re
 }
 
 /** The window's time axis; what falls outside it (the padding samples) is clipped. */
-function timeAxis(domain: [number, number], ticks: number[]) {
+function timeAxis(domain: [number, number], ticks: number[], minutes: WindowMinutes) {
   return (
     <XAxis
       dataKey="ts"
@@ -134,7 +137,7 @@ function timeAxis(domain: [number, number], ticks: number[]) {
       allowDataOverflow
       ticks={ticks}
       interval={0}
-      tickFormatter={minuteLabel}
+      tickFormatter={minutes === 1 ? secondLabel : minuteLabel}
       {...AXIS}
     />
   );
@@ -149,7 +152,7 @@ export function DashboardPage() {
     [surface]
   );
   const { data, error } = useMetrics();
-  const [minutes, setMinutes] = useState<WindowMinutes>(15);
+  const [minutes, setMinutes] = useState<WindowMinutes>(WINDOWS[0]);
 
   const secs = data?.intervalSeconds || 5;
   const now = data?.samples.length ? data.samples[data.samples.length - 1].ts : Date.now();
@@ -165,6 +168,11 @@ export function DashboardPage() {
   const domain = useMemo(() => streamDomain(minutes, now, secs), [minutes, now, secs]);
   const ticks = useMemo(() => streamTicks(domain, minutes), [domain, minutes]);
   const summary = useMemo(() => summarize(inWindow), [inWindow]);
+  const byRoute = useMemo(() => requestsByRoute(inWindow), [inWindow]);
+  const topRoutes = useMemo(() => byRoute.slice(0, TOP_ROUTES).map((r) => r.route), [byRoute]);
+  const perRoute = useMemo(() => routeSeries(samples, topRoutes, secs), [samples, topRoutes, secs]);
+  const cores = useMemo(() => coreUsage(inWindow), [inWindow]);
+  const ROUTE_COLORS = [BLUE, TEAL, AMBER, VIOLET, SKY];
   const last = inWindow[inWindow.length - 1];
 
   return (
@@ -237,7 +245,7 @@ export function DashboardPage() {
                     }))}
                   >
                     <CartesianGrid {...GRID} />
-                    {timeAxis(domain, ticks)}
+                    {timeAxis(domain, ticks, minutes)}
                     <YAxis width={40} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(2)} />
                     <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
@@ -248,10 +256,47 @@ export function DashboardPage() {
                   </AreaChart>
                 </ChartCard>
 
+                <ChartCard title="Requests per second, by API (busiest 5)">
+                  <AreaChart data={perRoute}>
+                    <CartesianGrid {...GRID} />
+                    {timeAxis(domain, ticks, minutes)}
+                    <YAxis width={40} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(2)} />
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
+                    {topRoutes.map((route, i) => (
+                      <Area
+                        key={route}
+                        type="monotone"
+                        dataKey={route}
+                        stackId="r"
+                        stroke={ROUTE_COLORS[i]}
+                        fill={ROUTE_COLORS[i]}
+                        fillOpacity={0.35}
+                        {...STREAM}
+                      />
+                    ))}
+                    <Area type="monotone" dataKey={OTHER_ROUTES} stackId="r" stroke={RED} fill={RED} fillOpacity={0.25} {...STREAM} />
+                  </AreaChart>
+                </ChartCard>
+
+                <ChartCard title="Requests by API in the window">
+                  {byRoute.length ? (
+                    <BarChart data={byRoute.slice(0, 10)} layout="vertical" margin={{ left: 8, right: 16 }}>
+                      <CartesianGrid {...GRID} vertical horizontal={false} />
+                      <XAxis type="number" allowDecimals={false} {...AXIS} />
+                      <YAxis type="category" dataKey="route" width={170} {...AXIS} />
+                      <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: any) => [formatNumber(Number(v)), 'Requests']} />
+                      <Bar dataKey="count" fill={TEAL} radius={[0, 4, 4, 0]} {...EASE} animationMatchBy={matchByDataKey('route')} />
+                    </BarChart>
+                  ) : (
+                    <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-sm">No requests in the window</div>
+                  )}
+                </ChartCard>
+
                 <ChartCard title="Latency (p50, p95, p99)">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis(domain, ticks)}
+                    {timeAxis(domain, ticks, minutes)}
                     <YAxis width={52} tickFormatter={(v) => formatMs(v)} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatMs(Number(v))} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
@@ -273,13 +318,48 @@ export function DashboardPage() {
                 <ChartCard title="CPU (% of the host)">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis(domain, ticks)}
+                    {timeAxis(domain, ticks, minutes)}
                     <YAxis width={40} domain={[0, 100]} tickFormatter={(v) => `${v}%`} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatPercent(Number(v))} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
                     <Line type="monotone" name="Server" dataKey="procCpu" stroke={BLUE} dot={false} strokeWidth={2} {...STREAM} />
                     <Line type="monotone" name="Host" dataKey="hostCpu" stroke={SKY} dot={false} strokeWidth={2} {...STREAM} />
                   </LineChart>
+                </ChartCard>
+
+                <ChartCard title="CPU by core (now and window average)" className="tw:lg:col-span-2">
+                  {cores.length ? (
+                    <BarChart data={cores} margin={{ right: 8 }}>
+                      <CartesianGrid {...GRID} />
+                      <XAxis dataKey="core" interval={0} {...AXIS} />
+                      <YAxis width={40} domain={[0, 100]} tickFormatter={(v) => `${v}%`} {...AXIS} />
+                      <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: any) => formatPercent(Number(v))} />
+                      <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
+                      <Bar name="Now" dataKey="now" fill={BLUE} radius={[4, 4, 0, 0]} {...EASE} />
+                      <Bar name="Average" dataKey="avg" fill={SKY} fillOpacity={0.6} radius={[4, 4, 0, 0]} {...EASE} />
+                    </BarChart>
+                  ) : (
+                    <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-sm">No per-core reading on this host</div>
+                  )}
+                </ChartCard>
+
+                <ChartCard title="Network (all interfaces but loopback)">
+                  <AreaChart data={samples}>
+                    <CartesianGrid {...GRID} />
+                    {timeAxis(domain, ticks, minutes)}
+                    <YAxis width={64} tickFormatter={(v) => formatRate(v)} {...AXIS} />
+                    <Tooltip
+                      contentStyle={TOOLTIP_STYLE}
+                      labelFormatter={clockLabel}
+                      formatter={(v: any, name: any, item: any) => {
+                        const pps = name === 'Received' ? item.payload.netRxPps : item.payload.netTxPps;
+                        return [`${formatRate(Number(v))} · ${formatNumber(pps, 0)} packets/s`, name];
+                      }}
+                    />
+                    <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
+                    <Area type="monotone" name="Received" dataKey="netRxBps" stroke={TEAL} fill={TEAL} fillOpacity={0.3} {...STREAM} />
+                    <Area type="monotone" name="Sent" dataKey="netTxBps" stroke={VIOLET} fill={VIOLET} fillOpacity={0.3} {...STREAM} />
+                  </AreaChart>
                 </ChartCard>
 
                 <ChartCard title="Server memory (MB)">
@@ -291,7 +371,7 @@ export function DashboardPage() {
                       </linearGradient>
                     </defs>
                     <CartesianGrid {...GRID} />
-                    {timeAxis(domain, ticks)}
+                    {timeAxis(domain, ticks, minutes)}
                     <YAxis width={48} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => `${Number(v).toFixed(1)} MB`} />
                     <Area type="monotone" name="RSS" dataKey="rssMb" stroke={VIOLET} fill="url(#dash-rss)" {...STREAM} />
@@ -301,7 +381,7 @@ export function DashboardPage() {
                 <ChartCard title="Host load average (1, 5, 15 min)">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis(domain, ticks)}
+                    {timeAxis(domain, ticks, minutes)}
                     <YAxis width={40} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(2)} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
@@ -334,7 +414,7 @@ export function DashboardPage() {
                 <ChartCard title="Threads, open files and requests in flight">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis(domain, ticks)}
+                    {timeAxis(domain, ticks, minutes)}
                     <YAxis width={40} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />

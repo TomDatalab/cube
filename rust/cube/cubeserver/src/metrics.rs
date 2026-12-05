@@ -6,7 +6,7 @@
 //! `/proc` and `statvfs`; `None` elsewhere). The last [`CAPACITY`] samples
 //! (one hour) are kept in memory and served by `/cube-system/v1/metrics`.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -51,6 +51,18 @@ pub struct SystemReading {
     pub load: Option<[f64; 3]>,
     pub disk_used: Option<u64>,
     pub disk_total: Option<u64>,
+    /// Busy % of each core, in `/proc/stat` order.
+    pub cores: Option<Vec<f64>>,
+    pub net: Option<NetRates>,
+}
+
+/// What the network interfaces (all but loopback) moved per second.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NetRates {
+    pub rx_bytes: f64,
+    pub tx_bytes: f64,
+    pub rx_packets: f64,
+    pub tx_packets: f64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -80,6 +92,15 @@ pub struct Sample {
     pub open_files: Option<u64>,
     pub disk_used: Option<u64>,
     pub disk_total: Option<u64>,
+    pub cores: Option<Vec<f64>>,
+    /// Bytes and packets per second, received and sent.
+    pub net_rx_bps: Option<f64>,
+    pub net_tx_bps: Option<f64>,
+    pub net_rx_pps: Option<f64>,
+    pub net_tx_pps: Option<f64>,
+    /// Requests in the interval by route.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub requests: BTreeMap<String, u64>,
     #[serde(skip)]
     routes: Vec<(String, u64, f64, f64, u64)>,
 }
@@ -190,6 +211,8 @@ impl Metrics {
         let total: u64 = interval.classes.iter().sum();
         let secs = elapsed.as_secs_f64().max(1e-3);
         let load = system.load;
+        let net = system.net;
+        let requests = interval.routes.iter().map(|(k, r)| (k.clone(), r.count)).collect();
         let sample = Sample {
             ts: epoch_ms(now),
             rps: total as f64 / secs,
@@ -214,6 +237,12 @@ impl Metrics {
             open_files: system.open_files,
             disk_used: system.disk_used,
             disk_total: system.disk_total,
+            cores: system.cores,
+            net_rx_bps: net.map(|n| n.rx_bytes),
+            net_tx_bps: net.map(|n| n.tx_bytes),
+            net_rx_pps: net.map(|n| n.rx_packets),
+            net_tx_pps: net.map(|n| n.tx_packets),
+            requests,
             routes: interval
                 .routes
                 .into_iter()
@@ -332,6 +361,99 @@ pub fn parse_proc_stat_cpu(text: &str) -> Option<(u64, u64)> {
     Some((total - idle, total))
 }
 
+/// (busy, total) ticks of each `cpuN` line of `/proc/stat`, in order.
+pub fn parse_proc_stat_cores(text: &str) -> Vec<(u64, u64)> {
+    text.lines()
+        .filter(|l| l.starts_with("cpu") && l.as_bytes().get(3).is_some_and(u8::is_ascii_digit))
+        .filter_map(|line| {
+            let values: Vec<u64> = line
+                .split_whitespace()
+                .skip(1)
+                .map(|v| v.parse().ok())
+                .collect::<Option<_>>()?;
+            if values.len() < 4 {
+                return None;
+            }
+            let total: u64 = values.iter().take(8).sum();
+            let idle = values[3] + values.get(4).copied().unwrap_or(0);
+            Some((total - idle, total))
+        })
+        .collect()
+}
+
+/// Busy % of each core since `prev`; `None` without a reading of as many cores.
+pub fn core_percents(prev: &[(u64, u64)], now: &[(u64, u64)]) -> Option<Vec<f64>> {
+    if prev.is_empty() || prev.len() != now.len() {
+        return None;
+    }
+    Some(
+        prev.iter()
+            .zip(now)
+            .map(|(p, n)| {
+                let total = n.1.saturating_sub(p.1);
+                if total == 0 {
+                    0.0
+                } else {
+                    n.0.saturating_sub(p.0) as f64 / total as f64 * 100.0
+                }
+            })
+            .collect(),
+    )
+}
+
+/// Totals of `/proc/net/dev` over every interface but loopback.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct NetCounters {
+    pub rx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_bytes: u64,
+    pub tx_packets: u64,
+}
+
+pub fn parse_net_dev(text: &str) -> Option<NetCounters> {
+    let mut sum = NetCounters::default();
+    let mut any = false;
+    for line in text.lines() {
+        let Some((name, rest)) = line.split_once(':') else { continue };
+        if name.trim() == "lo" {
+            continue;
+        }
+        let v: Vec<u64> = rest.split_whitespace().filter_map(|n| n.parse().ok()).collect();
+        if v.len() < 10 {
+            continue;
+        }
+        sum.rx_bytes += v[0];
+        sum.rx_packets += v[1];
+        sum.tx_bytes += v[8];
+        sum.tx_packets += v[9];
+        any = true;
+    }
+    any.then_some(sum)
+}
+
+/// Per second between two readings `secs` apart; `None` without a previous one.
+pub fn net_rates(prev: Option<NetCounters>, now: NetCounters, secs: f64) -> Option<NetRates> {
+    let prev = prev?;
+    if secs <= 0.0 {
+        return None;
+    }
+    let rate = |a: u64, b: u64| b.saturating_sub(a) as f64 / secs;
+    Some(NetRates {
+        rx_bytes: rate(prev.rx_bytes, now.rx_bytes),
+        tx_bytes: rate(prev.tx_bytes, now.tx_bytes),
+        rx_packets: rate(prev.rx_packets, now.rx_packets),
+        tx_packets: rate(prev.tx_packets, now.tx_packets),
+    })
+}
+
+/// The counters of the previous reading, to turn totals into rates.
+#[derive(Clone, Debug, Default)]
+pub struct Previous {
+    pub cpu: Option<CpuTicks>,
+    pub cores: Vec<(u64, u64)>,
+    pub net: Option<(NetCounters, Instant)>,
+}
+
 /// MemTotal and MemAvailable of `/proc/meminfo`, in bytes.
 pub fn parse_meminfo(text: &str) -> (Option<u64>, Option<u64>) {
     let field = |key: &str| {
@@ -384,20 +506,32 @@ fn disk(_path: &str) -> (Option<u64>, Option<u64>) {
     (None, None)
 }
 
-/// Reads the system now; `prev` carries the CPU counters between calls.
-pub fn read_system(prev: &mut Option<CpuTicks>) -> SystemReading {
+/// Reads the system now; `prev` carries the counters between calls.
+pub fn read_system(prev: &mut Previous) -> SystemReading {
     let read = |p: &str| std::fs::read_to_string(p).ok();
     let process = read("/proc/self/stat").as_deref().and_then(parse_self_stat);
-    let host = read("/proc/stat").as_deref().and_then(parse_proc_stat_cpu);
+    let stat = read("/proc/stat");
+    let host = stat.as_deref().and_then(parse_proc_stat_cpu);
     let (proc_cpu, host_cpu) = match (process, host) {
         (Some(process), Some((busy, total))) => {
             let now = CpuTicks { process, busy, total };
-            let pct = cpu_percent(*prev, now);
-            *prev = Some(now);
+            let pct = cpu_percent(prev.cpu, now);
+            prev.cpu = Some(now);
             pct
         }
         _ => (None, None),
     };
+    let cores_now = stat.as_deref().map(parse_proc_stat_cores).unwrap_or_default();
+    let cores = core_percents(&prev.cores, &cores_now);
+    prev.cores = cores_now;
+    let net = read("/proc/net/dev").as_deref().and_then(parse_net_dev).and_then(|now| {
+        let at = Instant::now();
+        let rates = prev
+            .net
+            .and_then(|(before, then)| net_rates(Some(before), now, at.duration_since(then).as_secs_f64()));
+        prev.net = Some((now, at));
+        rates
+    });
     let (rss_bytes, threads) = read("/proc/self/status")
         .as_deref()
         .map(parse_status)
@@ -419,21 +553,23 @@ pub fn read_system(prev: &mut Option<CpuTicks>) -> SystemReading {
         load: read("/proc/loadavg").as_deref().and_then(parse_loadavg),
         disk_used,
         disk_total,
+        cores,
+        net,
     }
 }
 
 /// Samples the global collector every [`SAMPLE_INTERVAL`], forever.
 pub async fn run_sampler() {
-    let mut prev = None;
-    // The first reading only sets the CPU baseline.
+    let mut prev = Previous::default();
+    // The first reading only sets the baselines.
     let _ = read_system(&mut prev);
     let mut tick = tokio::time::interval(SAMPLE_INTERVAL);
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tick.tick().await;
     loop {
         tick.tick().await;
+        let mut p = std::mem::take(&mut prev);
         let reading = tokio::task::spawn_blocking(move || {
-            let mut p = prev;
             let r = read_system(&mut p);
             (r, p)
         })
@@ -582,6 +718,49 @@ mod tests {
         assert_eq!(parse_meminfo("MemTotal: 1 kB\n"), (Some(1024), None));
         assert_eq!(parse_loadavg("0.50 1.25 2.00 1/200 999"), Some([0.5, 1.25, 2.0]));
         assert_eq!(parse_loadavg("0.5"), None);
+    }
+
+    #[test]
+    fn parses_each_core_and_its_share() {
+        let text = "cpu  10 0 10 80 0 0 0 0\ncpu0 5 0 5 40 0 0 0 0\ncpu1 5 0 5 40 0 0 0 0\nintr 1\n";
+        assert_eq!(parse_proc_stat_cores(text), vec![(10, 50), (10, 50)]);
+        let later = [(60, 100), (10, 100)];
+        assert_eq!(core_percents(&[(10, 50), (10, 50)], &later), Some(vec![100.0, 0.0]));
+        assert_eq!(core_percents(&[], &later), None);
+        assert_eq!(core_percents(&[(1, 1)], &later), None);
+    }
+
+    #[test]
+    fn parses_net_dev_without_loopback() {
+        let text = "Inter-|   Receive |  Transmit\n face |bytes packets errs drop fifo frame compressed multicast|bytes packets\n    lo: 999 9 0 0 0 0 0 0 999 9 0 0 0 0 0 0\n  eth0: 1000 10 0 0 0 0 0 0 500 5 0 0 0 0 0 0\n  eth1: 24 2 0 0 0 0 0 0 4 1 0 0 0 0 0 0\n";
+        let now = parse_net_dev(text).unwrap();
+        assert_eq!(now, NetCounters { rx_bytes: 1024, rx_packets: 12, tx_bytes: 504, tx_packets: 6 });
+        assert_eq!(parse_net_dev("Inter-|\n face |\n"), None);
+        let before = NetCounters { rx_bytes: 24, rx_packets: 2, tx_bytes: 4, tx_packets: 0 };
+        let rates = net_rates(Some(before), now, 2.0).unwrap();
+        assert_eq!((rates.rx_bytes, rates.tx_bytes, rates.rx_packets, rates.tx_packets), (500.0, 250.0, 5.0, 3.0));
+        assert_eq!(net_rates(None, now, 1.0), None);
+    }
+
+    #[test]
+    fn requests_by_route_in_each_sample() {
+        let m = Metrics::new(10);
+        m.record("/cube/v1/load", 200, ms(1));
+        m.record("/cube/v1/load", 500, ms(1));
+        m.record("/cube/v1/meta", 200, ms(1));
+        m.sample(SystemTime::now(), SystemReading {
+            cores: Some(vec![10.0, 20.0]),
+            net: Some(NetRates { rx_bytes: 1.0, tx_bytes: 2.0, rx_packets: 3.0, tx_packets: 4.0 }),
+            ..Default::default()
+        });
+        m.sample(SystemTime::now(), SystemReading::default());
+        let v = serde_json::to_value(m.snapshot()).unwrap();
+        assert_eq!(v["samples"][0]["requests"], serde_json::json!({ "/cube/v1/load": 2, "/cube/v1/meta": 1 }));
+        assert_eq!(v["samples"][0]["cores"], serde_json::json!([10.0, 20.0]));
+        assert_eq!((v["samples"][0]["netRxBps"].clone(), v["samples"][0]["netTxPps"].clone()), (serde_json::json!(1.0), serde_json::json!(4.0)));
+        // An interval without requests leaves the map out.
+        assert!(v["samples"][1].get("requests").is_none());
+        assert!(v["samples"][1]["cores"].is_null());
     }
 
     #[test]

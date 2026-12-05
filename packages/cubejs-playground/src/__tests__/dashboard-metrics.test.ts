@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  formatBytes, formatMs, formatPercent, formatUptime, mergeSnapshot, metricsUrl, Sample, streamDomain, streamSamples, streamTicks,
-  summarize, windowSamples,
+  coreUsage, formatBytes, formatMs, formatPercent, formatRate, formatUptime, mergeSnapshot, metricsUrl, OTHER_ROUTES, requestsByRoute,
+  routeSeries, Sample, streamDomain, streamSamples, streamTicks, summarize, WINDOWS, windowSamples,
 } from '../pages/Dashboard/metrics';
 
 const sample = (ts: number, extra: Partial<Sample> = {}): Sample => ({
@@ -37,6 +37,8 @@ describe('dashboard metrics', () => {
     expect(streamTicks([10 * m + 1000, 15 * m + 1000], 5)).toEqual([11 * m, 12 * m, 13 * m, 14 * m, 15 * m]);
     expect(streamTicks([10 * m + 1000, 25 * m + 1000], 15)).toEqual([12 * m, 15 * m, 18 * m, 21 * m, 24 * m]);
     expect(streamTicks([0, 60 * m], 60)).toEqual([0, 10 * m, 20 * m, 30 * m, 40 * m, 50 * m, 60 * m]);
+    // The last minute: every 15 seconds.
+    expect(streamTicks([10 * m + 1000, 11 * m + 1000], 1)).toEqual([10 * m + 15_000, 10 * m + 30_000, 10 * m + 45_000, 11 * m]);
   });
 
   it('formats missing values', () => {
@@ -81,5 +83,36 @@ describe('dashboard metrics', () => {
     // Past an hour the oldest go.
     const later = mergeSnapshot(next, snap([sample(3000 + 60 * 60 * 1000)]));
     expect(later.samples.map((s) => s.ts)).toEqual([3000 + 60 * 60 * 1000]);
+  });
+
+  it('opens on the last minute', () => {
+    expect(WINDOWS[0]).toBe(1);
+  });
+
+  it('counts the requests of the window by route, and streams the busiest', () => {
+    const samples = [
+      sample(1000, { requests: { '/cube/v1/load': 4, '/cube/v1/meta': 1 } }),
+      sample(2000, { requests: { '/cube/v1/load': 2, '/readyz': 3 } }),
+      sample(3000),
+    ];
+    expect(requestsByRoute(samples)).toEqual([
+      { route: '/cube/v1/load', count: 6 }, { route: '/readyz', count: 3 }, { route: '/cube/v1/meta', count: 1 },
+    ]);
+    expect(routeSeries(samples, ['/cube/v1/load'], 2)).toEqual([
+      { ts: 1000, '/cube/v1/load': 2, [OTHER_ROUTES]: 0.5 },
+      { ts: 2000, '/cube/v1/load': 1, [OTHER_ROUTES]: 1.5 },
+      { ts: 3000, '/cube/v1/load': 0, [OTHER_ROUTES]: 0 },
+    ]);
+  });
+
+  it('shows each core now and on average', () => {
+    const samples = [sample(1, { cores: [10, 50] }), sample(2, { cores: [30, 70] }), sample(3)];
+    expect(coreUsage(samples)).toEqual([{ core: 'cpu0', now: 30, avg: 20 }, { core: 'cpu1', now: 70, avg: 60 }]);
+    expect(coreUsage([sample(1)])).toEqual([]);
+  });
+
+  it('formats network rates', () => {
+    expect(formatRate(2048)).toBe(`${formatBytes(2048)}/s`);
+    expect(formatRate(null)).toBe('—');
   });
 });
