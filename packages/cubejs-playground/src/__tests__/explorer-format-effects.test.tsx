@@ -104,6 +104,19 @@ afterAll(() => {
   delete (HTMLElement.prototype as any).clientHeight;
 });
 
+// jsdom's selector engine (nwsapi) caches the siblings of the elements it matched against
+// `:nth-*` and `:first-child`, and empties that cache only after some queries: the hundreds of charts
+// this file draws and removes stay in memory through it (over 3 GB, past the CI runner's heap).
+// Emptied after each chart. Only jsdom has it; browsers match selectors natively.
+function releaseSelectorCache() {
+  const impl = Object.getOwnPropertySymbols(document).find((s) => String(s) === 'Symbol(impl)');
+  const doc: any = impl && (document as any)[impl];
+  [doc?._nwsapi, doc?._nwsapiDontThrow].forEach((nw: any) => {
+    nw?.Snapshot?.nthElement?.(null, 2);
+    nw?.Snapshot?.nthOfType?.(null, 2);
+  });
+}
+
 const out = () => host.querySelector('[data-testid="out"]')!.innerHTML;
 const pane = () => host.querySelector('[data-testid="pane"]')!;
 const labelOf = (el: Element) => (el.closest('div')?.querySelector('span')?.textContent
@@ -164,6 +177,7 @@ describe('format options', () => {
     const unmount = () => {
       act(() => root.unmount());
       host.remove();
+      releaseSelectorCache();
     };
     await mount();
     const count = controls().length;
