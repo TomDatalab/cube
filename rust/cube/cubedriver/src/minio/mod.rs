@@ -27,7 +27,11 @@
 //! | `CUBEJS_DB_MINIO_BUCKET` | `CUBEJS_DB_NAME` | the only bucket listed; every bucket without |
 //! | `CUBEJS_DB_MINIO_REGION` | `us-east-1` | |
 //!
-//! All of them honour `CUBEJS_DS_<NAME>_…`. The `delta` and `iceberg`
+//! All of them honour `CUBEJS_DS_<NAME>_…`.
+//!
+//! The same driver serves three connector types ([`StoreFlavor`]): `minio`,
+//! `s3` (Amazon S3: without a host, `https://s3.<region>.amazonaws.com`) and
+//! `ozone` (Apache Ozone's S3 gateway, port `9878` by default). The `delta` and `iceberg`
 //! extensions are installed when a folder needs them (DuckDB downloads them
 //! the first time, as `httpfs`).
 
@@ -159,9 +163,52 @@ impl std::fmt::Debug for MinioConfig {
     }
 }
 
+/// Which S3-compatible store a connection reaches: the same driver, with
+/// its own name in messages and its own defaults.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoreFlavor {
+    Minio,
+    S3,
+    Ozone,
+}
+
+impl StoreFlavor {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Minio => "MinIO",
+            Self::S3 => "Amazon S3",
+            Self::Ozone => "Apache Ozone",
+        }
+    }
+
+    /// The port of an endpoint given as a bare host.
+    fn default_port(self, ssl: bool) -> u16 {
+        match self {
+            Self::Minio => 9000,
+            Self::Ozone => 9878,
+            Self::S3 => {
+                if ssl {
+                    443
+                } else {
+                    80
+                }
+            }
+        }
+    }
+}
+
 impl MinioConfig {
     /// Reads the settings of `driver`'s data source from `env`.
     pub fn from_env_source(driver: DriverConfig, env: &dyn EnvSource) -> Result<Self> {
+        Self::from_env_source_as(driver, env, StoreFlavor::Minio)
+    }
+
+    /// As [`Self::from_env_source`], for the store `flavor`.
+    pub fn from_env_source_as(
+        driver: DriverConfig,
+        env: &dyn EnvSource,
+        flavor: StoreFlavor,
+    ) -> Result<Self> {
         let declared = data_sources(env);
         let ds = driver.data_source.data_source.clone();
         let pre_aggs = driver.data_source.pre_aggregations;
@@ -173,25 +220,26 @@ impl MinioConfig {
                 .filter(|v| !v.is_empty()))
         };
         let source = &driver.data_source;
-        let endpoint = match read("CUBEJS_DB_MINIO_ENDPOINT")? {
-            Some(url) => url,
-            None => {
-                let host = source
-                    .host
-                    .clone()
-                    .filter(|h| !h.trim().is_empty())
-                    .ok_or_else(|| {
-                        DriverError::Config(
-                            "MinIO needs CUBEJS_DB_MINIO_ENDPOINT or CUBEJS_DB_HOST".to_string(),
-                        )
-                    })?;
-                endpoint_of(host.trim(), source.port, source.ssl.is_some())
+        let label = flavor.label();
+        let region = read("CUBEJS_DB_MINIO_REGION")?.unwrap_or_else(|| "us-east-1".to_string());
+        let host = source.host.clone().filter(|h| !h.trim().is_empty());
+        let endpoint = match (read("CUBEJS_DB_MINIO_ENDPOINT")?, host) {
+            (Some(url), _) => url,
+            (None, Some(host)) => {
+                let ssl = source.ssl.is_some() || flavor == StoreFlavor::S3;
+                endpoint_of(host.trim(), source.port, ssl, flavor.default_port(ssl))
+            }
+            (None, None) if flavor == StoreFlavor::S3 => format!("https://s3.{region}.amazonaws.com"),
+            (None, None) => {
+                return Err(DriverError::Config(format!(
+                    "{label} needs CUBEJS_DB_MINIO_ENDPOINT or CUBEJS_DB_HOST"
+                )))
             }
         };
         let endpoint = endpoint.trim_end_matches('/').to_string();
         if !(endpoint.starts_with("http://") || endpoint.starts_with("https://")) {
             return Err(DriverError::Config(format!(
-                "The MinIO endpoint must be an http:// or https:// URL, not {endpoint}"
+                "The {label} endpoint must be an http:// or https:// URL, not {endpoint}"
             )));
         }
         Ok(Self {
@@ -201,7 +249,7 @@ impl MinioConfig {
                 .or_else(|| source.database.clone())
                 .map(|b| b.trim().trim_matches('/').to_string())
                 .filter(|b| !b.is_empty()),
-            region: read("CUBEJS_DB_MINIO_REGION")?.unwrap_or_else(|| "us-east-1".to_string()),
+            region,
             catalog_dir: read("CUBEJS_MINIO_CATALOG_DIR")?.map(PathBuf::from),
             endpoint,
             driver,
@@ -219,8 +267,9 @@ impl MinioConfig {
     }
 }
 
-/// `http://host:port` from a host that may already carry its scheme or port.
-fn endpoint_of(host: &str, port: Option<u16>, ssl: bool) -> String {
+/// `http://host:port` from a host that may already carry its scheme or port;
+/// `default_port` when it carries none and none is given.
+fn endpoint_of(host: &str, port: Option<u16>, ssl: bool, default_port: u16) -> String {
     let (scheme, bare) = if let Some(rest) = host.strip_prefix("https://") {
         ("https", rest)
     } else if let Some(rest) = host.strip_prefix("http://") {
@@ -234,7 +283,7 @@ fn endpoint_of(host: &str, port: Option<u16>, ssl: bool) -> String {
         .is_some_and(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
     match port {
         Some(port) if !has_port => format!("{scheme}://{bare}:{port}"),
-        None if !has_port => format!("{scheme}://{bare}:9000"),
+        None if !has_port => format!("{scheme}://{bare}:{default_port}"),
         _ => format!("{scheme}://{bare}"),
     }
 }

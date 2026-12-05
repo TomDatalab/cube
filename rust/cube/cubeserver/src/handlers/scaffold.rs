@@ -532,7 +532,7 @@ pub(crate) fn quote(db_type: &str, ident: &str) -> String {
         // A backtick inside is doubled...
         "mysql" | "databricks-jdbc" => format!("`{}`", ident.replace('`', "``")),
         // ...or escaped with a backslash.
-        "clickhouse" | "bigquery" => {
+        "clickhouse" | "sofiadb" | "bigquery" => {
             format!("`{}`", ident.replace('\\', "\\\\").replace('`', "\\`"))
         }
         _ => format!("\"{}\"", ident.replace('"', "\"\"")),

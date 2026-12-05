@@ -29,6 +29,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "bigquery",
     "redshift",
     "clickhouse",
+    // SofiaDB speaks ClickHouse's HTTP protocol and SQL: the ClickHouse driver.
+    "sofiadb",
     "crate",
     "firebolt",
     "hive",
@@ -41,6 +43,12 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "druid",
     "duckdb",
     "minio",
+    // Amazon S3 and Apache Ozone (its S3 gateway): the MinIO driver.
+    "s3",
+    "ozone",
+    // An Azure Storage Account's containers and file shares, listed only
+    // (`azure_storage`).
+    "azurestorage",
     // Google Analytics 4 reports as tables (`api::ga4`).
     "ga4",
     // YouTube channels, videos and Analytics as tables (`api::youtube`).
@@ -91,6 +99,7 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "postgres",
     "mysql",
     "clickhouse",
+    "sofiadb",
     "cubestore",
     "bigquery",
     "snowflake",
@@ -134,6 +143,12 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "duckdb",
     #[cfg(feature = "minio")]
     "minio",
+    #[cfg(feature = "minio")]
+    "s3",
+    #[cfg(feature = "minio")]
+    "ozone",
+    #[cfg(feature = "azurestorage")]
+    "azurestorage",
     #[cfg(feature = "ga4")]
     "ga4",
     #[cfg(feature = "youtube")]
@@ -216,7 +231,7 @@ impl DriverFactory {
                 let driver = MySqlDriver::new(MySqlConfig::from_driver_config(config))?;
                 Ok(Arc::new(driver))
             }
-            "clickhouse" => {
+            "clickhouse" | "sofiadb" => {
                 let driver = ClickHouseDriver::new(ClickHouseConfig::from_driver_config(config))?;
                 Ok(Arc::new(driver))
             }
@@ -361,8 +376,19 @@ impl DriverFactory {
                 Ok(Arc::new(crate::duckdb::DuckDbDriver::new(duckdb)?))
             }
             #[cfg(feature = "minio")]
-            "minio" => Ok(Arc::new(crate::minio::MinioDriver::new(
-                crate::minio::MinioConfig::from_env_source(config, env)?,
+            "minio" | "s3" | "ozone" => {
+                let flavor = match db_type {
+                    "s3" => crate::minio::StoreFlavor::S3,
+                    "ozone" => crate::minio::StoreFlavor::Ozone,
+                    _ => crate::minio::StoreFlavor::Minio,
+                };
+                Ok(Arc::new(crate::minio::MinioDriver::new(
+                    crate::minio::MinioConfig::from_env_source_as(config, env, flavor)?,
+                )?))
+            }
+            #[cfg(feature = "azurestorage")]
+            "azurestorage" => Ok(Arc::new(crate::azure_storage::AzureStorageDriver::new(
+                crate::azure_storage::AzureStorageConfig::from_env_source(config, env)?,
             )?)),
             #[cfg(feature = "ga4")]
             "ga4" => Ok(Arc::new(crate::api::ApiDriver::new(
@@ -517,8 +543,13 @@ mod tests {
             config.data_source.url = Some("http://localhost:8888".to_string());
         }
         // MinIO needs its endpoint (or a host) to point the S3 client at.
-        if db_type == "minio" {
+        if db_type == "minio" || db_type == "ozone" {
             config.data_source.host = Some("localhost".to_string());
+        }
+        // An Azure account needs its name and a key (base64).
+        if db_type == "azurestorage" {
+            config.data_source.user = Some("account".to_string());
+            config.data_source.password = Some("a2V5".to_string());
         }
         // Oracle builds its connect string from host and service name.
         if db_type == "oracle" {

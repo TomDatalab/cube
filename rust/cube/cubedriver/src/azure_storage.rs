@@ -1,0 +1,636 @@
+//! Azure Storage Account: connects to an account and lists what it holds,
+//! its Blob containers and its Azure Files shares. It runs no queries.
+//!
+//! The listing becomes the schema tree the Playground already shows:
+//!
+//! * each container and each share is a schema (a share whose name a
+//!   container already has is listed as `<name> (share)`);
+//! * each entry at its top is a table: a folder as `name/`, a file by name;
+//! * a folder's columns are what it holds (type `folder`, or `file` with the
+//!   size), a file's column is its size.
+//!
+//! # Configuration
+//!
+//! | Variable | Default | |
+//! |---|---|---|
+//! | `CUBEJS_DB_AZURE_ACCOUNT` | `CUBEJS_DB_USER` | the storage account's name |
+//! | `CUBEJS_DB_AZURE_KEY` | `CUBEJS_DB_PASS` | an access key of the account (Shared Key) |
+//! | `CUBEJS_DB_AZURE_SAS_TOKEN` | | a SAS token, in place of the key |
+//! | `CUBEJS_DB_AZURE_CONTAINER` | `CUBEJS_DB_NAME` | the only container or share listed; every one without |
+//! | `CUBEJS_DB_AZURE_ENDPOINT_SUFFIX` | `core.windows.net` | another Azure cloud |
+//! | `CUBEJS_DB_AZURE_BLOB_ENDPOINT`, `CUBEJS_DB_AZURE_FILE_ENDPOINT` | `https://<account>.blob\|file.<suffix>` | e.g. Azurite |
+//!
+//! All of them honour `CUBEJS_DS_<NAME>_…`.
+
+use std::collections::BTreeMap;
+use std::time::Duration;
+
+use async_trait::async_trait;
+use base64::Engine;
+use hmac::{Hmac, Mac};
+use serde_json::Value;
+use sha2::Sha256;
+
+use crate::config::{data_sources, env_key, DriverConfig, EnvSource};
+use crate::driver::Driver;
+use crate::error::{DriverError, Result};
+use crate::types::{DatabaseStructure, QueryOptions, QueryResult, SchemaColumn};
+
+const POOL_NAME: &str = "azurestorage";
+const API_VERSION: &str = "2021-08-06";
+/// Entries listed at the top of a container or share.
+const TOP_ENTRIES: usize = 1000;
+/// Folders whose content is listed, per container or share.
+const FOLDERS_OPENED: usize = 50;
+/// Entries listed inside a folder.
+const FOLDER_ENTRIES: usize = 200;
+
+#[derive(Clone)]
+pub struct AzureStorageConfig {
+    pub driver: DriverConfig,
+    pub account: String,
+    pub key: Option<String>,
+    /// A SAS token, without the leading `?`.
+    pub sas: Option<String>,
+    /// The only container or share listed.
+    pub only: Option<String>,
+    pub blob_endpoint: String,
+    pub file_endpoint: String,
+}
+
+impl std::fmt::Debug for AzureStorageConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AzureStorageConfig")
+            .field("account", &self.account)
+            .field("key", &self.key.as_ref().map(|_| "***"))
+            .field("sas", &self.sas.as_ref().map(|_| "***"))
+            .field("only", &self.only)
+            .field("blob_endpoint", &self.blob_endpoint)
+            .field("file_endpoint", &self.file_endpoint)
+            .finish()
+    }
+}
+
+impl AzureStorageConfig {
+    pub fn from_env_source(driver: DriverConfig, env: &dyn EnvSource) -> Result<Self> {
+        let declared = data_sources(env);
+        let ds = driver.data_source.data_source.clone();
+        let pre_aggs = driver.data_source.pre_aggregations;
+        let read = |origin: &str| -> Result<Option<String>> {
+            let key = env_key(origin, &declared, Some(&ds), pre_aggs)?;
+            Ok(env.get(&key).map(|v| v.trim().to_string()).filter(|v| !v.is_empty()))
+        };
+        let source = &driver.data_source;
+        let account = read("CUBEJS_DB_AZURE_ACCOUNT")?
+            .or_else(|| source.user.clone().filter(|u| !u.trim().is_empty()))
+            .ok_or_else(|| {
+                DriverError::Config(
+                    "Azure Storage needs the account name (CUBEJS_DB_AZURE_ACCOUNT or CUBEJS_DB_USER)"
+                        .to_string(),
+                )
+            })?;
+        let sas = read("CUBEJS_DB_AZURE_SAS_TOKEN")?.map(|s| s.trim_start_matches('?').to_string());
+        let key = read("CUBEJS_DB_AZURE_KEY")?.or_else(|| source.password.clone().filter(|p| !p.is_empty()));
+        if sas.is_none() && key.is_none() {
+            return Err(DriverError::Config(
+                "Azure Storage needs an access key (CUBEJS_DB_AZURE_KEY or CUBEJS_DB_PASS) or a SAS token (CUBEJS_DB_AZURE_SAS_TOKEN)"
+                    .to_string(),
+            ));
+        }
+        if let Some(k) = &key {
+            if sas.is_none() && base64::engine::general_purpose::STANDARD.decode(k).is_err() {
+                return Err(DriverError::Config(
+                    "The Azure Storage access key is not valid base64".to_string(),
+                ));
+            }
+        }
+        let suffix = read("CUBEJS_DB_AZURE_ENDPOINT_SUFFIX")?.unwrap_or_else(|| "core.windows.net".to_string());
+        let endpoint = |var: &str, service: &str| -> Result<String> {
+            Ok(read(var)?
+                .unwrap_or_else(|| format!("https://{account}.{service}.{suffix}"))
+                .trim_end_matches('/')
+                .to_string())
+        };
+        Ok(Self {
+            blob_endpoint: endpoint("CUBEJS_DB_AZURE_BLOB_ENDPOINT", "blob")?,
+            file_endpoint: endpoint("CUBEJS_DB_AZURE_FILE_ENDPOINT", "file")?,
+            only: read("CUBEJS_DB_AZURE_CONTAINER")?
+                .or_else(|| source.database.clone())
+                .map(|c| c.trim().trim_matches('/').to_string())
+                .filter(|c| !c.is_empty()),
+            account,
+            key,
+            sas,
+            driver,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Service {
+    Blob,
+    File,
+}
+
+/// One entry of a listing: a folder (blob prefix or directory) or a file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub name: String,
+    pub folder: bool,
+    pub size: Option<u64>,
+}
+
+pub struct AzureStorageDriver {
+    config: AzureStorageConfig,
+    http: reqwest::Client,
+}
+
+impl AzureStorageDriver {
+    pub fn new(config: AzureStorageConfig) -> Result<Self> {
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(30))
+            .build()
+            .map_err(|e| DriverError::Config(e.to_string()))?;
+        Ok(Self { config, http })
+    }
+
+    fn connection_error(&self, message: String) -> DriverError {
+        DriverError::Connection { pool_name: POOL_NAME.to_string(), message }
+    }
+
+    /// GET `path` (segments, unencoded) of `service` with `query`; the body.
+    async fn get(&self, service: Service, segments: &[&str], query: &[(&str, &str)]) -> Result<String> {
+        let base = match service {
+            Service::Blob => &self.config.blob_endpoint,
+            Service::File => &self.config.file_endpoint,
+        };
+        let mut url = url::Url::parse(base).map_err(|e| DriverError::Config(format!("{base}: {e}")))?;
+        {
+            let mut path = url
+                .path_segments_mut()
+                .map_err(|_| DriverError::Config(format!("{base} cannot hold a path")))?;
+            path.pop_if_empty();
+            if segments.is_empty() {
+                path.push("");
+            }
+            for s in segments {
+                path.push(s);
+            }
+        }
+        {
+            let mut pairs = url.query_pairs_mut();
+            for (k, v) in query {
+                pairs.append_pair(k, v);
+            }
+        }
+        let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
+        let mut request = self.http.get(url.clone()).header("x-ms-date", &date).header("x-ms-version", API_VERSION);
+        if let Some(sas) = &self.config.sas {
+            let mut with_sas = url.clone();
+            let joined = match with_sas.query() {
+                Some(q) if !q.is_empty() => format!("{q}&{sas}"),
+                _ => sas.clone(),
+            };
+            with_sas.set_query(Some(&joined));
+            request = self.http.get(with_sas).header("x-ms-date", &date).header("x-ms-version", API_VERSION);
+        } else if let Some(key) = &self.config.key {
+            let headers = [("x-ms-date", date.as_str()), ("x-ms-version", API_VERSION)];
+            let resource = canonical_resource(&self.config.account, url.path(), query);
+            let signature = sign(key, &string_to_sign("GET", &headers, &resource))?;
+            request = request.header("Authorization", format!("SharedKey {}:{signature}", self.config.account));
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| self.connection_error(format!("{}: {e}", url.host_str().unwrap_or(base))))?;
+        let status = response.status();
+        let body = response.text().await.map_err(|e| self.connection_error(e.to_string()))?;
+        if !status.is_success() {
+            let message = text_of(&body, "Message").unwrap_or_else(|| body.chars().take(300).collect());
+            return Err(self.connection_error(format!("{} ({status}): {message}", service_name(service))));
+        }
+        Ok(body)
+    }
+
+    /// The account's Blob containers (or only the configured one).
+    pub async fn containers(&self) -> Result<Vec<String>> {
+        let body = self.get(Service::Blob, &[], &[("comp", "list"), ("maxresults", "5000")]).await?;
+        Ok(self.keep(names_of(&body, "Container")))
+    }
+
+    /// The account's Azure Files shares (or only the configured one).
+    pub async fn shares(&self) -> Result<Vec<String>> {
+        let body = self.get(Service::File, &[], &[("comp", "list"), ("maxresults", "5000")]).await?;
+        Ok(self.keep(names_of(&body, "Share")))
+    }
+
+    fn keep(&self, names: Vec<String>) -> Vec<String> {
+        match &self.config.only {
+            Some(only) => names.into_iter().filter(|n| n == only).collect(),
+            None => names,
+        }
+    }
+
+    /// What a container holds under `prefix` (`""` or `folder/`), one level.
+    pub async fn blobs(&self, container: &str, prefix: &str, max: usize) -> Result<Vec<Entry>> {
+        let max = max.to_string();
+        let mut query = vec![("restype", "container"), ("comp", "list"), ("delimiter", "/"), ("maxresults", max.as_str())];
+        if !prefix.is_empty() {
+            query.push(("prefix", prefix));
+        }
+        let body = self.get(Service::Blob, &[container], &query).await?;
+        Ok(blob_entries(&body, prefix))
+    }
+
+    /// What a share holds in `dir` (`""` for its root), one level.
+    pub async fn files(&self, share: &str, dir: &str, max: usize) -> Result<Vec<Entry>> {
+        let max = max.to_string();
+        let mut segments = vec![share];
+        segments.extend(dir.split('/').filter(|s| !s.is_empty()));
+        let body = self
+            .get(Service::File, &segments, &[("restype", "directory"), ("comp", "list"), ("maxresults", max.as_str())])
+            .await?;
+        Ok(file_entries(&body))
+    }
+
+    async fn listing(&self) -> Result<DatabaseStructure> {
+        let (containers, shares) = (self.containers().await, self.shares().await);
+        if let (Err(a), Err(b)) = (&containers, &shares) {
+            return Err(self.connection_error(format!("{a}; {b}")));
+        }
+        let mut out = DatabaseStructure::new();
+        for container in containers.unwrap_or_default() {
+            let top = self.blobs(&container, "", TOP_ENTRIES).await?;
+            let mut inside = BTreeMap::new();
+            for folder in top.iter().filter(|e| e.folder).take(FOLDERS_OPENED) {
+                inside.insert(folder.name.clone(), self.blobs(&container, &folder.name, FOLDER_ENTRIES).await?);
+            }
+            out.insert(container, tables_of(&top, &inside));
+        }
+        for share in shares.unwrap_or_default() {
+            let top = self.files(&share, "", TOP_ENTRIES).await?;
+            let mut inside = BTreeMap::new();
+            for folder in top.iter().filter(|e| e.folder).take(FOLDERS_OPENED) {
+                inside.insert(folder.name.clone(), self.files(&share, &folder.name, FOLDER_ENTRIES).await?);
+            }
+            let schema = if out.contains_key(&share) { format!("{share} (share)") } else { share };
+            out.insert(schema, tables_of(&top, &inside));
+        }
+        Ok(out)
+    }
+}
+
+fn service_name(service: Service) -> &'static str {
+    match service {
+        Service::Blob => "Azure Blob Storage",
+        Service::File => "Azure Files",
+    }
+}
+
+#[async_trait]
+impl Driver for AzureStorageDriver {
+    fn config(&self) -> &DriverConfig {
+        &self.config.driver
+    }
+
+    /// Lists the containers and shares, and the top of each: either service
+    /// may be closed to the credentials (a Blob-only SAS), not both.
+    async fn test_connection(&self) -> Result<()> {
+        let (containers, shares) = (self.containers().await, self.shares().await);
+        match (containers, shares) {
+            (Err(a), Err(b)) => Err(self.connection_error(format!("{a}; {b}"))),
+            (containers, shares) => {
+                for c in containers.unwrap_or_default() {
+                    self.blobs(&c, "", 1).await?;
+                }
+                for s in shares.unwrap_or_default() {
+                    self.files(&s, "", 1).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    fn test_connection_timeout(&self) -> Duration {
+        Duration::from_secs(30)
+    }
+
+    async fn query(&self, _sql: &str, _params: &[Value], _options: &QueryOptions) -> Result<QueryResult> {
+        Err(DriverError::Query(
+            "Azure Storage connections only list the account's containers and shares; they run no queries"
+                .to_string(),
+        ))
+    }
+
+    fn read_only(&self) -> bool {
+        true
+    }
+
+    async fn tables_schema(&self) -> Result<DatabaseStructure> {
+        self.listing().await
+    }
+}
+
+// ---- Shared Key ----
+
+/// The string Shared Key signs for a request without a body
+/// (<https://learn.microsoft.com/rest/api/storageservices/authorize-with-shared-key>).
+fn string_to_sign(verb: &str, ms_headers: &[(&str, &str)], resource: &str) -> String {
+    let mut headers: Vec<(String, &str)> = ms_headers.iter().map(|(k, v)| (k.to_ascii_lowercase(), *v)).collect();
+    headers.sort();
+    let canonical: String = headers.iter().map(|(k, v)| format!("{k}:{}\n", v.trim())).collect();
+    // Content-Encoding, -Language, -Length, -MD5, -Type, Date, If-Modified-Since,
+    // If-Match, If-None-Match, If-Unmodified-Since, Range: all empty here.
+    format!("{verb}\n\n\n\n\n\n\n\n\n\n\n\n{canonical}{resource}")
+}
+
+/// `/<account><path>` and the query's parameters, by name, one per line.
+fn canonical_resource(account: &str, path: &str, query: &[(&str, &str)]) -> String {
+    let mut params: BTreeMap<String, Vec<&str>> = BTreeMap::new();
+    for (k, v) in query {
+        params.entry(k.to_ascii_lowercase()).or_default().push(v);
+    }
+    let mut out = format!("/{account}{path}");
+    for (k, mut values) in params {
+        values.sort();
+        out.push_str(&format!("\n{k}:{}", values.join(",")));
+    }
+    out
+}
+
+fn sign(key: &str, text: &str) -> Result<String> {
+    let engine = base64::engine::general_purpose::STANDARD;
+    let key = engine
+        .decode(key)
+        .map_err(|_| DriverError::Config("The Azure Storage access key is not valid base64".to_string()))?;
+    let mut mac = Hmac::<Sha256>::new_from_slice(&key).map_err(|e| DriverError::Config(e.to_string()))?;
+    mac.update(text.as_bytes());
+    Ok(engine.encode(mac.finalize().into_bytes()))
+}
+
+// ---- Listings (XML) ----
+
+fn unescape(text: &str) -> String {
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// The inner text of every `<tag>…</tag>` (or `<tag attr…>…</tag>`), in order.
+fn elements<'a>(xml: &'a str, tag: &str) -> Vec<&'a str> {
+    let close = format!("</{tag}>");
+    let mut out = Vec::new();
+    let mut rest = xml;
+    loop {
+        let Some(at) = rest.find(&format!("<{tag}")) else { break };
+        let after = &rest[at + tag.len() + 1..];
+        // `<Blob>` must not match `<BlobPrefix>`.
+        let Some(first) = after.chars().next() else { break };
+        if first != '>' && first != ' ' && first != '/' {
+            rest = after;
+            continue;
+        }
+        if first == '/' {
+            rest = after;
+            continue;
+        }
+        let Some(open_end) = after.find('>') else { break };
+        let body = &after[open_end + 1..];
+        let Some(end) = body.find(&close) else { break };
+        out.push(&body[..end]);
+        rest = &body[end + close.len()..];
+    }
+    out
+}
+
+fn text_of(xml: &str, tag: &str) -> Option<String> {
+    elements(xml, tag).first().map(|t| unescape(t))
+}
+
+fn names_of(xml: &str, tag: &str) -> Vec<String> {
+    elements(xml, tag).iter().filter_map(|e| text_of(e, "Name")).collect()
+}
+
+/// A container listing's entries, named relative to `prefix`.
+fn blob_entries(xml: &str, prefix: &str) -> Vec<Entry> {
+    let strip = |n: String| n.strip_prefix(prefix).map(str::to_string).unwrap_or(n);
+    let mut out: Vec<Entry> = elements(xml, "BlobPrefix")
+        .iter()
+        .filter_map(|e| text_of(e, "Name"))
+        .map(|n| Entry { name: strip(n), folder: true, size: None })
+        .collect();
+    out.extend(elements(xml, "Blob").iter().filter_map(|e| {
+        Some(Entry {
+            name: strip(text_of(e, "Name")?),
+            folder: false,
+            size: text_of(e, "Content-Length").and_then(|s| s.parse().ok()),
+        })
+    }));
+    out.retain(|e| !e.name.is_empty());
+    out
+}
+
+/// A directory listing's entries; folders end in `/`.
+fn file_entries(xml: &str) -> Vec<Entry> {
+    let mut out: Vec<Entry> = elements(xml, "Directory")
+        .iter()
+        .filter_map(|e| text_of(e, "Name"))
+        .map(|n| Entry { name: format!("{n}/"), folder: true, size: None })
+        .collect();
+    out.extend(elements(xml, "File").iter().filter_map(|e| {
+        Some(Entry {
+            name: text_of(e, "Name")?,
+            folder: false,
+            size: text_of(e, "Content-Length").and_then(|s| s.parse().ok()),
+        })
+    }));
+    out
+}
+
+fn size_label(size: Option<u64>) -> String {
+    match size {
+        Some(n) => format!("file, {n} bytes"),
+        None => "file".to_string(),
+    }
+}
+
+fn column(name: &str, type_: String) -> SchemaColumn {
+    SchemaColumn { name: name.to_string(), type_, attributes: Vec::new(), foreign_keys: Vec::new() }
+}
+
+/// The tables of one container or share: its top entries, a folder's
+/// columns being what `inside` lists in it.
+fn tables_of(top: &[Entry], inside: &BTreeMap<String, Vec<Entry>>) -> BTreeMap<String, Vec<SchemaColumn>> {
+    top.iter()
+        .map(|e| {
+            let columns = if e.folder {
+                inside
+                    .get(&e.name)
+                    .map(|items| {
+                        items
+                            .iter()
+                            .map(|i| column(&i.name, if i.folder { "folder".to_string() } else { size_label(i.size) }))
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            } else {
+                vec![column("size", size_label(e.size))]
+            };
+            (e.name.clone(), columns)
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+
+    use super::*;
+    use crate::aws_test_server::{MockResponse, MockServer};
+
+    // "key" in base64.
+    const KEY: &str = "a2V5";
+
+    fn config(pairs: &[(&str, &str)]) -> Result<AzureStorageConfig> {
+        let env: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+        let driver = DriverConfig::from_env_source(&env, None, false)?;
+        AzureStorageConfig::from_env_source(driver, &env)
+    }
+
+    #[test]
+    fn reads_the_account_and_its_credentials() {
+        let c = config(&[("CUBEJS_DB_TYPE", "azurestorage"), ("CUBEJS_DB_USER", "acct"), ("CUBEJS_DB_PASS", KEY)]).unwrap();
+        assert_eq!(c.account, "acct");
+        assert_eq!(c.blob_endpoint, "https://acct.blob.core.windows.net");
+        assert_eq!(c.file_endpoint, "https://acct.file.core.windows.net");
+        assert!(!format!("{c:?}").contains(KEY));
+
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_AZURE_ACCOUNT", "acct"),
+            ("CUBEJS_DB_AZURE_SAS_TOKEN", "?sv=1&sig=x"),
+            ("CUBEJS_DB_NAME", "/raw/"),
+        ])
+        .unwrap();
+        assert_eq!(c.sas.as_deref(), Some("sv=1&sig=x"));
+        assert_eq!(c.only.as_deref(), Some("raw"));
+
+        assert!(config(&[("CUBEJS_DB_TYPE", "azurestorage"), ("CUBEJS_DB_USER", "acct")]).is_err());
+        assert!(config(&[("CUBEJS_DB_TYPE", "azurestorage"), ("CUBEJS_DB_PASS", KEY)]).is_err());
+        assert!(config(&[("CUBEJS_DB_TYPE", "azurestorage"), ("CUBEJS_DB_USER", "acct"), ("CUBEJS_DB_PASS", "not base64!")]).is_err());
+    }
+
+    #[test]
+    fn signs_as_shared_key_does() {
+        let resource = canonical_resource("acct", "/raw", &[("restype", "container"), ("comp", "list"), ("delimiter", "/")]);
+        assert_eq!(resource, "/acct/raw\ncomp:list\ndelimiter:/\nrestype:container");
+        let text = string_to_sign(
+            "GET",
+            &[("x-ms-version", "2021-08-06"), ("x-ms-date", "Fri, 05 Dec 2026 12:00:00 GMT")],
+            &resource,
+        );
+        assert_eq!(
+            text,
+            "GET\n\n\n\n\n\n\n\n\n\n\n\nx-ms-date:Fri, 05 Dec 2026 12:00:00 GMT\nx-ms-version:2021-08-06\n/acct/raw\ncomp:list\ndelimiter:/\nrestype:container"
+        );
+        // HMAC-SHA256 with the key "key", base64 (python: hmac.new(b"key", b"abc", sha256)).
+        assert_eq!(sign(KEY, "abc").unwrap(), "nBluMtwBdfhvSxy4konWYZ3mvuaZ5MN45oMJ7Zehpqs=");
+    }
+
+    #[test]
+    fn reads_the_listings() {
+        let containers = "<EnumerationResults><Containers><Container><Name>raw</Name><Properties><Etag>x</Etag></Properties></Container><Container><Name>a&amp;b</Name></Container></Containers></EnumerationResults>";
+        assert_eq!(names_of(containers, "Container"), ["raw", "a&b"]);
+        let blobs = "<EnumerationResults><Prefix>das/</Prefix><Blobs><BlobPrefix><Name>das/2026/</Name></BlobPrefix><Blob><Name>das/a.sgy</Name><Properties><Content-Length>1024</Content-Length></Properties></Blob></Blobs></EnumerationResults>";
+        assert_eq!(
+            blob_entries(blobs, "das/"),
+            [
+                Entry { name: "2026/".into(), folder: true, size: None },
+                Entry { name: "a.sgy".into(), folder: false, size: Some(1024) },
+            ]
+        );
+        let files = "<EnumerationResults><Entries><Directory><Name>logs</Name></Directory><File><Name>x.csv</Name><Properties><Content-Length>7</Content-Length></Properties></File></Entries></EnumerationResults>";
+        assert_eq!(
+            file_entries(files),
+            [
+                Entry { name: "logs/".into(), folder: true, size: None },
+                Entry { name: "x.csv".into(), folder: false, size: Some(7) },
+            ]
+        );
+        assert_eq!(text_of("<Error><Code>AuthenticationFailed</Code><Message>Bad sig</Message></Error>", "Message").as_deref(), Some("Bad sig"));
+    }
+
+    fn reply(xml: &str) -> MockResponse {
+        MockResponse { status: 200, headers: vec![("Content-Type".into(), "application/xml".into())], body: xml.as_bytes().to_vec() }
+    }
+
+    #[tokio::test]
+    async fn lists_containers_and_shares_as_the_schema_tree() {
+        let server = MockServer::start(|req| {
+            let t = req.target.as_str();
+            if t.starts_with("/blob/?") {
+                reply("<EnumerationResults><Containers><Container><Name>raw</Name></Container></Containers></EnumerationResults>")
+            } else if t.starts_with("/blob/raw?") && t.contains("prefix=das%2F") {
+                reply("<EnumerationResults><Blobs><Blob><Name>das/a.sgy</Name><Properties><Content-Length>10</Content-Length></Properties></Blob></Blobs></EnumerationResults>")
+            } else if t.starts_with("/blob/raw?") {
+                reply("<EnumerationResults><Blobs><BlobPrefix><Name>das/</Name></BlobPrefix><Blob><Name>readme.txt</Name><Properties><Content-Length>3</Content-Length></Properties></Blob></Blobs></EnumerationResults>")
+            } else if t.starts_with("/file/?") {
+                reply("<EnumerationResults><Shares><Share><Name>raw</Name></Share><Share><Name>docs</Name></Share></Shares></EnumerationResults>")
+            } else if t.starts_with("/file/raw/logs?") || t.starts_with("/file/docs?") {
+                reply("<EnumerationResults><Entries></Entries></EnumerationResults>")
+            } else if t.starts_with("/file/raw?") {
+                reply("<EnumerationResults><Entries><Directory><Name>logs</Name></Directory></Entries></EnumerationResults>")
+            } else {
+                MockResponse { status: 404, headers: vec![], body: b"<Error><Message>nope</Message></Error>".to_vec() }
+            }
+        })
+        .await;
+        let blob = format!("{}/blob", server.endpoint);
+        let file = format!("{}/file", server.endpoint);
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_USER", "acct"),
+            ("CUBEJS_DB_PASS", KEY),
+            ("CUBEJS_DB_AZURE_BLOB_ENDPOINT", &blob),
+            ("CUBEJS_DB_AZURE_FILE_ENDPOINT", &file),
+        ])
+        .unwrap();
+        let driver = AzureStorageDriver::new(c).unwrap();
+        driver.test_connection().await.unwrap();
+        let tree = driver.tables_schema().await.unwrap();
+        let schemas: Vec<&String> = tree.keys().collect();
+        assert_eq!(schemas, ["docs", "raw", "raw (share)"]);
+        let raw = &tree["raw"];
+        assert_eq!(raw["das/"].iter().map(|c| (c.name.as_str(), c.type_.as_str())).collect::<Vec<_>>(), [("a.sgy", "file, 10 bytes")]);
+        assert_eq!(raw["readme.txt"][0].type_, "file, 3 bytes");
+        assert!(tree["raw (share)"].contains_key("logs/"));
+        // Every request was signed with the account's key.
+        let requests = server.requests();
+        assert!(requests.iter().all(|r| r.header("authorization").is_some_and(|a| a.starts_with("SharedKey acct:"))));
+        assert!(driver.query("SELECT 1", &[], &QueryOptions::default()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_failure_says_what_the_service_answered() {
+        let server = MockServer::start(|_| MockResponse {
+            status: 403,
+            headers: vec![],
+            body: b"<Error><Code>AuthenticationFailed</Code><Message>Server failed to authenticate the request</Message></Error>".to_vec(),
+        })
+        .await;
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_USER", "acct"),
+            ("CUBEJS_DB_AZURE_SAS_TOKEN", "sv=1&sig=x"),
+            ("CUBEJS_DB_AZURE_BLOB_ENDPOINT", &server.endpoint),
+            ("CUBEJS_DB_AZURE_FILE_ENDPOINT", &server.endpoint),
+        ])
+        .unwrap();
+        let err = AzureStorageDriver::new(c).unwrap().test_connection().await.unwrap_err().to_string();
+        assert!(err.contains("failed to authenticate"), "{err}");
+        // The SAS goes in the query, not in a header.
+        assert!(server.requests().iter().all(|r| r.target.contains("sig=x") && r.header("authorization").is_none()));
+    }
+}

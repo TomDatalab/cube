@@ -2230,6 +2230,7 @@ dependencies = [
  "futures",
  "hdf5-reader",
  "hdf5-writer",
+ "hmac 0.12.1",
  "jsonwebtoken",
  "log",
  "md-5 0.10.6",

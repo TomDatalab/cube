@@ -1698,6 +1698,7 @@ mod tests {
             "CUBEJS_DB_BQ_CREDENTIALS",
             "CUBEJS_DB_DATABRICKS_TOKEN",
             "CUBEJS_DB_SNOWFLAKE_PRIVATE_KEY_PATH",
+            "CUBEJS_DB_AZURE_SAS_TOKEN",
         ] {
             assert!(is_secret(var), "{var}");
         }

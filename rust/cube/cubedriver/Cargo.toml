@@ -34,6 +34,8 @@ url = "2"
 # BigQuery / Snowflake service-account JWTs (RS256, `ring` backend — no OpenSSL)
 jsonwebtoken = { version = "9", default-features = false, features = ["use_pem"] }
 sha2 = "0.10"
+# Azure Storage Shared Key (HMAC-SHA256)
+hmac = { version = "0.12", optional = true }
 
 # MS SQL (TDS) with rustls. `rustls-native-certs` brings `openssl-probe`, which
 # is a pure-Rust crate that only looks up the system certificate paths — it
@@ -107,7 +109,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest", "microsoftads",
+    "whatsapp", "pinterest", "microsoftads", "azurestorage",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -125,6 +127,8 @@ ksql = ["dep:rskafka", "dep:regex"]
 sqlite = ["dep:rusqlite"]
 duckdb = ["dep:duckdb"]
 minio = ["duckdb", "dep:aws-sdk-s3", "dep:hdf5-reader"]
+# Lists an Azure Storage Account's containers and file shares (no queries).
+azurestorage = ["dep:hmac"]
 # Platform APIs (Google, ...) materialized to local Parquet read by DuckDB
 # (`src/api`, internal); reqwest and jsonwebtoken are always built (BigQuery).
 api = ["duckdb"]

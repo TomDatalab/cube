@@ -163,12 +163,36 @@ fn the_endpoint_comes_from_the_url_or_the_host() {
     assert_eq!(c.access_key.as_deref(), Some("minioadmin"));
     assert_eq!(c.bucket.as_deref(), Some("raw"));
 
-    assert_eq!(endpoint_of("minio", Some(9100), true), "https://minio:9100");
-    assert_eq!(endpoint_of("http://minio:9000", Some(9100), false), "http://minio:9000");
-    assert_eq!(endpoint_of("https://minio", None, false), "https://minio:9000");
+    assert_eq!(endpoint_of("minio", Some(9100), true, 9000), "https://minio:9100");
+    assert_eq!(endpoint_of("http://minio:9000", Some(9100), false, 9000), "http://minio:9000");
+    assert_eq!(endpoint_of("https://minio", None, false, 9000), "https://minio:9000");
 
     assert!(config(&[("CUBEJS_DB_TYPE", "minio")]).is_err());
     assert!(config(&[("CUBEJS_DB_TYPE", "minio"), ("CUBEJS_DB_MINIO_ENDPOINT", "minio:9000")]).is_err());
+}
+
+fn config_as(pairs: &[(&str, &str)], flavor: StoreFlavor) -> Result<MinioConfig> {
+    let env: HashMap<String, String> = pairs.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect();
+    let driver = DriverConfig::from_env_source(&env, None, false)?;
+    MinioConfig::from_env_source_as(driver, &env, flavor)
+}
+
+#[test]
+fn s3_and_ozone_have_their_own_defaults() {
+    // Amazon S3 without a host: the region's endpoint, over TLS.
+    let c = config_as(&[("CUBEJS_DB_TYPE", "s3"), ("CUBEJS_DB_MINIO_REGION", "sa-east-1")], StoreFlavor::S3).unwrap();
+    assert_eq!(c.endpoint, "https://s3.sa-east-1.amazonaws.com");
+    assert_eq!(c.region, "sa-east-1");
+    let c = config_as(&[("CUBEJS_DB_TYPE", "s3")], StoreFlavor::S3).unwrap();
+    assert_eq!(c.endpoint, "https://s3.us-east-1.amazonaws.com");
+    // A host of its own (an S3-compatible service): TLS on 443 unless told.
+    let c = config_as(&[("CUBEJS_DB_TYPE", "s3"), ("CUBEJS_DB_HOST", "storage.example.org")], StoreFlavor::S3).unwrap();
+    assert_eq!(c.endpoint, "https://storage.example.org:443");
+    // Ozone's S3 gateway listens on 9878.
+    let c = config_as(&[("CUBEJS_DB_TYPE", "ozone"), ("CUBEJS_DB_HOST", "ozone-s3g")], StoreFlavor::Ozone).unwrap();
+    assert_eq!(c.endpoint, "http://ozone-s3g:9878");
+    let err = config_as(&[("CUBEJS_DB_TYPE", "ozone")], StoreFlavor::Ozone).unwrap_err().to_string();
+    assert!(err.contains("Apache Ozone needs"), "{err}");
 }
 
 #[test]

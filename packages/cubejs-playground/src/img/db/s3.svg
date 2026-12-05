@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A bucket: object storage (Amazon S3). -->
+  <ellipse cx="24" cy="11" rx="17" ry="5.5" fill="#F58536"/>
+  <path d="M7 11 L11.5 39 C12 42 17.5 44 24 44 C30.5 44 36 42 36.5 39 L41 11 C41 14 33.4 16.5 24 16.5 C14.6 16.5 7 14 7 11 Z" fill="#E05243"/>
+  <ellipse cx="24" cy="11" rx="13" ry="3.4" fill="#8C3123"/>
+  <path d="M9.6 24 C13 26 18.3 27 24 27 C29.7 27 35 26 38.4 24" stroke="#F58536" stroke-width="2" stroke-linecap="round"/>
+</svg>

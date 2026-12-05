@@ -485,7 +485,7 @@ pub const DIALECTS: &[Dialect] = &[
     Dialect {
         id: "clickhouse",
         label: "ClickHouse",
-        db_types: &["clickhouse"],
+        db_types: &["clickhouse", "sofiadb"],
         types: CLICKHOUSE_TYPES,
         portable: ["String", "Int32", "Int64", "Decimal(18,4)", "Bool", "Date", "DateTime64(3)"],
         text: "String",
@@ -584,7 +584,7 @@ pub const DIALECTS: &[Dialect] = &[
     Dialect {
         id: "minio",
         label: "MinIO",
-        db_types: &["minio"],
+        db_types: &["minio", "s3", "ozone"],
         types: DUCKDB_TYPES,
         portable: ["VARCHAR", "INTEGER", "BIGINT", "DECIMAL(18,4)", "BOOLEAN", "DATE", "TIMESTAMP"],
         text: "VARCHAR",
@@ -933,7 +933,7 @@ mod tests {
             "postgres", "mysql", "clickhouse", "bigquery", "snowflake", "mssql", "redshift", "druid",
             "firebolt", "cubestore", "crate", "materialize", "questdb", "vertica", "mongobi",
             "prestodb", "trino", "pinot", "athena", "mysqlauroraserverless", "dremio", "ksql",
-            "databricks-jdbc", "hive", "oracle", "sqlite", "duckdb", "minio",
+            "databricks-jdbc", "hive", "oracle", "sqlite", "duckdb", "minio", "sofiadb", "s3", "ozone",
         ] {
             assert!(of(db_type).is_some(), "{db_type}");
         }

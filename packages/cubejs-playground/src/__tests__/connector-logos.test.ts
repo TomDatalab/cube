@@ -9,7 +9,7 @@ const CONNECTORS = [
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
-  'threads', 'whatsapp', 'pinterest', 'microsoftads',
+  'threads', 'whatsapp', 'pinterest', 'microsoftads', 'sofiadb', 's3', 'ozone', 'azurestorage',
 ];
 
 describe('connector logos', () => {
@@ -21,6 +21,17 @@ describe('connector logos', () => {
       const logo = mapped.get(driver) ?? CONNECTOR_LOGOS[driver]?.logo;
       expect(logo, driver).toBeTruthy();
     }
+  });
+
+  it('SofiaDB has the owl, and the storage forms ask for what each needs', () => {
+    const entry = (driver: string) => envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === driver)) as any;
+    const db = (driver: string) => entry(driver).databases.find((d: any) => d.driver === driver);
+    expect(db('sofiadb').logo).toContain('sofiadb');
+    const envs = (driver: string) => entry(driver).settings.map((s: any) => s.env);
+    expect(envs('s3')).toEqual(expect.arrayContaining(['CUBEJS_DB_MINIO_REGION', 'CUBEJS_DB_NAME', 'CUBEJS_DB_USER', 'CUBEJS_DB_PASS']));
+    expect(envs('ozone')).toEqual(expect.arrayContaining(['CUBEJS_DB_HOST', 'CUBEJS_DB_PORT']));
+    expect(envs('azurestorage')).toEqual(['CUBEJS_DB_USER', 'CUBEJS_DB_PASS', 'CUBEJS_DB_AZURE_SAS_TOKEN', 'CUBEJS_DB_NAME']);
+    expect(db('azurestorage').instructions).toContain('runs no queries');
   });
 
   it('the LinkedIn form offers the API version its error hint names', () => {

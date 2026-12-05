@@ -16,6 +16,10 @@ import logoDruid from '../img/db/druid.svg';
 import logoQuestdb from '../img/db/questdb.svg';
 import logoMaterialize from '../img/db/materialize.svg';
 import logoMinio from '../img/db/minio.svg';
+import logoSofiadb from '../img/db/sofiadb.svg';
+import logoS3 from '../img/db/s3.svg';
+import logoOzone from '../img/db/ozone.svg';
+import logoAzureStorage from '../img/db/azurestorage.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
@@ -49,6 +53,12 @@ const envVarsDbMap = [
       { title: 'MySQL', driver: 'mysql', logo: logoMysql },
       { title: 'AWS Redshift', driver: 'redshift', logo: logoRedshift },
       { title: 'ClickHouse', driver: 'clickhouse', logo: logoClickhouse },
+      {
+        title: 'SofiaDB',
+        driver: 'sofiadb',
+        logo: logoSofiadb,
+        instructions: 'SofiaDB over its HTTP port (<code>8201</code> on a local cluster), as ClickHouse is reached.',
+      },
       { title: 'Hive/SparkSQL', driver: 'hive', logo: logoHive },
       { title: 'Oracle', driver: 'oracle', logo: logoOracle },
       { title: 'QuestDB', driver: 'questdb', logo: logoQuestdb },
@@ -193,6 +203,66 @@ partition folders (<code>ano=2026/</code>) included. Leave the bucket empty to l
       { env: 'CUBEJS_DB_PASS', title: 'Secret Key' },
       { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
       { env: 'CUBEJS_DB_MINIO_REGION', title: 'Region (us-east-1)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Amazon S3',
+        driver: 's3',
+        logo: logoS3,
+        instructions: `
+Each folder of the bucket is a table, as with MinIO. Leave the endpoint empty for Amazon S3 in the region;
+fill it in for another S3-compatible service. Leave the bucket empty to list every bucket.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_MINIO_REGION', title: 'Region (us-east-1)' },
+      { env: 'CUBEJS_DB_NAME', title: 'Bucket' },
+      { env: 'CUBEJS_DB_USER', title: 'Access Key ID' },
+      { env: 'CUBEJS_DB_PASS', title: 'Secret Access Key' },
+      { env: 'CUBEJS_DB_HOST', title: 'Endpoint (empty for Amazon S3)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Apache Ozone',
+        driver: 'ozone',
+        logo: logoOzone,
+        instructions: `
+Ozone through its S3 gateway (<code>s3g</code>, port <code>9878</code>): each bucket of the
+<code>s3v</code> volume, or one linked to it, is listed as with MinIO.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'S3 gateway (host or http://host:9878)' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (9878)' },
+      { env: 'CUBEJS_DB_NAME', title: 'Bucket' },
+      { env: 'CUBEJS_DB_USER', title: 'Access Key' },
+      { env: 'CUBEJS_DB_PASS', title: 'Secret Key' },
+      { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Azure Storage Account',
+        driver: 'azurestorage',
+        logo: logoAzureStorage,
+        instructions: `
+Lists the account's Blob containers and Azure Files shares, and what is at their top, as schemas and
+tables; it runs no queries. Give an access key, or a SAS token in its place.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_USER', title: 'Storage account name' },
+      { env: 'CUBEJS_DB_PASS', title: 'Access key' },
+      { env: 'CUBEJS_DB_AZURE_SAS_TOKEN', title: 'SAS token (instead of the key)' },
+      { env: 'CUBEJS_DB_NAME', title: 'Container or share (empty for all)' },
     ],
   },
   {

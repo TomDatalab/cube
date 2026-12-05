@@ -58,7 +58,7 @@ pub use pinot::{PinotConfig, PinotDriver};
 pub mod athena;
 #[cfg(feature = "mysqlauroraserverless")]
 pub mod mysql_aurora_serverless;
-#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless", feature = "minio", feature = "api")))]
+#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless", feature = "minio", feature = "api", feature = "azurestorage")))]
 mod aws_test_server;
 #[cfg(feature = "dremio")]
 pub mod dremio;
@@ -71,7 +71,9 @@ pub mod duckdb;
 #[cfg(feature = "minio")]
 pub mod minio;
 #[cfg(feature = "minio")]
-pub use minio::{MinioConfig, MinioDriver};
+pub use minio::{MinioConfig, MinioDriver, StoreFlavor};
+#[cfg(feature = "azurestorage")]
+pub mod azure_storage;
 #[cfg(feature = "api")]
 pub mod api;
 #[cfg(feature = "ga4")]

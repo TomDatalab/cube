@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A storage account: containers stacked in a case (Azure Storage). -->
+  <rect x="5" y="9" width="38" height="30" rx="4" fill="#0078D4"/>
+  <rect x="10" y="14" width="28" height="5" rx="1.5" fill="#FFFFFF"/>
+  <rect x="10" y="21.5" width="28" height="5" rx="1.5" fill="#83B9F9"/>
+  <rect x="10" y="29" width="28" height="5" rx="1.5" fill="#FFFFFF"/>
+  <circle cx="34" cy="16.5" r="1.4" fill="#0078D4"/>
+  <circle cx="34" cy="24" r="1.4" fill="#0078D4"/>
+  <circle cx="34" cy="31.5" r="1.4" fill="#0078D4"/>
+</svg>

@@ -116,7 +116,7 @@ impl SourceDialect {
         match driver.config().data_source.db_type.as_deref() {
             Some(
                 "postgres" | "redshift" | "materialize" | "questdb" | "crate" | "cratedb"
-                | "clickhouse" | "mysql" | "mysqlauroraserverless" | "mongobi" | "snowflake"
+                | "clickhouse" | "sofiadb" | "mysql" | "mysqlauroraserverless" | "mongobi" | "snowflake"
                 | "bigquery" | "duckdb" | "databricks" | "databricks-jdbc",
             ) => Self::Typed,
             Some("trino" | "prestodb" | "athena") => Self::TypedKeywords,
