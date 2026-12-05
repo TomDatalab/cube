@@ -620,6 +620,39 @@ impl SqlDialectTools {
         res
     }
 
+    /// SAP HANA: ADD_MONTHS for calendar units, ADD_DAYS and ADD_SECONDS
+    /// for the others.
+    fn hana_apply_interval(date: String, interval: &str, negate: bool) -> String {
+        let parsed = ParsedInterval::parse(interval);
+        let get = |unit: &str| parsed.get(unit).unwrap_or(0);
+        let sign = if negate { -1 } else { 1 };
+        let months = get("year") * 12 + get("quarter") * 3 + get("month");
+        let days = get("week") * 7 + get("day");
+        let mut res = date;
+        if months != 0 {
+            res = format!("ADD_MONTHS({res}, {})", sign * months);
+        }
+        if days != 0 {
+            res = format!("ADD_DAYS({res}, {})", sign * days);
+        }
+        // Each unit on its own, as seconds.
+        for (unit, per) in [("hour", 3600), ("minute", 60), ("second", 1)] {
+            let n = get(unit);
+            if n != 0 {
+                res = if per == 1 {
+                    format!("ADD_SECONDS({res}, {})", sign * n)
+                } else {
+                    format!("ADD_SECONDS({res}, {} * {per})", sign * n)
+                };
+            }
+        }
+        if get("millisecond") != 0 {
+            let millis = Self::millis_as_seconds(get("millisecond"));
+            res = format!("ADD_SECONDS({res}, {}{millis})", if negate { "-" } else { "" });
+        }
+        res
+    }
+
     /// `PinotQuery.applyInterval`: fixed-length units as epoch-millis offsets,
     /// calendar units through TIMESTAMPADD.
     fn pinot_apply_interval(
@@ -785,6 +818,8 @@ impl DriverTools for SqlDialectTools {
                 "CAST((COALESCE({field}, CAST(NULL AS TIMESTAMP)) AT TIME ZONE '{tz}') AS TIMESTAMP)"
             ),
             Dialect::Vertica | Dialect::Firebolt => format!("{field} AT TIME ZONE '{tz}'"),
+            // UTC to the zone, by HANA's time zone tables.
+            Dialect::Hana => format!("UTCTOLOCAL({field}, '{tz}')"),
             // `OracleQuery.convertTz` leaves the field as it is.
             Dialect::Oracle => field,
             // `SqliteQuery.convertTz` appends the offset with its sign flipped:
@@ -934,6 +969,27 @@ impl DriverTools for SqlDialectTools {
                 };
                 Ok(format!("TRUNC({d}, '{model}')"))
             }
+            // Truncated through its text, which TO_TIMESTAMP reads back;
+            // WEEKDAY is 0 on Monday.
+            Dialect::Hana => {
+                let at = |format: &str, suffix: &str, parse: &str| {
+                    format!("TO_TIMESTAMP(TO_VARCHAR({d}, '{format}'){suffix}, '{parse}')")
+                };
+                Ok(match g {
+                    "second" => at("YYYY-MM-DD HH24:MI:SS", "", "YYYY-MM-DD HH24:MI:SS"),
+                    "minute" => at("YYYY-MM-DD HH24:MI", "", "YYYY-MM-DD HH24:MI"),
+                    "hour" => at("YYYY-MM-DD HH24", "", "YYYY-MM-DD HH24"),
+                    "day" => at("YYYY-MM-DD", "", "YYYY-MM-DD"),
+                    "week" => format!("ADD_DAYS({}, -WEEKDAY({d}))", at("YYYY-MM-DD", "", "YYYY-MM-DD")),
+                    "month" => at("YYYY-MM", " || '-01'", "YYYY-MM-DD"),
+                    "quarter" => format!(
+                        "ADD_MONTHS({}, FLOOR((MONTH({d}) - 1) / 3) * 3)",
+                        at("YYYY", " || '-01-01'", "YYYY-MM-DD")
+                    ),
+                    "year" => at("YYYY", " || '-01-01'", "YYYY-MM-DD"),
+                    _ => return Err(unsupported()),
+                })
+            }
             Dialect::Oracle => {
                 let model = match g {
                     "day" => "DD",
@@ -1052,6 +1108,9 @@ impl DriverTools for SqlDialectTools {
             // Oracle driver's spelling of a bind placeholder. The planner casts
             // literals through here too, and the driver binds a bare `?` the
             // same way, so the value is passed as it is.
+            Dialect::Hana => format!(
+                "TO_TIMESTAMP(REPLACE(REPLACE({field}, 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3')"
+            ),
             Dialect::Oracle => {
                 format!("TO_TIMESTAMP_TZ({field}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF\"Z\"')")
             }
@@ -1079,6 +1138,9 @@ impl DriverTools for SqlDialectTools {
             | Dialect::Druid
             | Dialect::DuckDb => format!("{field}::timestamp"),
             Dialect::Presto | Dialect::Trino => format!("from_iso8601_timestamp({field})"),
+            Dialect::Hana => format!(
+                "TO_TIMESTAMP(REPLACE(REPLACE({field}, 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3')"
+            ),
             Dialect::Oracle => format!(
                 "CAST(TO_TIMESTAMP_TZ({field}, 'YYYY-MM-DD\"T\"HH24:MI:SS.FF\"Z\"') AS DATE)"
             ),
@@ -1365,6 +1427,33 @@ impl DriverTools for SqlDialectTools {
                     "date_add('{unit}',\n      floor(\n        date_diff('{unit}', {origin_expr}, {source}) / {count}\n      ) * {count},\n      {origin_expr}\n    )"
                 ))
             }
+            // Months or seconds from the origin, whole intervals of them.
+            Dialect::Hana => {
+                let parsed = ParsedInterval::parse(&interval);
+                let get = |unit: &str| parsed.get(unit).unwrap_or(0);
+                let origin_ts = format!(
+                    "TO_TIMESTAMP(REPLACE(REPLACE('{origin}', 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3')"
+                );
+                let months = get("year") * 12 + get("quarter") * 3 + get("month");
+                let seconds = get("week") * 604_800
+                    + get("day") * 86_400
+                    + get("hour") * 3600
+                    + get("minute") * 60
+                    + get("second");
+                if months > 0 && seconds == 0 {
+                    return Ok(format!(
+                        "ADD_MONTHS({origin_ts}, FLOOR(MONTHS_BETWEEN({origin_ts}, {source}) / {months}) * {months})"
+                    ));
+                }
+                if seconds > 0 && months == 0 {
+                    return Ok(format!(
+                        "ADD_SECONDS({origin_ts}, FLOOR(SECONDS_BETWEEN({origin_ts}, {source}) / {seconds}) * {seconds})"
+                    ));
+                }
+                Err(self.unsupported(format!(
+                    "mixed month/second intervals in custom granularities: {interval}"
+                )))
+            }
             // `OracleQuery.dateBin`: month arithmetic for calendar intervals,
             // second arithmetic for fixed-length ones.
             Dialect::Oracle => {
@@ -1493,6 +1582,7 @@ impl SqlDialectTools {
                 .collect::<Result<Vec<_>, _>>()?
                 .into_iter()
                 .fold(date, |acc, part| format!("{acc} {op} interval {part}")),
+            Dialect::Hana => Self::hana_apply_interval(date, interval, negate),
             Dialect::Oracle => Self::oracle_apply_interval(date, interval, negate),
             Dialect::Pinot => self.pinot_apply_interval(date, interval, sign)?,
             Dialect::Hive

@@ -76,6 +76,8 @@ pub use minio::{MinioConfig, MinioDriver, StoreFlavor};
 pub mod azure_storage;
 #[cfg(feature = "files")]
 pub mod files;
+#[cfg(feature = "hana")]
+pub mod hana;
 #[cfg(feature = "api")]
 pub mod api;
 #[cfg(feature = "ga4")]

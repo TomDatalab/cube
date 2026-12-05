@@ -115,12 +115,15 @@ pub enum Dialect {
     Pinot,
     #[serde(alias = "duckdb")]
     DuckDb,
+    /// SAP HANA.
+    #[serde(alias = "hana")]
+    Hana,
 }
 
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 64] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 69] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -140,6 +143,7 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 64] = [
     ("crate", Dialect::Crate),
     ("hive", Dialect::Hive),
     ("oracle", Dialect::Oracle),
+    ("hana", Dialect::Hana),
     ("sqlite", Dialect::Sqlite),
     ("materialize", Dialect::Postgres),
     ("cubestore", Dialect::CubeStore),
@@ -172,6 +176,11 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 64] = [
     ("sharepointfolders", Dialect::DuckDb),
     ("kaggle", Dialect::DuckDb),
     ("huggingface", Dialect::DuckDb),
+    // ERP data read into NDJSON files, read by DuckDB.
+    ("sap_s4hana", Dialect::DuckDb),
+    ("sap_extractors", Dialect::DuckDb),
+    ("oracle_erp", Dialect::DuckDb),
+    ("netsuite", Dialect::DuckDb),
     // An Azure Storage Account is only listed; it runs no queries.
     ("azurestorage", Dialect::DuckDb),
     // Google Analytics 4 reports, as Parquet read by DuckDB.
@@ -208,7 +217,7 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 64] = [
 impl Dialect {
     /// Every dialect the Rust planner renders, in the order they are listed in
     /// an error message.
-    pub const ALL: [Dialect; 24] = [
+    pub const ALL: [Dialect; 25] = [
         Dialect::Postgres,
         Dialect::CubeStore,
         Dialect::MySql,
@@ -233,6 +242,7 @@ impl Dialect {
         Dialect::QuestDb,
         Dialect::Pinot,
         Dialect::DuckDb,
+        Dialect::Hana,
     ];
 
     /// The dialect a data source of type `db_type` (`CUBEJS_DB_TYPE`, or a
@@ -285,6 +295,7 @@ impl Dialect {
             Self::QuestDb => "quest_db",
             Self::Pinot => "pinot",
             Self::DuckDb => "duck_db",
+            Self::Hana => "hana",
         }
     }
 
@@ -318,6 +329,7 @@ impl Dialect {
             Self::QuestDb => templates::questdb(),
             Self::Pinot => templates::pinot(),
             Self::DuckDb => templates::duckdb(),
+            Self::Hana => templates::hana(),
         }
     }
 
@@ -392,6 +404,7 @@ impl FromStr for Dialect {
             "questdb" => Ok(Self::QuestDb),
             "pinot" => Ok(Self::Pinot),
             "duckdb" | "minio" | "s3" | "ozone" | "ceph" | "azurestorage" => Ok(Self::DuckDb),
+            "hana" => Ok(Self::Hana),
             other => Err(crate::PlannerError::unsupported(format!(
                 "Unknown SQL dialect `{other}`. Supported dialects: {}",
                 Dialect::ALL

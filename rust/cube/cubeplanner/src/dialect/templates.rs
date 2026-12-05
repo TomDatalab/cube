@@ -1833,3 +1833,49 @@ pub fn duckdb() -> Result<MockSqlTemplatesRender, PlannerError> {
     );
     render(map)
 }
+
+/// SAP HANA: no `::` casts, no positional GROUP BY, no ILIKE, `DUMMY` for a
+/// one-row FROM; timestamps parsed with TO_TIMESTAMP after the ISO `T` and
+/// `Z` are taken out.
+pub fn hana() -> Result<MockSqlTemplatesRender, PlannerError> {
+    let mut map = base_map();
+    set(&mut map, "functions/UTCTIMESTAMP", "CURRENT_UTCTIMESTAMP");
+    set(
+        &mut map,
+        "expressions/timestamp_literal",
+        "TO_TIMESTAMP(REPLACE(REPLACE('{{ value }}', 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3')",
+    );
+    set(
+        &mut map,
+        "statements/group_by_exprs",
+        "{{ group_by | map(attribute='expr') | join(', ') }}",
+    );
+    unset(&mut map, "expressions/ilike");
+    set(
+        &mut map,
+        "tesseract/ilike",
+        "LOWER({{ expr }}) {% if negated %}NOT {% endif %}LIKE LOWER({{ pattern }}) ESCAPE '\\'",
+    );
+    set(
+        &mut map,
+        "expressions/like",
+        "{{ expr }} {% if negated %}NOT {% endif %}LIKE {{ pattern }}{% if default_escape %} ESCAPE '\\'{% endif %}",
+    );
+    set(
+        &mut map,
+        "statements/time_series_select",
+        concat!(
+            "SELECT TO_TIMESTAMP(REPLACE(dates.f, 'T', ' '), 'YYYY-MM-DD HH24:MI:SS.FF3') AS \"date_from\",\n",
+            "TO_TIMESTAMP(REPLACE(dates.t, 'T', ' '), 'YYYY-MM-DD HH24:MI:SS.FF3') AS \"date_to\" \n",
+            "FROM (\n",
+            "{% for time_item in seria %}",
+            "SELECT '{{ time_item[0] }}' AS f, '{{ time_item[1] }}' AS t FROM DUMMY",
+            "{% if not loop.last %} UNION ALL\n{% endif %}",
+            "{% endfor %}",
+            ") AS dates"
+        ),
+    );
+    set(&mut map, "types/string", "NVARCHAR(5000)");
+    set(&mut map, "types/binary", "VARBINARY(5000)");
+    render(map)
+}

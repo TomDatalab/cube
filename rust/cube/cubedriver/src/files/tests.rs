@@ -437,6 +437,138 @@ mod cloud {
         assert_eq!(count(&driver, "huggingface.imdb_plain_text_train").await, 3);
     }
 
+    #[test]
+    fn netsuite_signs_as_oauth_1_does() {
+        use super::super::netsuite::{encode, oauth_header, NetSuiteConfig};
+        let config = NetSuiteConfig {
+            account: "1234567_SB1".into(),
+            consumer_key: "ck".into(),
+            consumer_secret: "cs".into(),
+            token_id: "tk".into(),
+            token_secret: "ts".into(),
+            tables: vec!["customer".into()],
+            max_rows: 10,
+            refresh_minutes: 60,
+            api_url: "https://1234567-sb1.suitetalk.api.netsuite.com".into(),
+        };
+        let url = "https://1234567-sb1.suitetalk.api.netsuite.com/services/rest/query/v1/suiteql";
+        let header = oauth_header(&config, "POST", url, &[("limit", "1000".into()), ("offset", "0".into())], 1_700_000_000, "n1").unwrap();
+        assert!(header.starts_with("OAuth realm=\"1234567_SB1\", oauth_consumer_key=\"ck\""), "{header}");
+        // Python's hmac over the same base string.
+        assert!(header.ends_with(&format!("oauth_signature=\"{}\"", encode("S8leuLysRbEnIMSlNK/1sdITNLqz21OKgWL3t45TSEc="))), "{header}");
+        assert_eq!(encode("a b/c~"), "a%20b%2Fc~");
+    }
+
+    #[test]
+    fn odata_rows_are_flattened() {
+        use super::super::odata::{entity_sets_of, flat_row, page_of};
+        let row = json!({"__metadata": {"uri": "x"}, "SalesOrder": "1", "Net": "10.5", "CreationDate": "/Date(1700000000000)/", "to_Item": {"__deferred": {}}, "Qty": 3});
+        assert_eq!(flat_row(&row), json!({"SalesOrder": "1", "Net": "10.5", "CreationDate": "2023-11-14T22:13:20.000", "Qty": 3}));
+        let (rows, next) = page_of(&json!({"d": {"results": [{"a": 1}], "__next": "A_X?$skiptoken=2"}}));
+        assert_eq!((rows.len(), next.as_deref()), (1, Some("A_X?$skiptoken=2")));
+        let (rows, next) = page_of(&json!({"value": [{"a": 1}, {"a": 2}], "@odata.nextLink": "https://h/x?$skip=2"}));
+        assert_eq!((rows.len(), next.as_deref()), (2, Some("https://h/x?$skip=2")));
+        assert_eq!(entity_sets_of(&json!({"d": {"EntitySets": ["A", "B"]}})), ["A", "B"]);
+        assert_eq!(entity_sets_of(&json!({"value": [{"name": "A", "kind": "EntitySet"}, {"name": "F", "kind": "FunctionImport"}]})), ["A"]);
+    }
+
+    #[tokio::test]
+    async fn sap_reads_entity_sets_page_by_page() {
+        let server = MockServer::start(|r| {
+            if r.header("authorization") != Some("Basic dTpw") {
+                return MockResponse::json(401, "application/json", json!({"error": {"message": {"value": "Logon failed"}}}));
+            }
+            let q = query_of(r);
+            assert!(q.contains("sap-client=100"), "{}", r.target);
+            match path_of(r) {
+                "/sap/opu/odata/sap/Z_ODP_SRV/" => ok_json(json!({"d": {"EntitySets": ["FactsOf0FI_GL_14", "AttrOf0MATERIAL", "SomethingElse"]}})),
+                "/sap/opu/odata/sap/Z_ODP_SRV/FactsOf0FI_GL_14" if !q.contains("$skiptoken") => ok_json(json!({"d": {"results": [
+                    {"__metadata": {}, "BELNR": "1", "DMBTR": "10.00", "BUDAT": "/Date(1700000000000)/"},
+                ], "__next": "FactsOf0FI_GL_14?$skiptoken=1"}})),
+                "/sap/opu/odata/sap/Z_ODP_SRV/FactsOf0FI_GL_14" => ok_json(json!({"d": {"results": [{"BELNR": "2", "DMBTR": "5.00"}]}})),
+                "/sap/opu/odata/sap/Z_ODP_SRV/AttrOf0MATERIAL" => ok_json(json!({"d": {"results": [{"MATNR": "M1"}]}})),
+                other => MockResponse::json(404, "application/json", json!({"error": {"message": {"value": other}}})),
+            }
+        })
+        .await;
+        let cache = scratch("sap-cache");
+        let url = format!("{}/sap/opu/odata/sap/Z_ODP_SRV", server.endpoint);
+        let env = env(&[
+            ("CUBEJS_DB_TYPE", "sap_extractors"),
+            ("CUBEJS_DB_SAP_URL", &url),
+            ("CUBEJS_DB_USER", "u"),
+            ("CUBEJS_DB_PASS", "p"),
+            ("CUBEJS_DB_SAP_CLIENT", "100"),
+            ("CUBEJS_API_CACHE_DIR", &cache.display().to_string()),
+        ]);
+        let cfg = DriverConfig::from_env_source(&env, None, false).unwrap();
+        let remote = super::super::odata::ODataRemote::new(super::super::odata::ODataConfig::from_env_source(&cfg, &env, super::super::odata::Kind::Extractors).unwrap());
+        let driver = build(&env, "sap_extractors", Layout::Files, remote);
+        // Only the extractor sets.
+        assert_eq!(tables(&driver, "sap_extractors").await, ["attrof0material", "factsof0fi_gl_14"]);
+        assert_eq!(count(&driver, "sap_extractors.factsof0fi_gl_14").await, 2);
+    }
+
+    #[tokio::test]
+    async fn oracle_erp_and_netsuite_page_until_no_more() {
+        let server = MockServer::start(|r| {
+            let q = query_of(r);
+            let offset: usize = q.split('&').find_map(|p| p.strip_prefix("offset=")).and_then(|v| v.parse().ok()).unwrap_or(0);
+            match path_of(r) {
+                "/fscmRestApi/resources/latest/invoices" => {
+                    if r.header("authorization") != Some("Basic dTpw") {
+                        return MockResponse::json(401, "application/json", json!({"title": "Unauthorized"}));
+                    }
+                    let items: Vec<_> = (offset..(offset + 2).min(3)).map(|i| json!({"InvoiceId": i, "InvoiceAmount": 10 * i, "links": []})).collect();
+                    ok_json(json!({"items": items, "hasMore": offset + 2 < 3}))
+                }
+                "/services/rest/query/v1/suiteql" => {
+                    let auth = r.header("authorization").unwrap_or_default();
+                    if !auth.starts_with("OAuth realm=\"TSTDRV1\"") || r.header("prefer") != Some("transient") {
+                        return MockResponse::json(401, "application/json", json!({"title": "Unauthorized"}));
+                    }
+                    assert_eq!(r.json()["q"], "SELECT * FROM customer");
+                    let items: Vec<_> = (offset..(offset + 1).min(2)).map(|i| json!({"id": i.to_string(), "companyname": "ACME", "links": [{"rel": "self"}]})).collect();
+                    ok_json(json!({"items": items, "hasMore": offset + 1 < 2}))
+                }
+                other => MockResponse::json(404, "application/json", json!({"title": other})),
+            }
+        })
+        .await;
+        let cache = scratch("erp-cache");
+        let cache_dir = cache.display().to_string();
+        let env_o = env(&[
+            ("CUBEJS_DB_TYPE", "oracle_erp"),
+            ("CUBEJS_DB_ORACLE_ERP_URL", &server.endpoint),
+            ("CUBEJS_DB_USER", "u"),
+            ("CUBEJS_DB_PASS", "p"),
+            ("CUBEJS_DB_ORACLE_ERP_RESOURCES", "invoices"),
+            ("CUBEJS_API_CACHE_DIR", &cache_dir),
+        ]);
+        let cfg = DriverConfig::from_env_source(&env_o, None, false).unwrap();
+        let remote = super::super::oracle_erp::OracleErpRemote::new(super::super::oracle_erp::OracleErpConfig::from_env_source(&cfg, &env_o).unwrap());
+        let driver = build(&env_o, "oracle_erp", Layout::Files, remote);
+        assert_eq!(tables(&driver, "oracle_erp").await, ["invoices"]);
+        assert_eq!(count(&driver, "oracle_erp.invoices").await, 3);
+
+        let env_n = env(&[
+            ("CUBEJS_DB_TYPE", "netsuite"),
+            ("CUBEJS_DB_NETSUITE_ACCOUNT", "tstdrv1"),
+            ("CUBEJS_DB_NETSUITE_CONSUMER_KEY", "ck"),
+            ("CUBEJS_DB_NETSUITE_CONSUMER_SECRET", "cs"),
+            ("CUBEJS_DB_NETSUITE_TOKEN_ID", "tk"),
+            ("CUBEJS_DB_NETSUITE_TOKEN_SECRET", "ts"),
+            ("CUBEJS_DB_NETSUITE_TABLES", "customer"),
+            ("CUBEJS_DB_NETSUITE_API_URL", &server.endpoint),
+            ("CUBEJS_API_CACHE_DIR", &cache_dir),
+        ]);
+        let cfg = DriverConfig::from_env_source(&env_n, None, false).unwrap();
+        let remote = super::super::netsuite::NetSuiteRemote::new(super::super::netsuite::NetSuiteConfig::from_env_source(&cfg, &env_n).unwrap());
+        let driver = build(&env_n, "netsuite", Layout::Files, remote);
+        assert_eq!(tables(&driver, "netsuite").await, ["customer"]);
+        assert_eq!(count(&driver, "netsuite.customer").await, 2);
+    }
+
     #[tokio::test]
     async fn kaggle_lists_a_dataset_and_unzips_a_file() {
         let zipped = {

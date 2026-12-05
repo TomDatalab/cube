@@ -35,6 +35,12 @@ pub mod msgraph;
 pub mod kaggle;
 #[cfg(feature = "huggingface")]
 pub mod huggingface;
+#[cfg(feature = "erp")]
+pub mod netsuite;
+#[cfg(feature = "erp")]
+pub mod odata;
+#[cfg(feature = "erp")]
+pub mod oracle_erp;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

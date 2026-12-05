@@ -86,6 +86,7 @@ dialect_snapshots!(Vertica, vertica_grouped, vertica_by_month);
 dialect_snapshots!(Crate, crate_grouped, crate_by_month);
 dialect_snapshots!(Hive, hive_grouped, hive_by_month);
 dialect_snapshots!(Oracle, oracle_grouped, oracle_by_month);
+dialect_snapshots!(Hana, hana_grouped, hana_by_month);
 dialect_snapshots!(Sqlite, sqlite_grouped, sqlite_by_month);
 dialect_snapshots!(Druid, druid_grouped, druid_by_month);
 dialect_snapshots!(Firebolt, firebolt_grouped, firebolt_by_month);
@@ -115,6 +116,7 @@ fn every_dialect_quotes_and_parameterizes_the_way_its_driver_does() {
         (Dialect::Crate, '"', "$1"),
         (Dialect::Hive, '`', "?"),
         (Dialect::Oracle, '"', "?"),
+        (Dialect::Hana, '"', "?"),
         (Dialect::Sqlite, '"', "?"),
         (Dialect::Druid, '"', "?"),
         (Dialect::Firebolt, '"', "?"),
@@ -154,6 +156,7 @@ fn time_grouping_uses_each_dialects_own_expression() {
         (Dialect::Crate, "date_trunc('month'"),
         (Dialect::Hive, "DATE_FORMAT("),
         (Dialect::Oracle, "TRUNC("),
+        (Dialect::Hana, "TO_VARCHAR(UTCTOLOCAL("),
         (Dialect::Sqlite, "strftime('%Y-%m-01T00:00:00.000'"),
         (Dialect::Druid, "DATE_TRUNC('month'"),
         (Dialect::Firebolt, "DATE_TRUNC('MONTH'"),
@@ -195,6 +198,7 @@ fn convert_tz_is_the_dialects_own() {
         (Dialect::Hive, "from_utc_timestamp("),
         // `OracleQuery.convertTz` leaves the column as it is.
         (Dialect::Oracle, "TRUNC(\"orders\".created_at, 'DD')"),
+        (Dialect::Hana, "UTCTOLOCAL(\"orders\".created_at, 'America/Los_Angeles')"),
         (Dialect::Sqlite, "|| '+0"),
         (Dialect::Druid, "TIME_FORMAT("),
         (Dialect::Firebolt, "AT TIME ZONE 'America/Los_Angeles'"),
@@ -240,6 +244,10 @@ fn custom_granularity_uses_each_dialects_date_bin() {
         (
             Dialect::Oracle,
             "ADD_MONTHS(TO_TIMESTAMP('2024-01-01T00:00:00.000'",
+        ),
+        (
+            Dialect::Hana,
+            "ADD_MONTHS(TO_TIMESTAMP(REPLACE(REPLACE('2024-01-01T00:00:00.000'",
         ),
         (Dialect::QuestDb, "timestamp_floor('6M',"),
         (Dialect::Pinot, "TIMESTAMPADD(MONTH,"),
@@ -324,6 +332,7 @@ fn dialect_names_are_accepted_the_way_a_driver_spells_them() {
         ("crate", Dialect::Crate),
         ("hive", Dialect::Hive),
         ("oracle", Dialect::Oracle),
+        ("hana", Dialect::Hana),
         ("sqlite", Dialect::Sqlite),
         ("druid", Dialect::Druid),
         ("firebolt", Dialect::Firebolt),
@@ -371,6 +380,7 @@ fn dialect_deserializes_from_the_request() {
         "crate",
         "hive",
         "oracle",
+        "hana",
         "sqlite",
         "druid",
         "firebolt",
@@ -446,6 +456,7 @@ fn every_db_type_maps_to_its_dialect() {
         ("crate", Dialect::Crate),
         ("hive", Dialect::Hive),
         ("oracle", Dialect::Oracle),
+        ("hana", Dialect::Hana),
         ("sqlite", Dialect::Sqlite),
         ("materialize", Dialect::Postgres),
         ("cubestore", Dialect::CubeStore),

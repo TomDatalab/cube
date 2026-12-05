@@ -31,6 +31,11 @@ import logoOnedrive from '../img/db/onedrive.svg';
 import logoSharepoint from '../img/db/sharepoint.svg';
 import logoKaggle from '../img/db/kaggle.svg';
 import logoHuggingface from '../img/db/huggingface.svg';
+import logoHana from '../img/db/hana.svg';
+import logoSapS4hana from '../img/db/sap_s4hana.svg';
+import logoSapExtractors from '../img/db/sap_extractors.svg';
+import logoOracleErp from '../img/db/oracle_erp.svg';
+import logoNetsuite from '../img/db/netsuite.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
@@ -488,6 +493,111 @@ Hugging Face Hub datasets, each config and split a table (<code>dataset_config_s
     settings: [
       { env: 'CUBEJS_DB_HF_DATASETS', title: 'Datasets (owner/dataset or URLs, comma-separated)' },
       { env: 'CUBEJS_DB_HF_TOKEN', title: 'Access token (optional)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'SAP HANA',
+        driver: 'hana',
+        logo: logoHana,
+        instructions: `
+SAP HANA over its own SQL protocol. HANA Cloud: the instance host, port 443 and SSL. On premise: the tenant's SQL port (<code>3&lt;nn&gt;15</code>; HANA Express <code>39041</code>), or the system database's port with the tenant name.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Host' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (443 with SSL, else 30015)' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_NAME', title: 'Tenant database (optional)' },
+      { env: 'CUBEJS_DB_HANA_SCHEMA', title: 'Default schema (optional)' },
+      { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'SAP S/4HANA',
+        driver: 'sap_s4hana',
+        logo: logoSapS4hana,
+        instructions: `
+The entity sets of S/4HANA OData services (V2 or V4), each a table, read with a communication user. Leave the entity sets empty to read every set of the services. Data is read again every refresh period.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_SAP_URL', title: 'Service URLs (comma-separated)' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_SAP_ENTITY_SETS', title: 'Entity sets (optional, comma-separated)' },
+      { env: 'CUBEJS_DB_SAP_CLIENT', title: 'sap-client (optional)' },
+      { env: 'CUBEJS_DB_SAP_MAX_ROWS', title: 'Rows per set (100000)' },
+      { env: 'CUBEJS_DB_SAP_REFRESH_MINUTES', title: 'Refresh every N minutes (60)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'SAP Extractors (ODP)',
+        driver: 'sap_extractors',
+        logo: logoSapExtractors,
+        instructions: `
+Extractors (DataSources) exposed as ODP OData services (SEGW, Redefine › ODP Extraction): the <code>FactsOf…</code>, <code>AttrOf…</code> and <code>TextsOf…</code> sets, each a table. Each refresh reads them whole (no delta queue).
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_SAP_URL', title: 'ODP service URLs (comma-separated)' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_SAP_ENTITY_SETS', title: 'Entity sets (optional, comma-separated)' },
+      { env: 'CUBEJS_DB_SAP_CLIENT', title: 'sap-client (optional)' },
+      { env: 'CUBEJS_DB_SAP_MAX_ROWS', title: 'Rows per set (100000)' },
+      { env: 'CUBEJS_DB_SAP_REFRESH_MINUTES', title: 'Refresh every N minutes (60)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Oracle ERP Cloud',
+        driver: 'oracle_erp',
+        logo: logoOracleErp,
+        instructions: `
+Oracle Fusion Cloud ERP REST resources (invoices, suppliers, journals…), each a table, read with a user that has their read privileges. A bare name is under <code>fscmRestApi/resources/latest</code>.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_ORACLE_ERP_URL', title: 'Pod URL (https://pod.fa.dc.oraclecloud.com)' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_ORACLE_ERP_RESOURCES', title: 'Resources (comma-separated)' },
+      { env: 'CUBEJS_DB_ORACLE_ERP_MAX_ROWS', title: 'Rows per resource (100000)' },
+      { env: 'CUBEJS_DB_ORACLE_ERP_REFRESH_MINUTES', title: 'Refresh every N minutes (60)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Oracle NetSuite',
+        driver: 'netsuite',
+        logo: logoNetsuite,
+        instructions: `
+NetSuite records through SuiteQL, each table read whole, with token-based authentication: an integration record (consumer key and secret) and an access token (token id and secret) with the SuiteAnalytics Workbook and REST Web Services permissions.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_NETSUITE_ACCOUNT', title: 'Account ID (1234567 or 1234567_SB1)' },
+      { env: 'CUBEJS_DB_NETSUITE_CONSUMER_KEY', title: 'Consumer key' },
+      { env: 'CUBEJS_DB_NETSUITE_CONSUMER_SECRET', title: 'Consumer secret' },
+      { env: 'CUBEJS_DB_NETSUITE_TOKEN_ID', title: 'Token ID' },
+      { env: 'CUBEJS_DB_NETSUITE_TOKEN_SECRET', title: 'Token secret' },
+      { env: 'CUBEJS_DB_NETSUITE_TABLES', title: 'Tables (customer, transaction, item…)' },
+      { env: 'CUBEJS_DB_NETSUITE_MAX_ROWS', title: 'Rows per table (100000)' },
+      { env: 'CUBEJS_DB_NETSUITE_REFRESH_MINUTES', title: 'Refresh every N minutes (60)' },
     ],
   },
   {

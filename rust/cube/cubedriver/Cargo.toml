@@ -39,6 +39,8 @@ suppaftp = { version = "13", default-features = false, features = ["tokio", "tok
 # SFTP: SSH in pure Rust (no aws-lc, no OpenSSL) and its SFTP subsystem
 russh = { version = "0.66", default-features = false, features = ["ring", "cipher-aes-ctr", "cipher-aes-gcm", "kex-ecdh", "kex-dh", "key-rsa", "key-ecdsa", "key-encryption", "hash-sha1"], optional = true }
 russh-sftp = { version = "2", optional = true }
+# SAP HANA (its own SQL protocol, pure Rust)
+hdbconnect_async = { version = "0.33", optional = true }
 # Azure Storage Shared Key (HMAC-SHA256)
 hmac = { version = "0.12", optional = true }
 
@@ -114,7 +116,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface",
+    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface", "hana", "erp",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -156,6 +158,9 @@ gdrive = ["files"]
 msgraph = ["files"]
 kaggle = ["files"]
 huggingface = ["files"]
+hana = ["dep:hdbconnect_async"]
+# SAP S/4HANA and extractors (OData), Oracle ERP Cloud (REST), NetSuite (SuiteQL)
+erp = ["files", "dep:hmac"]
 gbp = ["api"]
 threads = ["api"]
 whatsapp = ["api"]

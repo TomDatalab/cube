@@ -29,6 +29,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "bigquery",
     "redshift",
     "clickhouse",
+    // SAP HANA over its own SQL protocol (`hana`).
+    "hana",
     // SofiaDB speaks ClickHouse's HTTP protocol and SQL: the ClickHouse driver.
     "sofiadb",
     "crate",
@@ -71,6 +73,13 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     // Hugging Face datasets, each config and split a table
     // (`files::huggingface`).
     "huggingface",
+    // ERP data as tables: SAP S/4HANA and SAP extractors (OData), Oracle
+    // ERP Cloud (REST) and NetSuite (SuiteQL) (`files::odata`,
+    // `files::oracle_erp`, `files::netsuite`).
+    "sap_s4hana",
+    "sap_extractors",
+    "oracle_erp",
+    "netsuite",
     // An Azure Storage Account's containers and file shares, listed only
     // (`azure_storage`).
     "azurestorage",
@@ -181,6 +190,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "azurestorage",
     #[cfg(feature = "excel")]
     "excel",
+    #[cfg(feature = "hana")]
+    "hana",
     #[cfg(feature = "ftp")]
     "ftp",
     #[cfg(feature = "ftp")]
@@ -207,6 +218,14 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "kaggle",
     #[cfg(feature = "huggingface")]
     "huggingface",
+    #[cfg(feature = "erp")]
+    "sap_s4hana",
+    #[cfg(feature = "erp")]
+    "sap_extractors",
+    #[cfg(feature = "erp")]
+    "oracle_erp",
+    #[cfg(feature = "erp")]
+    "netsuite",
     #[cfg(feature = "ga4")]
     "ga4",
     #[cfg(feature = "youtube")]
@@ -490,6 +509,25 @@ impl DriverFactory {
                 let remote = crate::files::kaggle::KaggleRemote::new(crate::files::kaggle::KaggleConfig::from_env_source(&config, env)?);
                 files_driver(config, remote, "kaggle", db_type, env)
             }
+            #[cfg(feature = "hana")]
+            "hana" => Ok(Arc::new(crate::hana::HanaDriver::new(crate::hana::HanaConfig::from_env_source(config, env)?)?)),
+            #[cfg(feature = "erp")]
+            "sap_s4hana" | "sap_extractors" => {
+                let kind = if db_type == "sap_s4hana" { crate::files::odata::Kind::S4Hana } else { crate::files::odata::Kind::Extractors };
+                let remote = crate::files::odata::ODataRemote::new(crate::files::odata::ODataConfig::from_env_source(&config, env, kind)?);
+                let schema = if db_type == "sap_s4hana" { "sap_s4hana" } else { "sap_extractors" };
+                files_driver(config, remote, schema, db_type, env)
+            }
+            #[cfg(feature = "erp")]
+            "oracle_erp" => {
+                let remote = crate::files::oracle_erp::OracleErpRemote::new(crate::files::oracle_erp::OracleErpConfig::from_env_source(&config, env)?);
+                files_driver(config, remote, "oracle_erp", db_type, env)
+            }
+            #[cfg(feature = "erp")]
+            "netsuite" => {
+                let remote = crate::files::netsuite::NetSuiteRemote::new(crate::files::netsuite::NetSuiteConfig::from_env_source(&config, env)?);
+                files_driver(config, remote, "netsuite", db_type, env)
+            }
             #[cfg(feature = "huggingface")]
             "huggingface" => {
                 let remote = crate::files::huggingface::HfRemote::new(crate::files::huggingface::HfConfig::from_env_source(&config, env)?);
@@ -730,6 +768,11 @@ mod tests {
         ("sharepointfolders", "CUBEJS_DB_MS_TENANT_ID"),
         ("kaggle", "CUBEJS_DB_KAGGLE_USERNAME"),
         ("huggingface", "CUBEJS_DB_HF_DATASETS"),
+        ("hana", "CUBEJS_DB_HOST"),
+        ("sap_s4hana", "CUBEJS_DB_SAP_URL"),
+        ("sap_extractors", "CUBEJS_DB_SAP_URL"),
+        ("oracle_erp", "CUBEJS_DB_ORACLE_ERP_URL"),
+        ("netsuite", "CUBEJS_DB_NETSUITE_ACCOUNT"),
         ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
         ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
         ("whatsapp", "CUBEJS_DB_WHATSAPP_ACCESS_TOKEN"),
