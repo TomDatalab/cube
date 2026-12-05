@@ -368,6 +368,24 @@ impl ApiHttp {
         Ok(body)
     }
 
+    /// `POST url` with a JSON body under a permit, retrying a rate-limited
+    /// answer; the answer as text (a CSV report).
+    pub async fn post_text(&self, url: &str, body: &Value, auth: Auth<'_>) -> Result<String, ApiError> {
+        let service = self.policy.service;
+        let (status, limited, bytes) = self.exchange(self.client.post(url).json(body), auth).await?;
+        let text = String::from_utf8_lossy(&bytes);
+        if !(200..300).contains(&status) || limited {
+            let parsed: Option<Value> = serde_json::from_str(&text).ok();
+            return Err(self.failed(
+                status,
+                limited,
+                parsed,
+                format!("{service} ({status}): {}", (self.policy.message)(&text)),
+            ));
+        }
+        Ok(text.strip_prefix('\u{feff}').unwrap_or(&text).to_string())
+    }
+
     /// The error of a failed answer, marked when it asked to slow down.
     fn failed(&self, status: u16, limited: bool, body: Option<Value>, message: String) -> ApiError {
         let message = if limited {

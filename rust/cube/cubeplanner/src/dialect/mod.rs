@@ -120,7 +120,7 @@ pub enum Dialect {
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 48] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 50] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -154,6 +154,9 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 48] = [
     // Amazon S3 and Apache Ozone: the MinIO driver, DuckDB over the files.
     ("s3", Dialect::DuckDb),
     ("ozone", Dialect::DuckDb),
+    ("ceph", Dialect::DuckDb),
+    // Criteo statistics, as Parquet read by DuckDB.
+    ("criteo", Dialect::DuckDb),
     // An Azure Storage Account is only listed; it runs no queries.
     ("azurestorage", Dialect::DuckDb),
     // Google Analytics 4 reports, as Parquet read by DuckDB.
@@ -373,7 +376,7 @@ impl FromStr for Dialect {
             "ksql" => Ok(Self::Ksql),
             "questdb" => Ok(Self::QuestDb),
             "pinot" => Ok(Self::Pinot),
-            "duckdb" | "minio" | "s3" | "ozone" | "azurestorage" => Ok(Self::DuckDb),
+            "duckdb" | "minio" | "s3" | "ozone" | "ceph" | "azurestorage" => Ok(Self::DuckDb),
             other => Err(crate::PlannerError::unsupported(format!(
                 "Unknown SQL dialect `{other}`. Supported dialects: {}",
                 Dialect::ALL

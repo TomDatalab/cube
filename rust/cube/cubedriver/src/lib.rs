@@ -102,6 +102,8 @@ pub use api::{MicrosoftAdsConfig, MicrosoftAdsSource};
 pub use api::{LinkedInConfig, LinkedInSource};
 #[cfg(feature = "tiktok")]
 pub use api::{TikTokConfig, TikTokSource};
+#[cfg(feature = "criteo")]
+pub use api::{CriteoConfig, CriteoSource};
 #[cfg(feature = "api")]
 pub use api::{ApiDriver, ApiSource, TableStore};
 

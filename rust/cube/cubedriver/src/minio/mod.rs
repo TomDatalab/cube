@@ -31,7 +31,8 @@
 //!
 //! The same driver serves three connector types ([`StoreFlavor`]): `minio`,
 //! `s3` (Amazon S3: without a host, `https://s3.<region>.amazonaws.com`) and
-//! `ozone` (Apache Ozone's S3 gateway, port `9878` by default). The `delta` and `iceberg`
+//! `ozone` (Apache Ozone's S3 gateway, port `9878` by default) and `ceph`
+//! (Ceph's RADOS Gateway, port `7480` by default). The `delta` and `iceberg`
 //! extensions are installed when a folder needs them (DuckDB downloads them
 //! the first time, as `httpfs`).
 
@@ -170,6 +171,7 @@ pub enum StoreFlavor {
     Minio,
     S3,
     Ozone,
+    Ceph,
 }
 
 impl StoreFlavor {
@@ -178,6 +180,7 @@ impl StoreFlavor {
             Self::Minio => "MinIO",
             Self::S3 => "Amazon S3",
             Self::Ozone => "Apache Ozone",
+            Self::Ceph => "Ceph",
         }
     }
 
@@ -186,6 +189,7 @@ impl StoreFlavor {
         match self {
             Self::Minio => 9000,
             Self::Ozone => 9878,
+            Self::Ceph => 7480,
             Self::S3 => {
                 if ssl {
                     443

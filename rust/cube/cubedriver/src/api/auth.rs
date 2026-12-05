@@ -119,6 +119,8 @@ pub struct RefreshTokenProvider {
     client: reqwest::Client,
     /// Who issues the tokens, in errors (`Google`, `LinkedIn`).
     service: &'static str,
+    /// The `client_credentials` grant instead (no refresh token).
+    client_credentials: bool,
     cached: Mutex<Option<Cached>>,
 }
 
@@ -146,7 +148,22 @@ impl RefreshTokenProvider {
             refresh_token: refresh_token.into(),
             client,
             service: "Google",
+            client_credentials: false,
             cached: Mutex::new(None),
+        }
+    }
+
+    /// The OAuth `client_credentials` grant: POSTs `client_id` and
+    /// `client_secret` to `token_url` (Criteo).
+    pub fn client_credentials(
+        token_url: impl Into<String>,
+        client_id: impl Into<String>,
+        client_secret: impl Into<String>,
+        client: reqwest::Client,
+    ) -> Self {
+        Self {
+            client_credentials: true,
+            ..Self::new(token_url, client_id, client_secret, String::new(), client)
         }
     }
 
@@ -165,15 +182,24 @@ impl RefreshTokenProvider {
                 return Ok(token.token.clone());
             }
         }
-        let response = self
-            .client
-            .post(&self.token_url)
-            .form(&[
+        let form: Vec<(&str, &str)> = if self.client_credentials {
+            vec![
+                ("client_id", self.client_id.as_str()),
+                ("client_secret", self.client_secret.as_str()),
+                ("grant_type", "client_credentials"),
+            ]
+        } else {
+            vec![
                 ("client_id", self.client_id.as_str()),
                 ("client_secret", self.client_secret.as_str()),
                 ("refresh_token", self.refresh_token.as_str()),
                 ("grant_type", "refresh_token"),
-            ])
+            ]
+        };
+        let response = self
+            .client
+            .post(&self.token_url)
+            .form(&form)
             .send()
             .await
             .map_err(|e| DriverError::Connection {
@@ -189,8 +215,9 @@ impl RefreshTokenProvider {
         let body = response.text().await.unwrap_or_default();
         if !status.is_success() {
             return Err(DriverError::Config(format!(
-                "{} refused the refresh token ({}): {}",
+                "{} refused the {} ({}): {}",
                 self.service,
+                if self.client_credentials { "client credentials" } else { "refresh token" },
                 status.as_u16(),
                 token_error(&body)
             )));

@@ -109,7 +109,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest", "microsoftads", "azurestorage",
+    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -140,6 +140,7 @@ metaads = ["api"]
 googleads = ["api"]
 linkedin = ["api"]
 tiktok = ["api"]
+criteo = ["api"]
 gbp = ["api"]
 threads = ["api"]
 whatsapp = ["api"]

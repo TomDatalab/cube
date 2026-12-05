@@ -191,6 +191,9 @@ fn s3_and_ozone_have_their_own_defaults() {
     // Ozone's S3 gateway listens on 9878.
     let c = config_as(&[("CUBEJS_DB_TYPE", "ozone"), ("CUBEJS_DB_HOST", "ozone-s3g")], StoreFlavor::Ozone).unwrap();
     assert_eq!(c.endpoint, "http://ozone-s3g:9878");
+    // Ceph's RADOS Gateway listens on 7480.
+    let c = config_as(&[("CUBEJS_DB_TYPE", "ceph"), ("CUBEJS_DB_HOST", "rgw")], StoreFlavor::Ceph).unwrap();
+    assert_eq!(c.endpoint, "http://rgw:7480");
     let err = config_as(&[("CUBEJS_DB_TYPE", "ozone")], StoreFlavor::Ozone).unwrap_err().to_string();
     assert!(err.contains("Apache Ozone needs"), "{err}");
 }

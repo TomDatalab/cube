@@ -46,6 +46,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     // Amazon S3 and Apache Ozone (its S3 gateway): the MinIO driver.
     "s3",
     "ozone",
+    // Ceph's RADOS Gateway (its S3 API): the MinIO driver.
+    "ceph",
     // An Azure Storage Account's containers and file shares, listed only
     // (`azure_storage`).
     "azurestorage",
@@ -65,6 +67,9 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "linkedin",
     // TikTok advertisers and a business account as tables (`api::tiktok`).
     "tiktok",
+    // Criteo advertisers, campaigns and daily ad set statistics as tables
+    // (`api::criteo`).
+    "criteo",
     // Google Business Profile locations, daily metrics, search keywords and
     // reviews as tables (`api::gbp`).
     "gbp",
@@ -147,6 +152,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "s3",
     #[cfg(feature = "minio")]
     "ozone",
+    #[cfg(feature = "minio")]
+    "ceph",
     #[cfg(feature = "azurestorage")]
     "azurestorage",
     #[cfg(feature = "ga4")]
@@ -165,6 +172,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "linkedin",
     #[cfg(feature = "tiktok")]
     "tiktok",
+    #[cfg(feature = "criteo")]
+    "criteo",
     #[cfg(feature = "gbp")]
     "gbp",
     #[cfg(feature = "threads")]
@@ -376,10 +385,11 @@ impl DriverFactory {
                 Ok(Arc::new(crate::duckdb::DuckDbDriver::new(duckdb)?))
             }
             #[cfg(feature = "minio")]
-            "minio" | "s3" | "ozone" => {
+            "minio" | "s3" | "ozone" | "ceph" => {
                 let flavor = match db_type {
                     "s3" => crate::minio::StoreFlavor::S3,
                     "ozone" => crate::minio::StoreFlavor::Ozone,
+                    "ceph" => crate::minio::StoreFlavor::Ceph,
                     _ => crate::minio::StoreFlavor::Minio,
                 };
                 Ok(Arc::new(crate::minio::MinioDriver::new(
@@ -432,6 +442,10 @@ impl DriverFactory {
                     config, env,
                 )?),
             )?)),
+            #[cfg(feature = "criteo")]
+            "criteo" => Ok(Arc::new(crate::api::ApiDriver::new(crate::api::CriteoSource::new(
+                crate::api::CriteoConfig::from_env_source(config, env)?,
+            ))?)),
             #[cfg(feature = "tiktok")]
             "tiktok" => Ok(Arc::new(crate::api::ApiDriver::new(
                 crate::api::TikTokSource::new(crate::api::TikTokConfig::from_env_source(
@@ -543,7 +557,7 @@ mod tests {
             config.data_source.url = Some("http://localhost:8888".to_string());
         }
         // MinIO needs its endpoint (or a host) to point the S3 client at.
-        if db_type == "minio" || db_type == "ozone" {
+        if db_type == "minio" || db_type == "ozone" || db_type == "ceph" {
             config.data_source.host = Some("localhost".to_string());
         }
         // An Azure account needs its name and a key (base64).
@@ -582,6 +596,7 @@ mod tests {
         ("googleads", "CUBEJS_DB_GOOGLEADS_DEVELOPER_TOKEN"),
         ("linkedin", "CUBEJS_DB_LINKEDIN_ACCESS_TOKEN"),
         ("tiktok", "CUBEJS_DB_TIKTOK_ADVERTISER_IDS"),
+        ("criteo", "CUBEJS_DB_CRITEO_CLIENT_ID"),
         ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
         ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
         ("whatsapp", "CUBEJS_DB_WHATSAPP_ACCESS_TOKEN"),

@@ -20,6 +20,8 @@ import logoSofiadb from '../img/db/sofiadb.svg';
 import logoS3 from '../img/db/s3.svg';
 import logoOzone from '../img/db/ozone.svg';
 import logoAzureStorage from '../img/db/azurestorage.svg';
+import logoCeph from '../img/db/ceph.svg';
+import logoCriteo from '../img/db/criteo.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
@@ -249,6 +251,27 @@ Ozone through its S3 gateway (<code>s3g</code>, port <code>9878</code>): each bu
   {
     databases: [
       {
+        title: 'Ceph',
+        driver: 'ceph',
+        logo: logoCeph,
+        instructions: `
+Ceph through its RADOS Gateway's S3 API (port <code>7480</code> by default): each folder of a bucket is a table, as with
+MinIO. Use the access and secret keys of a gateway user (<code>radosgw-admin user create</code>). Leave the bucket empty to list every bucket.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'RADOS Gateway (host or http://host:7480)' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (7480)' },
+      { env: 'CUBEJS_DB_NAME', title: 'Bucket' },
+      { env: 'CUBEJS_DB_USER', title: 'Access Key' },
+      { env: 'CUBEJS_DB_PASS', title: 'Secret Key' },
+      { env: 'CUBEJS_DB_SSL', title: 'Use SSL (true/false)' },
+    ],
+  },
+  {
+    databases: [
+      {
         title: 'Azure Storage Account',
         driver: 'azurestorage',
         logo: logoAzureStorage,
@@ -432,6 +455,30 @@ the API version empty unless LinkedIn says the version is no longer active. Data
       { env: 'CUBEJS_DB_LINKEDIN_AD_ACCOUNT_IDS', title: 'Ad account IDs (comma-separated)' },
       { env: 'CUBEJS_DB_LINKEDIN_DAYS', title: 'Days of history (90, max 365)' },
       { env: 'CUBEJS_DB_LINKEDIN_API_VERSION', title: 'API version (YYYYMM, optional)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Criteo',
+        driver: 'criteo',
+        logo: logoCriteo,
+        instructions: `
+Create an app in the Criteo Developer Portal with the Analytics and Campaigns read scopes and have an advertiser grant it access;
+paste its client ID and secret. Leave the advertiser IDs empty to read every advertiser the app was given. Tables: advertisers,
+campaigns and ad_set_daily (displays, clicks, cost, visits, sales and revenue per ad set and day, in the chosen currency).
+On each refresh the last 30 days are read again (Criteo attributes sales up to 30 days after the click). History: up to 730 days.
+Data refreshes every 6 hours.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_CRITEO_CLIENT_ID', title: 'Client ID' },
+      { env: 'CUBEJS_DB_CRITEO_CLIENT_SECRET', title: 'Client secret' },
+      { env: 'CUBEJS_DB_CRITEO_ADVERTISER_IDS', title: 'Advertiser IDs (comma-separated, empty for all)' },
+      { env: 'CUBEJS_DB_CRITEO_CURRENCY', title: 'Currency (USD)' },
+      { env: 'CUBEJS_DB_CRITEO_DAYS', title: 'Days of history (90, max 730)' },
+      { env: 'CUBEJS_DB_CRITEO_API_VERSION', title: 'API version (2026-01)' },
     ],
   },
   {

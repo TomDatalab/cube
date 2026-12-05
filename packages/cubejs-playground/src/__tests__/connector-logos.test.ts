@@ -9,7 +9,7 @@ const CONNECTORS = [
   'cubestore', 'crate', 'materialize', 'questdb', 'vertica', 'mongobi', 'prestodb', 'trino', 'pinot',
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
-  'threads', 'whatsapp', 'pinterest', 'microsoftads', 'sofiadb', 's3', 'ozone', 'azurestorage',
+  'threads', 'whatsapp', 'pinterest', 'microsoftads', 'sofiadb', 's3', 'ozone', 'azurestorage', 'ceph', 'criteo',
 ];
 
 describe('connector logos', () => {
@@ -32,6 +32,8 @@ describe('connector logos', () => {
     expect(envs('ozone')).toEqual(expect.arrayContaining(['CUBEJS_DB_HOST', 'CUBEJS_DB_PORT']));
     expect(envs('azurestorage')).toEqual(['CUBEJS_DB_USER', 'CUBEJS_DB_PASS', 'CUBEJS_DB_AZURE_SAS_TOKEN', 'CUBEJS_DB_NAME']);
     expect(db('azurestorage').instructions).toContain('runs no queries');
+    expect(envs('ceph')).toEqual(expect.arrayContaining(['CUBEJS_DB_HOST', 'CUBEJS_DB_PORT', 'CUBEJS_DB_NAME']));
+    expect(envs('criteo')).toEqual(expect.arrayContaining(['CUBEJS_DB_CRITEO_CLIENT_ID', 'CUBEJS_DB_CRITEO_CLIENT_SECRET', 'CUBEJS_DB_CRITEO_ADVERTISER_IDS']));
   });
 
   it('the LinkedIn form offers the API version its error hint names', () => {
