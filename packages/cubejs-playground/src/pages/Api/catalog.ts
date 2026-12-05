@@ -141,6 +141,9 @@ export const SECTIONS: Section[] = [
         method: 'PUT', path: '/v1/model/files/:file/organization', summary: 'Move a file to another organization (or the Platform)', who: 'platform admin', body: { organizationId: null },
       },
       { method: 'GET', path: '/v1/model/export', summary: 'Every file of the model, to back it up', who: 'platform admin' },
+      {
+        method: 'POST', path: '/v1/model/import', summary: 'Write files as the export lists them, all or none (created or replaced)', who: 'platform admin', body: { files: [{ path: 'digital/orders.yml', content: 'cubes: []\n' }] },
+      },
       { method: 'GET', path: '/v1/model/sync/:connection/context', summary: 'What a model sync of a connection starts from', who: 'sync user' },
       {
         method: 'PUT', path: '/v1/model/sync/:connection', summary: 'Replace the files a connection\'s sync manages', who: 'sync user', body: { files: [{ path: 'orders.yml', content: 'cubes: []\n' }], context: { taken: [], covered: {} } },
