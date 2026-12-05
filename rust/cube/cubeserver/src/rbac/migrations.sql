@@ -288,3 +288,28 @@ CREATE TABLE IF NOT EXISTS cube_model_locks (
     token text NOT NULL,
     heartbeat_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Folders of a workspace's objects (dashboards, ...), nested through
+-- `parent_id`. In SpiceDB a folder is `folder:<id>#workspace@workspace`,
+-- plus, when it is not `restricted`, `inherit_workspace` (at the root) or
+-- `inherit_folder` (inside another); see handlers::folders. An object in a
+-- folder has `folder_id` (and `object#folder@folder` instead of
+-- `object#workspace`); a rule scoped to a folder has `folder_id` too.
+CREATE TABLE IF NOT EXISTS folders (
+    id uuid PRIMARY KEY,
+    workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    parent_id uuid REFERENCES folders (id),
+    name text NOT NULL,
+    restricted boolean NOT NULL DEFAULT false,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    created_by text NOT NULL
+);
+CREATE INDEX IF NOT EXISTS folders_workspace_idx ON folders (workspace_id);
+-- Sibling folders may share a name: a unique index would let a 409 confirm
+-- the name of a restricted folder the caller cannot see. Dropped where an
+-- earlier version created it.
+DROP INDEX IF EXISTS folders_sibling_name_idx;
+ALTER TABLE objects ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES folders (id);
+ALTER TABLE rules ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES folders (id);
+CREATE INDEX IF NOT EXISTS objects_folder_idx ON objects (folder_id);
+CREATE INDEX IF NOT EXISTS rules_folder_idx ON rules (folder_id);

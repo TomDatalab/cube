@@ -1215,7 +1215,7 @@ db_test!(a_new_organization_has_its_default_roles_and_grants, |store| {
     let s = scenario(store.clone()).await;
     let env = &s.env;
     let org: uuid::Uuid = s.org_a.parse().unwrap();
-    let roles = store.roles_of_organization(org).await.unwrap();
+    let roles = store.roles_of_organization(org, None).await.unwrap();
     assert_eq!(roles.len(), 3);
     for (key, permissions) in cubeserver::rbac::store::DEFAULT_ROLES {
         let role = roles
@@ -5423,6 +5423,20 @@ async fn patch_role(env: &Env, token: &str, role: &str, body: Value) -> (StatusC
     .await
 }
 
+/// How many objects of `ws` the caller lists (the listing must answer 200).
+async fn listed_objects(env: &Env, token: &str, ws: &str) -> usize {
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/objects"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list["objects"].as_array().unwrap().len()
+}
+
 async fn objects_status(env: &Env, token: &str, ws: &str) -> StatusCode {
     send(
         &env.router,
@@ -5472,10 +5486,8 @@ db_test!(
         // view and query only: no objects, no managing.
         assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::OK);
         assert_eq!(org_names(env, &s.bia).await, ["A"]);
-        assert_eq!(
-            objects_status(env, &s.bia, &w1).await,
-            StatusCode::FORBIDDEN
-        );
+        // Listing takes `view` only: without `read_objects`, nothing is listed.
+        assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
         let (status, _) = create_object(env, &s.bia, &w1, pipeline("p", "{}")).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(rename_status(env, &s.bia, &w1).await, StatusCode::FORBIDDEN);
@@ -5506,10 +5518,8 @@ db_test!(
 
         let (status, _) = patch_role(env, &s.ana, &role, json!({ "permissions": ["view"] })).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            objects_status(env, &s.bia, &w1).await,
-            StatusCode::FORBIDDEN
-        );
+        // Listing takes `view` only: without `read_objects`, nothing is listed.
+        assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
         assert_eq!(rename_status(env, &s.bia, &w1).await, StatusCode::FORBIDDEN);
         assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::OK);
 
@@ -5540,10 +5550,8 @@ db_test!(
         assert_eq!(objects_status(env, &s.bia, &w1).await, StatusCode::OK);
         let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "roleId": role })).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(
-            objects_status(env, &s.bia, &w1).await,
-            StatusCode::FORBIDDEN
-        );
+        // Listing takes `view` only: without `read_objects`, nothing is listed.
+        assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
     }
 );
 
@@ -6042,10 +6050,8 @@ db_test!(editing_the_default_viewer_changes_what_its_rules_grant, |store| {
 
     let (status, _) = patch_role(env, &s.ana, &viewer, json!({ "permissions": ["view"] })).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        objects_status(env, &s.bia, &w1).await,
-        StatusCode::FORBIDDEN
-    );
+    // Listing takes `view` only: without `read_objects`, nothing is listed.
+    assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
     assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::OK);
 });
 
@@ -9277,4 +9283,1004 @@ db_test!(the_permissions_list_what_a_user_reaches_by_kind, |store| {
     for kind in ["organizations", "groups", "rules", "roles", "workspaces", "objects"] {
         assert_eq!(body[kind], json!([]), "{kind}: {body}");
     }
+});
+
+// ---- dashboard folders ----
+
+/// Organization A's `W1` (owner ana through the organization, viewer bia,
+/// editor caio) and `W2` (ana only); `dora` is in neither.
+struct FolderScenario {
+    s: Scenario,
+    dora: String,
+    w1: String,
+    w2: String,
+}
+
+async fn folder_scenario(store: Store) -> FolderScenario {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let (status, body) = create_user_as(env, &s.admin, "dora", "dora-password-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let dora = login_token(&env.router, "dora", "dora-password-1").await;
+    let w1 = workspace_id(env, &s.ana, &s.org_a, "W1").await;
+    let w2 = workspace_id(env, &s.ana, &s.org_a, "W2").await;
+    assert_eq!(set_role(env, &s.ana, &w1, "bia", "viewer").await, StatusCode::OK);
+    assert_eq!(set_role(env, &s.ana, &w1, "caio", "editor").await, StatusCode::OK);
+    FolderScenario { s, dora, w1, w2 }
+}
+
+async fn create_folder(env: &Env, token: &str, ws: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::POST,
+        &format!("/cube/v1/workspaces/{ws}/folders"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+/// The id of a new folder, which must be created.
+async fn folder_id(env: &Env, token: &str, ws: &str, body: Value) -> String {
+    let (status, folder) = create_folder(env, token, ws, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{folder}");
+    folder["id"].as_str().unwrap().to_string()
+}
+
+async fn patch_folder(env: &Env, token: &str, id: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{id}"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+async fn list_folders(env: &Env, token: &str, ws: &str) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/folders"),
+        Some(token),
+        None,
+    )
+    .await
+}
+
+async fn list_objects(env: &Env, token: &str, ws: &str) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/objects"),
+        Some(token),
+        None,
+    )
+    .await
+}
+
+async fn move_object(env: &Env, token: &str, id: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::PUT,
+        &format!("/cube/v1/objects/{id}/folder"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+fn dashboard(name: &str) -> Value {
+    json!({ "type": "dashboard", "name": name, "contentType": "application/json", "content": "{}" })
+}
+
+/// The id of a new dashboard, in `folder` when given.
+async fn dashboard_id(env: &Env, token: &str, ws: &str, name: &str, folder: Option<&str>) -> String {
+    let mut body = dashboard(name);
+    if let Some(folder) = folder {
+        body["folderId"] = json!(folder);
+    }
+    let (status, created) = create_object(env, token, ws, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["folderId"], json!(folder), "{created}");
+    created["id"].as_str().unwrap().to_string()
+}
+
+/// `(relation, subject id)` of every relationship of `kind:id`.
+async fn relations_of(env: &Env, kind: &'static str, id: &str) -> Vec<(&'static str, String)> {
+    let mut rels: Vec<(&'static str, String)> = env
+        .authz
+        .read(&RelationshipFilter {
+            kind,
+            id: Some(id.to_string()),
+            relation: None,
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.relation, r.subject.id))
+        .collect();
+    rels.sort();
+    rels
+}
+
+db_test!(folders_are_created_listed_and_renamed_by_permission, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+
+    // An editor creates an open folder at the root, not a restricted one.
+    let (status, sales) = create_folder(env, &s.caio, &f.w1, json!({ "name": " Sales " })).await;
+    assert_eq!(status, StatusCode::CREATED, "{sales}");
+    assert_eq!(sales["name"], "Sales");
+    assert_eq!(sales["workspaceId"], json!(f.w1));
+    assert_eq!(sales["parentId"], Value::Null);
+    assert_eq!(sales["restricted"], json!(false));
+    assert_eq!(sales["canWrite"], json!(true));
+    assert_eq!(sales["canManage"], json!(false));
+    assert_eq!(sales["createdBy"], "caio");
+    assert!(sales["createdAt"].is_string(), "{sales}");
+    let sales = sales["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        relations_of(env, "folder", &sales).await,
+        [("inherit_workspace", f.w1.clone()), ("workspace", f.w1.clone())]
+    );
+    let (status, _) = create_folder(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "Secret", "restricted": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // A viewer creates nothing; a stranger does not see the workspace.
+    let (status, _) = create_folder(env, &s.bia, &f.w1, json!({ "name": "X" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = create_folder(env, &f.dora, &f.w1, json!({ "name": "X" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Bad bodies.
+    let (status, _) = create_folder(env, &s.caio, &f.w1, json!({ "name": "  " })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = create_folder(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "X", "parentId": "nope" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Siblings may share a name: a 409 would confirm hidden folders' names.
+    let (status, twin) = create_folder(env, &s.caio, &f.w1, json!({ "name": "Sales" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{twin}");
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{}", twin["id"].as_str().unwrap()),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, sub) = create_folder(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "Sales", "parentId": sales }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{sub}");
+    assert_eq!(sub["parentId"], json!(sales));
+    let sub = sub["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        relations_of(env, "folder", &sub).await,
+        [("inherit_folder", sales.clone()), ("workspace", f.w1.clone())]
+    );
+    folder_id(env, &s.ana, &f.w2, json!({ "name": "Sales" })).await;
+    // A parent of another workspace.
+    let (status, _) = create_folder(
+        env,
+        &s.ana,
+        &f.w2,
+        json!({ "name": "Y", "parentId": sales }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The owner makes a restricted one.
+    let (status, secret) = create_folder(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "name": "Secret", "restricted": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{secret}");
+    assert_eq!(secret["restricted"], json!(true));
+    assert_eq!(secret["canManage"], json!(true));
+    let secret = secret["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        relations_of(env, "folder", &secret).await,
+        [("workspace", f.w1.clone())]
+    );
+
+    let (status, list) = list_folders(env, &s.bia, &f.w1).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list, "folders"), ["Sales", "Sales"]);
+    assert!(list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["canWrite"] == json!(false) && x["canManage"] == json!(false)));
+    let (_, list) = list_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(names(&list, "folders"), ["Sales", "Sales", "Secret"]);
+    assert!(list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["canManage"] == json!(true)));
+
+    // Renaming takes write; restricting takes manage.
+    let (status, _) = patch_folder(env, &s.bia, &sales, json!({ "name": "Ventas" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = patch_folder(env, &s.caio, &sales, json!({ "name": "Ventas" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Ventas");
+    let (status, _) = patch_folder(env, &s.caio, &sales, json!({ "name": "Secret" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = patch_folder(env, &s.caio, &sales, json!({ "restricted": true })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = patch_folder(env, &s.ana, &sales, json!({ "restricted": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["restricted"], json!(true));
+    assert_eq!(
+        relations_of(env, "folder", &sales).await,
+        [("workspace", f.w1.clone())]
+    );
+    // Restricted, the editor no longer reaches it, nor its open subfolder.
+    let (_, list) = list_folders(env, &s.caio, &f.w1).await;
+    assert_eq!(names(&list, "folders"), Vec::<String>::new());
+    let (status, _) = patch_folder(env, &s.caio, &sales, json!({ "name": "Z" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = patch_folder(env, &s.ana, &sales, json!({ "restricted": false })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        relations_of(env, "folder", &sales).await,
+        [("inherit_workspace", f.w1.clone()), ("workspace", f.w1.clone())]
+    );
+    let (status, _) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{}", uuid::Uuid::new_v4()),
+        Some(&s.ana),
+        Some(json!({ "name": "Q" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+db_test!(a_restricted_folder_is_seen_only_through_its_rules_and_managers, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    // An open subfolder of the restricted one inherits from it.
+    let inner = folder_id(env, &s.ana, &f.w1, json!({ "name": "Inner", "parentId": secret })).await;
+    let root = dashboard_id(env, &s.caio, &f.w1, "Root", None).await;
+    let hidden = dashboard_id(env, &s.ana, &f.w1, "Hidden", Some(&secret)).await;
+    let nested = dashboard_id(env, &s.ana, &f.w1, "Nested", Some(&inner)).await;
+    assert_eq!(
+        relations_of(env, "object", &hidden).await,
+        [("folder", secret.clone())]
+    );
+
+    // The workspace's viewer and editor see neither the folders nor what
+    // is in them.
+    for token in [&s.bia, &s.caio] {
+        let (status, list) = list_objects(env, token, &f.w1).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(names(&list, "objects"), ["Root"]);
+        let (_, list) = list_folders(env, token, &f.w1).await;
+        assert_eq!(names(&list, "folders"), Vec::<String>::new());
+        for id in [&hidden, &nested] {
+            let (status, _) = send(
+                &env.router,
+                Method::GET,
+                &format!("/cube/v1/objects/{id}"),
+                Some(token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        let (status, _) = create_object(env, token, &f.w1, {
+            let mut d = dashboard("x");
+            d["folderId"] = json!(secret);
+            d
+        })
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (_, list) = list_objects(env, &s.caio, &f.w1).await;
+    assert_eq!(list["canWrite"], json!(true));
+    assert_eq!(list["objects"][0]["canWrite"], json!(true));
+    assert_eq!(list["objects"][0]["folderId"], Value::Null);
+    let (_, list) = list_objects(env, &s.ana, &f.w1).await;
+    assert_eq!(names(&list, "objects"), ["Hidden", "Nested", "Root"]);
+
+    // A rule scoped to the folder: its members see the workspace and the
+    // folder (and its open subfolder), not the rest of the workspace.
+    let (status, _) = create_rule(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "description": "Readers", "type": "t", "role": "viewer", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Readers", "type": "t", "role": "viewer", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["folderId"], json!(secret));
+    assert_eq!(rule["folderName"], "Secret");
+    assert_eq!(rule["workspaceId"], json!(f.w1));
+    let rule = rule["id"].as_str().unwrap().to_string();
+    let placed = rule_relationships(env, &f.w1).await;
+    assert_eq!(
+        placed
+            .iter()
+            .map(|r| (r.relation, r.subject.id.clone()))
+            .collect::<Vec<_>>(),
+        [("folder_rule", rule.clone())],
+        "never workspace#rule"
+    );
+    assert!(relations_of(env, "folder", &secret)
+        .await
+        .contains(&("rule", rule.clone())));
+    assert_eq!(rule_member(env, &s.ana, Method::PUT, &rule, "dora").await, StatusCode::OK);
+
+    assert_eq!(workspace_status(env, &f.dora, &f.w1).await, StatusCode::OK);
+    let (status, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list, "objects"), ["Hidden", "Nested"]);
+    assert_eq!(list["canWrite"], json!(false));
+    assert!(list["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["canWrite"] == json!(false)));
+    let (_, list) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "folders"), ["Inner", "Secret"]);
+    // The folder rule does not grant the whole workspace.
+    let (status, _) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/objects/{root}"),
+        Some(&f.dora),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = create_object(env, &f.dora, &f.w1, dashboard("mine")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = create_folder(env, &f.dora, &f.w1, json!({ "name": "Mine" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The folder rule is shown only to those who read the folder.
+    let rules_path = format!("/cube/v1/workspaces/{}/rules", f.w1);
+    let (_, list) = send(&env.router, Method::GET, &rules_path, Some(&s.bia), None).await;
+    assert_eq!(list["rules"], json!([]), "{list}");
+    let (_, list) = send(&env.router, Method::GET, "/cube/v1/rules", Some(&s.bia), None).await;
+    assert_eq!(list["rules"], json!([]), "{list}");
+    assert_eq!(list["total"], json!(0), "{list}");
+    let (status, _) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{rule}"),
+        Some(&s.bia),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, list) = send(&env.router, Method::GET, &rules_path, Some(&s.ana), None).await;
+    assert_eq!(list["rules"][0]["folderName"], "Secret", "{list}");
+    let (_, list) = send(&env.router, Method::GET, "/cube/v1/rules", Some(&s.ana), None).await;
+    assert_eq!(list["rules"][0]["folderId"], json!(secret), "{list}");
+    assert_eq!(list["rules"][0]["folderName"], "Secret", "{list}");
+
+    // Out of the folder, the rule applies to the whole workspace; back in,
+    // to the folder alone.
+    let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["folderId"], Value::Null);
+    let (_, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "objects"), ["Root"]);
+    let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "folderId": inner })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["folderName"], "Inner");
+    let (_, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "objects"), ["Nested"]);
+    assert_eq!(
+        rule_relationships(env, &f.w1)
+            .await
+            .iter()
+            .map(|r| r.relation)
+            .collect::<Vec<_>>(),
+        ["folder_rule"]
+    );
+    assert!(!relations_of(env, "folder", &secret)
+        .await
+        .contains(&("rule", rule.clone())));
+    // A folder of another workspace, and a move without a folder there.
+    let other = folder_id(env, &s.ana, &f.w2, json!({ "name": "O" })).await;
+    let (status, _) = patch_rule(env, &s.ana, &rule, json!({ "folderId": other })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = patch_rule(env, &s.ana, &rule, json!({ "workspaceId": f.w2 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = patch_rule(
+        env,
+        &s.ana,
+        &rule,
+        json!({ "workspaceId": f.w2, "folderId": other }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["folderId"], json!(other));
+    assert!(rule_relationships(env, &f.w1).await.is_empty());
+    assert_eq!(workspace_status(env, &f.dora, &f.w1).await, StatusCode::NOT_FOUND);
+    assert_eq!(workspace_status(env, &f.dora, &f.w2).await, StatusCode::OK);
+});
+
+db_test!(a_folder_rule_with_write_lets_its_members_write_there, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Writers", "type": "t", "role": "editor", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    rule_member(env, &s.ana, Method::PUT, &rule, "dora").await;
+    let mine = dashboard_id(env, &f.dora, &f.w1, "Mine", Some(&secret)).await;
+    let (_, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(list["objects"][0]["canWrite"], json!(true), "{list}");
+    let (_, list) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(list["folders"][0]["canWrite"], json!(true), "{list}");
+    assert_eq!(list["folders"][0]["canManage"], json!(false), "{list}");
+    // A subfolder: open only; the rule's members do not manage the folder.
+    folder_id(env, &f.dora, &f.w1, json!({ "name": "Sub", "parentId": secret })).await;
+    let (status, _) = create_folder(
+        env,
+        &f.dora,
+        &f.w1,
+        json!({ "name": "Sub2", "parentId": secret, "restricted": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Only who manages the folder manages its rules.
+    assert_eq!(
+        rule_member(env, &f.dora, Method::PUT, &rule, "bia").await,
+        StatusCode::FORBIDDEN
+    );
+    // Moving out to the root takes write_objects on the workspace.
+    let (status, _) = move_object(env, &f.dora, &mine, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+});
+
+db_test!(moving_an_object_swaps_its_relationship, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let sales = folder_id(env, &s.caio, &f.w1, json!({ "name": "Sales" })).await;
+    let d = dashboard_id(env, &s.caio, &f.w1, "D", None).await;
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("workspace", f.w1.clone())]
+    );
+
+    let (status, _) = move_object(env, &s.bia, &d, json!({ "folderId": sales })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = move_object(env, &s.caio, &d, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = move_object(env, &s.caio, &d, json!({ "folderId": "x" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let other = folder_id(env, &s.ana, &f.w2, json!({ "name": "Other" })).await;
+    let (status, _) = move_object(env, &s.ana, &d, json!({ "folderId": other })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, _) = move_object(env, &s.caio, &d, json!({ "folderId": secret })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, moved) = move_object(env, &s.caio, &d, json!({ "folderId": sales })).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["folderId"], json!(sales));
+    assert_eq!(moved["version"], json!(1));
+    assert!(moved["content"].is_null(), "{moved}");
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("folder", sales.clone())]
+    );
+    let (_, read) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/objects/{d}"),
+        Some(&s.bia),
+        None,
+    )
+    .await;
+    assert_eq!(read["folderId"], json!(sales), "{read}");
+    // Again: nothing changes.
+    let (status, _) = move_object(env, &s.caio, &d, json!({ "folderId": sales })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, moved) = move_object(env, &s.ana, &d, json!({ "folderId": secret })).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("folder", secret.clone())]
+    );
+    let (_, list) = list_objects(env, &s.bia, &f.w1).await;
+    assert_eq!(names(&list, "objects"), Vec::<String>::new());
+    let (status, moved) = move_object(env, &s.ana, &d, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["folderId"], Value::Null);
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("workspace", f.w1.clone())]
+    );
+
+    // Created straight into a folder; deleted with its relationship.
+    let inside = dashboard_id(env, &s.caio, &f.w1, "In", Some(&sales)).await;
+    assert_eq!(
+        relations_of(env, "object", &inside).await,
+        [("folder", sales.clone())]
+    );
+    let (status, _) = create_object(env, &s.ana, &f.w2, {
+        let mut d = dashboard("x");
+        d["folderId"] = json!(sales);
+        d
+    })
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/objects/{inside}"),
+        Some(&s.caio),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(relations_of(env, "object", &inside).await.is_empty());
+});
+
+db_test!(folders_move_and_delete_only_when_allowed, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let a = folder_id(env, &s.caio, &f.w1, json!({ "name": "A" })).await;
+    let b = folder_id(env, &s.caio, &f.w1, json!({ "name": "B", "parentId": a })).await;
+    let c = folder_id(env, &s.caio, &f.w1, json!({ "name": "C", "parentId": b })).await;
+
+    // Into itself or a descendant: 400.
+    for target in [&a, &b, &c] {
+        let (status, body) = patch_folder(env, &s.ana, &a, json!({ "parentId": target })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    // Moving takes manage on the folder.
+    let (status, _) = patch_folder(env, &s.caio, &c, json!({ "parentId": null })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = patch_folder(env, &s.ana, &c, json!({ "parentId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["parentId"], Value::Null);
+    assert_eq!(
+        relations_of(env, "folder", &c).await,
+        [("inherit_workspace", f.w1.clone()), ("workspace", f.w1.clone())]
+    );
+    let (status, body) = patch_folder(env, &s.ana, &c, json!({ "parentId": a })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["parentId"], json!(a));
+    assert_eq!(
+        relations_of(env, "folder", &c).await,
+        [("inherit_folder", a.clone()), ("workspace", f.w1.clone())]
+    );
+    let other = folder_id(env, &s.ana, &f.w2, json!({ "name": "O" })).await;
+    let (status, _) = patch_folder(env, &s.ana, &c, json!({ "parentId": other })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Not empty: 409, with a subfolder or with an object.
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{a}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "The folder is not empty", "{body}");
+    let d = dashboard_id(env, &s.caio, &f.w1, "D", Some(&c)).await;
+    let delete = |id: String, token: String| {
+        let router = env.router.clone();
+        async move {
+            send(
+                &router,
+                Method::DELETE,
+                &format!("/cube/v1/folders/{id}"),
+                Some(&token),
+                None,
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(delete(c.clone(), s.ana.clone()).await, StatusCode::CONFLICT);
+    // An editor does not manage folders.
+    assert_eq!(delete(b.clone(), s.caio.clone()).await, StatusCode::FORBIDDEN);
+    assert_eq!(delete(b.clone(), f.dora.clone()).await, StatusCode::NOT_FOUND);
+
+    // An empty folder goes, with the rules scoped to it.
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "R", "type": "t", "role": "viewer", "folderId": b }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    rule_member(env, &s.ana, Method::PUT, &rule, "dora").await;
+    assert_eq!(delete(b.clone(), s.ana.clone()).await, StatusCode::NO_CONTENT);
+    assert!(relations_of(env, "folder", &b).await.is_empty());
+    assert!(relations_of(env, "rule", &rule).await.is_empty());
+    assert!(rule_relationships(env, &f.w1).await.is_empty());
+    let (status, _) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{rule}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(workspace_status(env, &f.dora, &f.w1).await, StatusCode::NOT_FOUND);
+    assert_eq!(delete(b.clone(), s.ana.clone()).await, StatusCode::NOT_FOUND);
+
+    // The workspace goes with its folders, their objects and rules.
+    let (status, _) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "R2", "type": "t", "role": "viewer", "folderId": a }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/workspaces/{}", f.w1),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    for id in [&a, &c] {
+        assert!(relations_of(env, "folder", id).await.is_empty());
+        assert!(env.rbac.store.folder(id.parse().unwrap()).await.unwrap().is_none());
+    }
+    assert!(relations_of(env, "object", &d).await.is_empty());
+    assert!(rule_relationships(env, &f.w1).await.is_empty());
+});
+
+db_test!(a_group_lists_only_the_folder_rules_its_reader_may_see, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Hidden", "type": "t", "role": "viewer", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    let (status, group) = create_group(env, &s.ana, &s.org_a, "G").await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let group = group["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        group_link(env, &s.ana, Method::PUT, &group, "rules", &rule).await,
+        StatusCode::NO_CONTENT
+    );
+    let path = format!("/cube/v1/groups/{group}/rules");
+    // bia views the organization (a viewer of W1), not the folder.
+    let (status, body) = send(&env.router, Method::GET, &path, Some(&s.bia), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["rules"], json!([]), "{body}");
+    let (_, body) = send(&env.router, Method::GET, &path, Some(&s.ana), None).await;
+    assert_eq!(body["rules"][0]["folderName"], "Secret", "{body}");
+    let (_, body) = send(&env.router, Method::GET, &path, Some(&s.admin), None).await;
+    assert_eq!(body["rules"][0]["id"], json!(rule), "{body}");
+});
+
+db_test!(a_role_counts_only_the_rules_its_reader_may_see, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, role) = create_role(
+        env,
+        &s.ana,
+        &s.org_a,
+        json!({ "name": "Folder readers", "permissions": ["read_objects"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let role = role["id"].as_str().unwrap().to_string();
+    for folder in [None, Some(&secret)] {
+        let mut body = json!({ "description": "R", "type": "t", "roleId": role });
+        if let Some(folder) = folder {
+            body["folderId"] = json!(folder);
+        }
+        let (status, rule) = create_rule(env, &s.ana, &f.w1, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+    }
+    let count = |token: String| {
+        let router = env.router.clone();
+        let (org, role) = (s.org_a.clone(), role.clone());
+        async move {
+            let (_, list) = send(
+                &router,
+                Method::GET,
+                &format!("/cube/v1/organizations/{org}/roles"),
+                Some(&token),
+                None,
+            )
+            .await;
+            let listed = list["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == json!(role))
+                .unwrap()["rules"]
+                .clone();
+            let (_, one) = send(
+                &router,
+                Method::GET,
+                &format!("/cube/v1/roles/{role}"),
+                Some(&token),
+                None,
+            )
+            .await;
+            assert_eq!(one["rules"], listed, "{one}");
+            listed
+        }
+    };
+    assert_eq!(count(s.bia.clone()).await, json!(1));
+    assert_eq!(count(s.ana.clone()).await, json!(2));
+    assert_eq!(count(s.admin.clone()).await, json!(2));
+});
+
+db_test!(a_folder_rule_never_restricts_the_workspace_queries, |store| {
+    let d = data_scenario(store).await;
+    let env = &d.s.env;
+    let (status, folder) = create_folder(env, &d.s.ana, &d.w1, json!({ "name": "F" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{folder}");
+    let (status, role) = create_role(
+        env,
+        &d.s.ana,
+        &d.s.org_a,
+        json!({ "name": "Restricted", "permissions": ["view", "query"], "restrictions": by_region() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let (status, rule) = create_rule(
+        env,
+        &d.s.ana,
+        &d.w1,
+        json!({ "description": "F", "type": "t", "roleId": role["id"], "folderId": folder["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    assert_eq!(rule_member(env, &d.s.ana, Method::PUT, &rule, "bia").await, StatusCode::OK);
+    // bia (a viewer of W1, no region attribute) queries as before: no
+    // filter, no blocked member.
+    let (status, body) = load_in(
+        env,
+        &d.s.bia,
+        Some(&d.w1),
+        json!({ "measures": ["a_orders.count"], "dimensions": ["a_orders.margin"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!last_filters(&d).to_string().contains("a_orders.region"), "{body}");
+    // The same rule over the whole workspace restricts her.
+    let (status, body) = patch_rule(env, &d.s.ana, &rule, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = load_in(
+        env,
+        &d.s.bia,
+        Some(&d.w1),
+        json!({ "measures": ["a_orders.count"], "dimensions": ["a_orders.margin"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+});
+
+db_test!(a_folder_with_only_hidden_contents_is_not_empty, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let shared = folder_id(env, &s.ana, &f.w1, json!({ "name": "Shared", "restricted": true })).await;
+    let hidden = folder_id(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "name": "Hidden", "parentId": shared, "restricted": true }),
+    )
+    .await;
+    // dora manages Shared through a folder rule, but not Hidden inside it.
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Managers", "type": "t", "role": "owner", "folderId": shared }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    rule_member(env, &s.ana, Method::PUT, &rule, "dora").await;
+    let (_, list) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "folders"), ["Shared"]);
+    // Her own folder with the hidden one's name: no conflict to probe with.
+    folder_id(env, &f.dora, &f.w1, json!({ "name": "Hidden", "parentId": shared, "restricted": true })).await;
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{shared}"),
+        Some(&f.dora),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, json!({ "error": "The folder is not empty" }));
+    let (status, _) = patch_folder(env, &f.dora, &hidden, json!({ "name": "X" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+db_test!(folders_nest_at_most_eight_levels, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let mut chain = vec![folder_id(env, &s.ana, &f.w1, json!({ "name": "1" })).await];
+    for level in 2..=8 {
+        let parent = chain.last().unwrap().clone();
+        chain.push(
+            folder_id(
+                env,
+                &s.ana,
+                &f.w1,
+                json!({ "name": level.to_string(), "parentId": parent }),
+            )
+            .await,
+        );
+    }
+    let (status, body) = create_folder(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "name": "9", "parentId": chain[7] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "Folders nest at most 8 levels");
+    // A two-level subtree fits under level 6, not under level 7.
+    let top = folder_id(env, &s.ana, &f.w1, json!({ "name": "top" })).await;
+    folder_id(env, &s.ana, &f.w1, json!({ "name": "below", "parentId": top })).await;
+    let (status, body) = patch_folder(env, &s.ana, &top, json!({ "parentId": chain[6] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "Folders nest at most 8 levels");
+    let (status, body) = patch_folder(env, &s.ana, &top, json!({ "parentId": chain[5] })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Moving the chain's top under its own bottom: a cycle, refused.
+    let (status, _) = patch_folder(env, &s.ana, &chain[0], json!({ "parentId": chain[7] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+});
+
+db_test!(a_folder_delete_commits_before_its_relationships_go, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let gone = folder_id(env, &s.ana, &f.w1, json!({ "name": "Gone" })).await;
+    // SpiceDB refuses writes: the rows still go, the leftovers are harmless.
+    env.authz.set_failing_writes(true);
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{gone}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    env.authz.set_failing_writes(false);
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(env.rbac.store.folder(gone.parse().unwrap()).await.unwrap().is_none());
+    let (_, list) = list_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(names(&list, "folders"), Vec::<String>::new());
+});
+
+db_test!(concurrent_moves_leave_one_consistent_placement, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let a = folder_id(env, &s.ana, &f.w1, json!({ "name": "A" })).await;
+    let b = folder_id(env, &s.ana, &f.w1, json!({ "name": "B" })).await;
+    let d = dashboard_id(env, &s.ana, &f.w1, "D", None).await;
+
+    // Many moves of one object at once: it ends in exactly one place, the
+    // row's.
+    let targets = [json!(a), json!(b), Value::Null, json!(a), json!(b), Value::Null];
+    let moves = targets.iter().map(|target| {
+        let router = env.router.clone();
+        let token = s.ana.clone();
+        let path = format!("/cube/v1/objects/{d}/folder");
+        let body = json!({ "folderId": target });
+        async move { send(&router, Method::PUT, &path, Some(&token), Some(body)).await.0 }
+    });
+    for status in futures::future::join_all(moves).await {
+        assert_eq!(status, StatusCode::OK);
+    }
+    let rels = relations_of(env, "object", &d).await;
+    let row = env.rbac.store.object(d.parse().unwrap()).await.unwrap().unwrap();
+    let expected = match row.folder_id {
+        Some(folder) => vec![("folder", folder.to_string())],
+        None => vec![("workspace", f.w1.clone())],
+    };
+    assert_eq!(rels, expected);
+
+    // Two folders moved into each other at once: never a cycle.
+    let swap = [(a.clone(), b.clone()), (b.clone(), a.clone())].map(|(x, y)| {
+        let router = env.router.clone();
+        let token = s.ana.clone();
+        async move {
+            send(
+                &router,
+                Method::PATCH,
+                &format!("/cube/v1/folders/{x}"),
+                Some(&token),
+                Some(json!({ "parentId": y })),
+            )
+            .await
+            .0
+        }
+    });
+    let statuses = futures::future::join_all(swap).await;
+    assert_eq!(
+        statuses.iter().filter(|s| **s == StatusCode::OK).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(statuses.contains(&StatusCode::BAD_REQUEST), "{statuses:?}");
+
+    // A rename and a restriction at once: neither undoes the other.
+    let c = folder_id(env, &s.ana, &f.w1, json!({ "name": "C" })).await;
+    let patches = [json!({ "name": "C2" }), json!({ "restricted": true })].map(|body| {
+        let router = env.router.clone();
+        let token = s.ana.clone();
+        let path = format!("/cube/v1/folders/{c}");
+        async move { send(&router, Method::PATCH, &path, Some(&token), Some(body)).await.0 }
+    });
+    for status in futures::future::join_all(patches).await {
+        assert_eq!(status, StatusCode::OK);
+    }
+    let row = env.rbac.store.folder(c.parse().unwrap()).await.unwrap().unwrap();
+    assert_eq!((row.name.as_str(), row.restricted), ("C2", true));
+    assert_eq!(
+        relations_of(env, "folder", &c).await,
+        [("workspace", f.w1.clone())]
+    );
 });

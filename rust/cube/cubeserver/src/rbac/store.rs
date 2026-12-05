@@ -226,6 +226,9 @@ pub struct Rule {
     pub role_id: Option<Uuid>,
     pub created_at: DateTime<Utc>,
     pub created_by: String,
+    /// The folder of the workspace the rule is scoped to, `None` for the
+    /// whole workspace.
+    pub folder_id: Option<Uuid>,
 }
 
 /// What a rule grants: one of its organization's roles. `Builtin` is a row
@@ -268,6 +271,8 @@ pub struct RuleListing {
     /// Its role of the organization, if it has one (a rule not yet moved
     /// off a built-in role has none).
     pub role: Option<RuleRoleRow>,
+    /// The name of its folder, for a rule scoped to one.
+    pub folder_name: Option<String>,
 }
 
 /// What a rule's answer shows of its role.
@@ -377,6 +382,8 @@ fn connection_from(r: &Row) -> ConnectionRow {
 #[derive(Debug, Clone)]
 pub struct NewObject {
     pub workspace_id: Uuid,
+    /// The folder it goes in, `None` for the workspace's root.
+    pub folder_id: Option<Uuid>,
     pub r#type: String,
     pub name: String,
     pub content_type: String,
@@ -397,12 +404,28 @@ pub struct StoredObject {
     pub created_by: String,
     pub updated_at: DateTime<Utc>,
     pub updated_by: String,
+    /// Its folder, `None` at the workspace's root.
+    pub folder_id: Option<Uuid>,
+}
+
+/// A folder of a workspace's objects; `parent_id` is `None` at the root.
+#[derive(Debug, Clone)]
+pub struct Folder {
+    pub id: Uuid,
+    pub workspace_id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub name: String,
+    pub restricted: bool,
+    pub created_at: DateTime<Utc>,
+    pub created_by: String,
 }
 
 const USER_COLS: &str = "id, name, email, password_hash, disabled, created_at, \
                          password_changed_at, username, username_changed_at";
 const OBJECT_COLS: &str = "id, workspace_id, type, name, content_type, content, version, \
-                           created_at, created_by, updated_at, updated_by";
+                           created_at, created_by, updated_at, updated_by, folder_id";
+const FOLDER_COLS: &str =
+    "id, workspace_id, parent_id, name, restricted, created_at, created_by";
 
 fn user_from(r: &Row) -> User {
     User {
@@ -459,7 +482,7 @@ fn workspace_from(r: &Row) -> Workspace {
 }
 
 const RULE_COLS: &str =
-    "id, workspace_id, description, type, role, role_id, created_at, created_by";
+    "id, workspace_id, description, type, role, role_id, created_at, created_by, folder_id";
 const ROLE_COLS: &str =
     "id, organization_id, name, permissions, restrictions, created_at, created_by, builtin";
 const GROUP_COLS: &str = "id, organization_id, name, created_at, created_by";
@@ -527,6 +550,19 @@ fn rule_from(r: &Row) -> Rule {
         role_id: r.get(5),
         created_at: r.get(6),
         created_by: r.get(7),
+        folder_id: r.get(8),
+    }
+}
+
+fn folder_from(r: &Row) -> Folder {
+    Folder {
+        id: r.get(0),
+        workspace_id: r.get(1),
+        parent_id: r.get(2),
+        name: r.get(3),
+        restricted: r.get(4),
+        created_at: r.get(5),
+        created_by: r.get(6),
     }
 }
 
@@ -578,6 +614,7 @@ fn object_from(r: &Row) -> StoredObject {
         created_by: r.get(8),
         updated_at: r.get(9),
         updated_by: r.get(10),
+        folder_id: r.get(11),
     }
 }
 
@@ -762,11 +799,12 @@ mod q {
         description: &str,
         r#type: &str,
         role: RuleRole<'_>,
+        folder_id: Option<Uuid>,
         created_by: &str,
     ) -> Result<Rule, StoreError> {
         let sql = format!(
-            "INSERT INTO rules (id, workspace_id, description, type, role, role_id, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {RULE_COLS}"
+            "INSERT INTO rules (id, workspace_id, description, type, role, role_id, created_by, \
+             folder_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING {RULE_COLS}"
         );
         let (role, role_id) = role.columns();
         let row = c
@@ -780,6 +818,7 @@ mod q {
                     &role,
                     &role_id,
                     &created_by,
+                    &folder_id,
                 ],
             )
             .await?;
@@ -793,16 +832,25 @@ mod q {
         description: &str,
         r#type: &str,
         role: RuleRole<'_>,
+        folder_id: Option<Uuid>,
     ) -> Result<Option<Rule>, StoreError> {
         let sql = format!(
             "UPDATE rules SET workspace_id = $2, description = $3, type = $4, role = $5, \
-             role_id = $6 WHERE id = $1 RETURNING {RULE_COLS}"
+             role_id = $6, folder_id = $7 WHERE id = $1 RETURNING {RULE_COLS}"
         );
         let (role, role_id) = role.columns();
         let row = c
             .query_opt(
                 &sql,
-                &[&id, &workspace_id, &description, &r#type, &role, &role_id],
+                &[
+                    &id,
+                    &workspace_id,
+                    &description,
+                    &r#type,
+                    &role,
+                    &role_id,
+                    &folder_id,
+                ],
             )
             .await?;
         Ok(row.as_ref().map(rule_from))
@@ -964,7 +1012,7 @@ mod q {
     ) -> Result<StoredObject, StoreError> {
         let sql = format!(
             "INSERT INTO objects (id, workspace_id, type, name, content_type, content, \
-             created_by, updated_by) VALUES ($1, $2, $3, $4, $5, $6, $7, $7) \
+             created_by, updated_by, folder_id) VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8) \
              RETURNING {OBJECT_COLS}"
         );
         let row = c
@@ -978,10 +1026,140 @@ mod q {
                     &o.content_type,
                     &o.content,
                     &o.created_by,
+                    &o.folder_id,
                 ],
             )
             .await?;
         Ok(object_from(&row))
+    }
+
+    /// Locks the workspace row until the transaction ends: what changes
+    /// its folders and their objects' places is serialized per workspace.
+    /// `false` when the workspace does not exist.
+    pub async fn lock_workspace(
+        c: &tokio_postgres::Client,
+        id: Uuid,
+    ) -> Result<bool, StoreError> {
+        Ok(c
+            .query_opt("SELECT 1 FROM workspaces WHERE id = $1 FOR UPDATE", &[&id])
+            .await?
+            .is_some())
+    }
+
+    pub async fn folder(c: &tokio_postgres::Client, id: Uuid) -> Result<Option<Folder>, StoreError> {
+        let sql = format!("SELECT {FOLDER_COLS} FROM folders WHERE id = $1");
+        Ok(c.query_opt(&sql, &[&id]).await?.as_ref().map(folder_from))
+    }
+
+    pub async fn folders_of_workspace(
+        c: &tokio_postgres::Client,
+        workspace_id: Uuid,
+    ) -> Result<Vec<Folder>, StoreError> {
+        let sql = format!(
+            "SELECT {FOLDER_COLS} FROM folders WHERE workspace_id = $1 ORDER BY name, id"
+        );
+        Ok(c.query(&sql, &[&workspace_id])
+            .await?
+            .iter()
+            .map(folder_from)
+            .collect())
+    }
+
+    pub async fn object(
+        c: &tokio_postgres::Client,
+        id: Uuid,
+    ) -> Result<Option<StoredObject>, StoreError> {
+        let sql = format!("SELECT {OBJECT_COLS} FROM objects WHERE id = $1");
+        Ok(c.query_opt(&sql, &[&id]).await?.as_ref().map(object_from))
+    }
+
+    /// Moves the object to `folder_id` (`None`: the workspace's root); its
+    /// version is left alone. `None` when it does not exist.
+    pub async fn set_object_folder(
+        c: &tokio_postgres::Client,
+        id: Uuid,
+        folder_id: Option<Uuid>,
+    ) -> Result<Option<StoredObject>, StoreError> {
+        let sql =
+            format!("UPDATE objects SET folder_id = $2 WHERE id = $1 RETURNING {OBJECT_COLS}");
+        let row = c.query_opt(&sql, &[&id, &folder_id]).await?;
+        Ok(row.as_ref().map(object_from))
+    }
+
+    pub async fn create_folder(
+        c: &tokio_postgres::Client,
+        workspace_id: Uuid,
+        parent_id: Option<Uuid>,
+        name: &str,
+        restricted: bool,
+        created_by: &str,
+    ) -> Result<Folder, StoreError> {
+        let sql = format!(
+            "INSERT INTO folders (id, workspace_id, parent_id, name, restricted, created_by) \
+             VALUES ($1, $2, $3, $4, $5, $6) RETURNING {FOLDER_COLS}"
+        );
+        let row = c
+            .query_one(
+                &sql,
+                &[
+                    &Uuid::new_v4(),
+                    &workspace_id,
+                    &parent_id,
+                    &name,
+                    &restricted,
+                    &created_by,
+                ],
+            )
+            .await?;
+        Ok(folder_from(&row))
+    }
+
+    pub async fn update_folder(
+        c: &tokio_postgres::Client,
+        id: Uuid,
+        parent_id: Option<Uuid>,
+        name: &str,
+        restricted: bool,
+    ) -> Result<Option<Folder>, StoreError> {
+        let sql = format!(
+            "UPDATE folders SET parent_id = $2, name = $3, restricted = $4 WHERE id = $1 \
+             RETURNING {FOLDER_COLS}"
+        );
+        let row = c
+            .query_opt(&sql, &[&id, &parent_id, &name, &restricted])
+            .await?;
+        Ok(row.as_ref().map(folder_from))
+    }
+
+    /// Deletes an empty folder and the rules scoped to it, returning those
+    /// rules. `Conflict` while it has subfolders or objects, `NotFound` when
+    /// it does not exist.
+    pub async fn delete_folder(
+        c: &tokio_postgres::Client,
+        id: Uuid,
+    ) -> Result<Vec<Rule>, StoreError> {
+        let busy = c
+            .query_one(
+                "SELECT EXISTS (SELECT 1 FROM folders WHERE parent_id = $1) \
+                 OR EXISTS (SELECT 1 FROM objects WHERE folder_id = $1)",
+                &[&id],
+            )
+            .await?
+            .get::<_, bool>(0);
+        if busy {
+            return Err(StoreError::Conflict("folder not empty".into()));
+        }
+        let sql = format!("DELETE FROM rules WHERE folder_id = $1 RETURNING {RULE_COLS}");
+        let rules = c.query(&sql, &[&id]).await?.iter().map(rule_from).collect();
+        match c.execute("DELETE FROM folders WHERE id = $1", &[&id]).await {
+            Ok(0) => Err(StoreError::NotFound),
+            Ok(_) => Ok(rules),
+            // Something went in since the check.
+            Err(e) if e.code() == Some(&SqlState::FOREIGN_KEY_VIOLATION) => {
+                Err(StoreError::Conflict("folder not empty".into()))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 }
 
@@ -1082,11 +1260,13 @@ macro_rules! shared_creates {
             description: &str,
             r#type: &str,
             role: RuleRole<'_>,
+            folder_id: Option<Uuid>,
             created_by: &str,
         ) -> Result<Rule, StoreError> {
             let guard = $conn(self).await?;
             let c: &tokio_postgres::Client = &guard;
-            q::create_rule(c, workspace_id, description, r#type, role, created_by).await
+            q::create_rule(c, workspace_id, description, r#type, role, folder_id, created_by)
+                .await
         }
         /// The rule with every field replaced, `None` when it does not exist.
         pub async fn update_rule(
@@ -1096,10 +1276,11 @@ macro_rules! shared_creates {
             description: &str,
             r#type: &str,
             role: RuleRole<'_>,
+            folder_id: Option<Uuid>,
         ) -> Result<Option<Rule>, StoreError> {
             let guard = $conn(self).await?;
             let c: &tokio_postgres::Client = &guard;
-            q::update_rule(c, id, workspace_id, description, r#type, role).await
+            q::update_rule(c, id, workspace_id, description, r#type, role, folder_id).await
         }
         /// `true` when a row was deleted.
         pub async fn delete_rule(&self, id: Uuid) -> Result<bool, StoreError> {
@@ -1179,6 +1360,48 @@ macro_rules! shared_creates {
             let guard = $conn(self).await?;
             let c: &tokio_postgres::Client = &guard;
             q::create_object(c, o).await
+        }
+        /// The object moved to `folder_id`, `None` when it does not exist.
+        pub async fn set_object_folder(
+            &self,
+            id: Uuid,
+            folder_id: Option<Uuid>,
+        ) -> Result<Option<StoredObject>, StoreError> {
+            let guard = $conn(self).await?;
+            let c: &tokio_postgres::Client = &guard;
+            q::set_object_folder(c, id, folder_id).await
+        }
+        /// `Conflict` when a sibling folder already has the name.
+        pub async fn create_folder(
+            &self,
+            workspace_id: Uuid,
+            parent_id: Option<Uuid>,
+            name: &str,
+            restricted: bool,
+            created_by: &str,
+        ) -> Result<Folder, StoreError> {
+            let guard = $conn(self).await?;
+            let c: &tokio_postgres::Client = &guard;
+            q::create_folder(c, workspace_id, parent_id, name, restricted, created_by).await
+        }
+        /// The folder with every field replaced, `None` when it does not
+        /// exist; `Conflict` when a sibling folder already has the name.
+        pub async fn update_folder(
+            &self,
+            id: Uuid,
+            parent_id: Option<Uuid>,
+            name: &str,
+            restricted: bool,
+        ) -> Result<Option<Folder>, StoreError> {
+            let guard = $conn(self).await?;
+            let c: &tokio_postgres::Client = &guard;
+            q::update_folder(c, id, parent_id, name, restricted).await
+        }
+        /// See [`q::delete_folder`].
+        pub async fn delete_folder(&self, id: Uuid) -> Result<Vec<Rule>, StoreError> {
+            let guard = $conn(self).await?;
+            let c: &tokio_postgres::Client = &guard;
+            q::delete_folder(c, id).await
         }
     };
 }
@@ -1658,7 +1881,7 @@ impl Store {
         Ok(c.query(&sql, &[])
             .await?
             .iter()
-            .map(|r| (rule_from(r), r.get(8)))
+            .map(|r| (rule_from(r), r.get(9)))
             .collect())
     }
 
@@ -1694,16 +1917,21 @@ impl Store {
     }
 
     /// The organization's roles by name, each with how many rules use it.
+    /// `visible_folders: Some` counts only the rules of the whole workspace
+    /// and those scoped to one of these folders.
     pub async fn roles_of_organization(
         &self,
         organization_id: Uuid,
+        visible_folders: Option<&[Uuid]>,
     ) -> Result<Vec<RoleListing>, StoreError> {
         let c = self.conn().await?;
+        let visible_folders = visible_folders.map(<[Uuid]>::to_vec);
         let sql = format!(
-            "SELECT {ROLE_COLS}, (SELECT count(*) FROM rules r WHERE r.role_id = roles.id) \
+            "SELECT {ROLE_COLS}, (SELECT count(*) FROM rules r WHERE r.role_id = roles.id \
+             AND ($2::uuid[] IS NULL OR r.folder_id IS NULL OR r.folder_id = ANY($2))) \
              FROM roles WHERE organization_id = $1 ORDER BY name, id"
         );
-        c.query(&sql, &[&organization_id])
+        c.query(&sql, &[&organization_id, &visible_folders])
             .await?
             .iter()
             .map(|r| {
@@ -1847,6 +2075,7 @@ impl Store {
     pub async fn search_rules(
         &self,
         visible: Option<&[Uuid]>,
+        visible_folders: Option<&[Uuid]>,
         organization: Option<Uuid>,
         workspace: Option<Uuid>,
         s: &Search,
@@ -1854,9 +2083,11 @@ impl Store {
         let c = self.conn().await?;
         let q = s.escaped();
         let visible = visible.map(<[Uuid]>::to_vec);
+        let visible_folders = visible_folders.map(<[Uuid]>::to_vec);
         const FROM: &str = "FROM rules r JOIN workspaces w ON w.id = r.workspace_id \
              JOIN organizations o ON o.id = w.organization_id \
              LEFT JOIN roles ro ON ro.id = r.role_id \
+             LEFT JOIN folders f ON f.id = r.folder_id \
              WHERE ($1::text IS NULL OR r.description ILIKE '%' || $1 || '%' ESCAPE '\\' \
              OR r.type ILIKE '%' || $1 || '%' ESCAPE '\\' \
              OR coalesce(r.role, ro.name) ILIKE '%' || $1 || '%' ESCAPE '\\' \
@@ -1865,11 +2096,13 @@ impl Store {
              OR o.name ILIKE '%' || $1 || '%' ESCAPE '\\') \
              AND ($2::uuid[] IS NULL OR w.id = ANY($2)) \
              AND ($3::uuid IS NULL OR w.organization_id = $3) \
-             AND ($4::uuid IS NULL OR w.id = $4)";
+             AND ($4::uuid IS NULL OR w.id = $4) \
+             AND ($5::uuid[] IS NULL OR r.folder_id IS NULL OR r.folder_id = ANY($5))";
         let sql = format!(
             "SELECT r.id, r.workspace_id, r.description, r.type, r.role, r.role_id, \
-             r.created_at, r.created_by, w.name, o.id, o.name, ro.name, ro.permissions, ro.builtin {FROM} \
-             ORDER BY o.name, o.id, w.name, w.id, r.description, r.id LIMIT $5 OFFSET $6"
+             r.created_at, r.created_by, r.folder_id, w.name, o.id, o.name, ro.name, \
+             ro.permissions, ro.builtin, f.name {FROM} \
+             ORDER BY o.name, o.id, w.name, w.id, r.description, r.id LIMIT $6 OFFSET $7"
         );
         let items = c
             .query(
@@ -1879,6 +2112,7 @@ impl Store {
                     &visible,
                     &organization,
                     &workspace,
+                    &visible_folders,
                     &s.limit(),
                     &s.offset(),
                 ],
@@ -1887,16 +2121,17 @@ impl Store {
             .iter()
             .map(|r| RuleListing {
                 rule: rule_from(r),
-                workspace_name: r.get(8),
-                organization_id: r.get(9),
-                organization_name: r.get(10),
-                role: rule_role_row(r, 11),
+                workspace_name: r.get(9),
+                organization_id: r.get(10),
+                organization_name: r.get(11),
+                role: rule_role_row(r, 12),
+                folder_name: r.get(15),
             })
             .collect();
         let total = c
             .query_one(
                 &format!("SELECT count(*) {FROM}"),
-                &[&q, &visible, &organization, &workspace],
+                &[&q, &visible, &organization, &workspace, &visible_folders],
             )
             .await?
             .get(0);
@@ -1980,7 +2215,7 @@ impl Store {
     ) -> Result<Vec<StoredObject>, StoreError> {
         let c = self.conn().await?;
         let sql = "SELECT id, workspace_id, type, name, content_type, ''::bytea, version, \
-                   created_at, created_by, updated_at, updated_by FROM objects \
+                   created_at, created_by, updated_at, updated_by, folder_id FROM objects \
                    WHERE workspace_id = $1 AND ($2::text IS NULL OR type = $2) \
                    ORDER BY name, id";
         Ok(c.query(sql, &[&workspace_id, &r#type])
@@ -2268,6 +2503,18 @@ impl Store {
         })
     }
 
+    // folders
+    pub async fn folder(&self, id: Uuid) -> Result<Option<Folder>, StoreError> {
+        let c = self.conn().await?;
+        q::folder(&c, id).await
+    }
+
+    /// Every folder of the workspace, by name.
+    pub async fn folders_of_workspace(&self, workspace_id: Uuid) -> Result<Vec<Folder>, StoreError> {
+        let c = self.conn().await?;
+        q::folders_of_workspace(&c, workspace_id).await
+    }
+
     pub async fn delete_object(&self, id: Uuid) -> Result<bool, StoreError> {
         let c = self.conn().await?;
         Ok(c.execute("DELETE FROM objects WHERE id = $1", &[&id])
@@ -2301,6 +2548,26 @@ impl StoreTx<'_> {
     }
 
     shared_creates!(Self::conn);
+
+    /// See [`q::lock_workspace`].
+    pub async fn lock_workspace(&self, id: Uuid) -> Result<bool, StoreError> {
+        q::lock_workspace(self.conn().await?, id).await
+    }
+
+    /// The folder as this transaction sees it.
+    pub async fn folder(&self, id: Uuid) -> Result<Option<Folder>, StoreError> {
+        q::folder(self.conn().await?, id).await
+    }
+
+    /// Every folder of the workspace as this transaction sees it, by name.
+    pub async fn folders_of_workspace(&self, workspace_id: Uuid) -> Result<Vec<Folder>, StoreError> {
+        q::folders_of_workspace(self.conn().await?, workspace_id).await
+    }
+
+    /// The object as this transaction sees it.
+    pub async fn object(&self, id: Uuid) -> Result<Option<StoredObject>, StoreError> {
+        q::object(self.conn().await?, id).await
+    }
 
     pub async fn commit(mut self) -> Result<(), StoreError> {
         let c = self.conn.take().ok_or(StoreError::NotFound)?;

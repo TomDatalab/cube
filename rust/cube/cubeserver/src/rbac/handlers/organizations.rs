@@ -268,7 +268,7 @@ pub async fn delete(
     // Its roles go with the row; their grants go after the commit.
     let roles = rbac
         .store
-        .roles_of_organization(org.id)
+        .roles_of_organization(org.id, None)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     // Its groups too; their members go after the commit (with no workspace

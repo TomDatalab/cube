@@ -433,8 +433,19 @@ pub async fn rules(
         .rules_by_ids(&ids)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
+    // A rule scoped to a folder only for those who read the folder.
+    let folders = if rules.iter().any(|r| r.folder_id.is_some()) && !ctx.platform_admin {
+        Some(super::rules::readable_folders(rbac, user).await?)
+    } else {
+        None
+    };
     let mut out = Vec::with_capacity(rules.len());
     for rule in rules {
+        if let (Some(folders), Some(folder)) = (&folders, rule.folder_id) {
+            if !folders.contains(&folder) {
+                continue;
+            }
+        }
         let Some(ws) = rbac
             .store
             .workspace(rule.workspace_id)

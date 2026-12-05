@@ -29,10 +29,13 @@ definition workspace {
     relation viewer_rule: rule
     // Regras com uma role da organização: cada permissão vem da role.
     relation rule: rule
+    // Regras com escopo de uma pasta: seus membros veem o workspace (para
+    // chegar à pasta), sem ler os objetos dele.
+    relation folder_rule: rule
 
     permission manage = owner + owner_rule->members + rule->manage + organization->admin
     permission edit = editor + editor_rule->members + manage
-    permission view = viewer + viewer_rule->members + rule->view + edit
+    permission view = viewer + viewer_rule->members + rule->view + folder_rule->members + edit
     permission query = viewer + viewer_rule->members + rule->query + edit
     permission read_objects = viewer + viewer_rule->members + rule->read_objects + edit
     permission write_objects = rule->write_objects + edit
@@ -82,8 +85,29 @@ definition connection {
     permission query = workspace->query + manage
 }
 
-definition object {
+// Uma pasta de objetos de um workspace. Aberta, herda do workspace (no
+// primeiro nível) ou da pasta-mãe; restrita, só suas regras e quem gerencia
+// o workspace a alcançam.
+definition folder {
+    // Sempre: o workspace da pasta (quem o gerencia gerencia a pasta).
     relation workspace: workspace
-    permission read = workspace->read_objects
-    permission write = workspace->write_objects
+    // Pasta aberta de primeiro nível: herda do workspace.
+    relation inherit_workspace: workspace
+    // Pasta aberta dentro de outra: herda da pasta-mãe.
+    relation inherit_folder: folder
+    // Regras com escopo desta pasta.
+    relation rule: rule
+
+    permission manage = workspace->manage + rule->manage + inherit_folder->manage
+    permission write = inherit_workspace->write_objects + inherit_folder->write + rule->write_objects + manage
+    permission read = inherit_workspace->read_objects + inherit_folder->read + rule->read_objects + write
+}
+
+definition object {
+    // Objeto na raiz do workspace.
+    relation workspace: workspace
+    // Objeto numa pasta (no lugar de `workspace`).
+    relation folder: folder
+    permission read = workspace->read_objects + folder->read
+    permission write = workspace->write_objects + folder->write
 }

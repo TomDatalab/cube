@@ -52,7 +52,7 @@ async fn old_rule(store: &Store, authz: &FakeAuthz, key: &str) -> (Uuid, Uuid, U
     let o = store.create_organization(&name, &name, &u.username).await.unwrap();
     let w = store.create_workspace(o.id, "w", &u.username).await.unwrap();
     let r = store
-        .create_rule(w.id, "r", "member", RuleRole::Builtin(key), &u.username)
+        .create_rule(w.id, "r", "member", RuleRole::Builtin(key), None, &u.username)
         .await
         .unwrap();
     let old = match key {

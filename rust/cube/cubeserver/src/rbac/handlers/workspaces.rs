@@ -305,6 +305,11 @@ pub async fn delete(
         .rules_of_workspace(ws.id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
+    let folders = rbac
+        .store
+        .folders_of_workspace(ws.id)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?;
     // The row (and its objects) go in a transaction committed only once
     // SpiceDB forgot the workspace; a SpiceDB failure rolls it back. The
     // workspace's own relationships go last, so a failure midway leaves it
@@ -318,7 +323,23 @@ pub async fn delete(
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     let subject = Some(workspace_ref(ws.id));
-    let filters = [
+    // Its folders, and the objects in them, go before the workspace.
+    let mut filters: Vec<RelationshipFilter> = Vec::new();
+    for folder in &folders {
+        filters.push(RelationshipFilter {
+            kind: "object",
+            id: None,
+            relation: Some("folder"),
+            subject: Some(super::folders::folder_ref(folder.id)),
+        });
+        filters.push(RelationshipFilter {
+            kind: "folder",
+            id: Some(folder.id.to_string()),
+            relation: None,
+            subject: None,
+        });
+    }
+    filters.extend([
         RelationshipFilter {
             kind: "object",
             id: None,
@@ -337,7 +358,7 @@ pub async fn delete(
             relation: None,
             subject: None,
         },
-    ];
+    ]);
     // Its rules (the rows go with the workspace's) lose their members and
     // their place in the organization.
     for rule in &rules {

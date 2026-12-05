@@ -397,6 +397,13 @@ pub fn build(input: &AccessInput) -> AccessGraph {
                 )
             }
         };
+        // A rule scoped to a folder gives its role in that folder only: in
+        // the workspace, its members just see it.
+        let perms = if rule.folder_id.is_some() {
+            vec!["view"]
+        } else {
+            perms
+        };
         let node = format!("workspace:{}", ws.id);
         let rule_node = format!("rule:{}", rule.id);
         // How the user is in the rule: directly, and through each group.
@@ -1185,6 +1192,7 @@ mod tests {
             role_id,
             created_at: Utc::now(),
             created_by: "x".into(),
+            folder_id: None,
         }
     }
 
@@ -1267,6 +1275,7 @@ mod tests {
             role_id: None,
             created_at: Utc::now(),
             created_by: "x".into(),
+            folder_id: None,
         }];
         let g = build(&i);
         let id = format!("workspace:{W}");
@@ -1300,6 +1309,7 @@ mod tests {
             role_id: Some(role),
             created_at: Utc::now(),
             created_by: "x".into(),
+            folder_id: None,
         }];
         i.roles = vec![Role {
             id: role,
@@ -1332,6 +1342,7 @@ mod tests {
             role_id: Some(role),
             created_at: Utc::now(),
             created_by: "x".into(),
+            folder_id: None,
         }];
         i.roles = vec![Role {
             id: role,

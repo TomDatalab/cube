@@ -182,6 +182,9 @@ async fn restrictions_of(
     let role_ids: BTreeSet<Uuid> = rules
         .iter()
         .filter(|rule| workspace.is_none_or(|ws| rule.workspace_id == ws))
+        // A rule scoped to a folder never grants `query`: its role's
+        // restrictions do not reach the workspace's queries.
+        .filter(|rule| rule.folder_id.is_none())
         .filter_map(|rule| rule.role_id)
         .collect();
     let role_ids: Vec<Uuid> = role_ids.into_iter().collect();

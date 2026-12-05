@@ -349,6 +349,7 @@ db_test!(
         let obj = store
             .create_object(&NewObject {
                 workspace_id: w.id,
+                folder_id: None,
                 r#type: "report".into(),
                 name: "r".into(),
                 content_type: "text/plain".into(),
@@ -387,6 +388,7 @@ db_test!(deleting_a_workspace_deletes_its_objects, |store, _url| {
     let obj = store
         .create_object(&NewObject {
             workspace_id: w.id,
+            folder_id: None,
             r#type: "report".into(),
             name: "r".into(),
             content_type: "text/plain".into(),
@@ -832,7 +834,7 @@ db_test!(role_restrictions_round_trip, |store, _url| {
         .unwrap()
         .unwrap();
     assert!(plain.restrictions.is_empty());
-    let listed = store.roles_of_organization(o.id).await.unwrap();
+    let listed = store.roles_of_organization(o.id, None).await.unwrap();
     assert!(listed[0].role.restrictions.is_empty());
 });
 
@@ -1269,7 +1271,7 @@ db_test!(seeding_creates_the_three_default_roles_once, |store, _url| {
     let first = store.seed_default_roles(o.id, "ann").await.unwrap();
     let second = store.seed_default_roles(o.id, "ann").await.unwrap();
     assert_eq!(first.len(), 3);
-    assert_eq!(store.roles_of_organization(o.id).await.unwrap().len(), 3);
+    assert_eq!(store.roles_of_organization(o.id, None).await.unwrap().len(), 3);
     let ids = |v: &[cubeserver::rbac::store::Role]| {
         let mut ids: Vec<_> = v.iter().map(|r| r.id).collect();
         ids.sort();
@@ -1353,7 +1355,7 @@ db_test!(a_rule_moves_from_its_builtin_role_to_a_role_id, |store, _url| {
     let o = store.create_organization("o", "o", "ann").await.unwrap();
     let w = store.create_workspace(o.id, "w", "ann").await.unwrap();
     let rule = store
-        .create_rule(w.id, "d", "finance", RuleRole::Builtin("editor"), "ann")
+        .create_rule(w.id, "d", "finance", RuleRole::Builtin("editor"), None, "ann")
         .await
         .unwrap();
     let pending = store.rules_with_builtin_role().await.unwrap();
@@ -1382,7 +1384,7 @@ db_test!(a_reboot_keeps_rules_with_an_organization_role, |store, url| {
     let roles = store.seed_default_roles(o.id, "ann").await.unwrap();
     let viewer = roles.iter().find(|r| r.builtin.as_deref() == Some("viewer")).unwrap();
     let rule = store
-        .create_rule(w.id, "d", "Testing", RuleRole::Custom(viewer.id), "ann")
+        .create_rule(w.id, "d", "Testing", RuleRole::Custom(viewer.id), None, "ann")
         .await
         .unwrap();
     drop(store);
@@ -1493,4 +1495,94 @@ db_test!(each_organization_with_connections_gets_a_federated_data_source, |store
     assert!(!report.env.keys().any(|k| k.contains("FEDERADO")), "{report:?}");
     let names: Vec<String> = store.data_sources().await.unwrap().into_iter().map(|r| r.name).collect();
     assert_eq!(names, ["bossa", "bossa_sfdb"]);
+});
+
+db_test!(folders_share_names_and_delete_only_empty, |store, _url| {
+    use cubeserver::rbac::store::RuleRole;
+    store.create_user(&user("ann")).await.unwrap();
+    let o = store.create_organization("o", "o", "ann").await.unwrap();
+    let w = store.create_workspace(o.id, "w", "ann").await.unwrap();
+    let a = store.create_folder(w.id, None, "A", false, "ann").await.unwrap();
+    // Siblings may share a name (a 409 would reveal hidden folders).
+    let twin = store.create_folder(w.id, None, "A", true, "ann").await.unwrap();
+    assert_ne!(twin.id, a.id);
+    let b = store.create_folder(w.id, Some(a.id), "A", false, "ann").await.unwrap();
+    assert_eq!(b.parent_id, Some(a.id));
+    let c = store.create_folder(w.id, None, "C", false, "ann").await.unwrap();
+    store.update_folder(c.id, Some(a.id), "A", false).await.unwrap().unwrap();
+    let moved = store.update_folder(c.id, Some(a.id), "C", true).await.unwrap().unwrap();
+    assert!(moved.restricted);
+
+    let obj = store
+        .create_object(&NewObject {
+            workspace_id: w.id,
+            folder_id: Some(b.id),
+            r#type: "dashboard".into(),
+            name: "d".into(),
+            content_type: "application/json".into(),
+            content: b"{}".to_vec(),
+            created_by: "ann".into(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(obj.folder_id, Some(b.id));
+    let listed = store.objects_of_workspace(w.id, None).await.unwrap();
+    assert_eq!(listed[0].folder_id, Some(b.id));
+    assert!(matches!(store.delete_folder(b.id).await, Err(StoreError::Conflict(_))));
+    let moved = store.set_object_folder(obj.id, None).await.unwrap().unwrap();
+    assert_eq!((moved.folder_id, moved.version), (None, 1));
+
+    // The rules scoped to a folder go with it.
+    let rule = store
+        .create_rule(w.id, "r", "t", RuleRole::Builtin("viewer"), Some(b.id), "ann")
+        .await
+        .unwrap();
+    assert_eq!(rule.folder_id, Some(b.id));
+    assert!(matches!(store.delete_folder(a.id).await, Err(StoreError::Conflict(_))));
+    let gone = store.delete_folder(b.id).await.unwrap();
+    assert_eq!(gone.iter().map(|r| r.id).collect::<Vec<_>>(), [rule.id]);
+    assert!(store.rule(rule.id).await.unwrap().is_none());
+    assert!(matches!(store.delete_folder(b.id).await, Err(StoreError::NotFound)));
+
+    // A workspace goes with its folders, their objects and rules.
+    store
+        .create_object(&NewObject {
+            workspace_id: w.id,
+            folder_id: Some(c.id),
+            r#type: "dashboard".into(),
+            name: "e".into(),
+            content_type: "application/json".into(),
+            content: vec![],
+            created_by: "ann".into(),
+        })
+        .await
+        .unwrap();
+    assert!(store.delete_workspace(w.id).await.unwrap());
+    assert!(store.folder(a.id).await.unwrap().is_none());
+    assert!(store.folders_of_workspace(w.id).await.unwrap().is_empty());
+});
+
+db_test!(locking_a_workspace_holds_other_lockers_until_the_end, |store, url| {
+    store.create_user(&user("ann")).await.unwrap();
+    let o = store.create_organization("o", "o", "ann").await.unwrap();
+    let w = store.create_workspace(o.id, "w", "ann").await.unwrap();
+    let other = cubeserver::rbac::store::Store::connect_with_pool_size(&url, 1)
+        .await
+        .unwrap();
+    let first = store.transaction().await.unwrap();
+    assert!(first.lock_workspace(w.id).await.unwrap());
+    let (tx, mut rx) = tokio::sync::oneshot::channel();
+    let waiter = tokio::spawn(async move {
+        let second = other.transaction().await.unwrap();
+        assert!(second.lock_workspace(w.id).await.unwrap());
+        let _ = tx.send(());
+        second.commit().await.unwrap();
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(rx.try_recv().is_err(), "the second lock waits for the first");
+    first.commit().await.unwrap();
+    waiter.await.unwrap();
+    // A workspace that does not exist is not locked.
+    let tx = store.transaction().await.unwrap();
+    assert!(!tx.lock_workspace(Uuid::new_v4()).await.unwrap());
 });

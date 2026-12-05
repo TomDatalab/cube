@@ -37,6 +37,7 @@ fn definition(kind: &str, name: &str) -> Option<Vec<Term>> {
             Rel("viewer"),
             Arrow("viewer_rule", "members"),
             Arrow("rule", "view"),
+            Arrow("folder_rule", "members"),
             Rel("edit"),
         ],
         ("workspace", "query") => vec![
@@ -66,8 +67,31 @@ fn definition(kind: &str, name: &str) -> Option<Vec<Term>> {
         ("rule", "manage") => vec![All(vec![Rel("members"), Arrow("role", "can_manage")])],
         ("connection", "manage") => vec![Arrow("organization", "admin")],
         ("connection", "query") => vec![Arrow("workspace", "query"), Rel("manage")],
-        ("object", "read") => vec![Arrow("workspace", "read_objects")],
-        ("object", "write") => vec![Arrow("workspace", "write_objects")],
+        ("folder", "manage") => vec![
+            Arrow("workspace", "manage"),
+            Arrow("rule", "manage"),
+            Arrow("inherit_folder", "manage"),
+        ],
+        ("folder", "write") => vec![
+            Arrow("inherit_workspace", "write_objects"),
+            Arrow("inherit_folder", "write"),
+            Arrow("rule", "write_objects"),
+            Rel("manage"),
+        ],
+        ("folder", "read") => vec![
+            Arrow("inherit_workspace", "read_objects"),
+            Arrow("inherit_folder", "read"),
+            Arrow("rule", "read_objects"),
+            Rel("write"),
+        ],
+        ("object", "read") => vec![
+            Arrow("workspace", "read_objects"),
+            Arrow("folder", "read"),
+        ],
+        ("object", "write") => vec![
+            Arrow("workspace", "write_objects"),
+            Arrow("folder", "write"),
+        ],
         _ => return None,
     })
 }
@@ -135,7 +159,7 @@ impl FakeAuthz {
         user: &str,
         depth: usize,
     ) -> bool {
-        if depth > 16 {
+        if depth > 32 {
             return false;
         }
         if let Some(terms) = definition(kind, name) {
@@ -441,6 +465,71 @@ mod tests {
         assert!(a.check(&obj, "read", "ed").await.unwrap());
         assert!(a.check(&w, "execute", "own").await.unwrap());
         assert!(!a.check(&w, "execute", "ed").await.unwrap());
+    }
+
+    /// `w1` with viewer `bob`, owner `own`; `open` at its root, `secret`
+    /// (restricted) with rule `r1` (member `fay`, a role reading objects) and
+    /// `inner`, open inside `secret`; an object in each.
+    async fn folders() -> FakeAuthz {
+        let a = FakeAuthz::new();
+        a.touch(&[
+            rel("workspace", "w1", "viewer", "user", "bob"),
+            rel("workspace", "w1", "owner", "user", "own"),
+            rel("folder", "open", "workspace", "workspace", "w1"),
+            rel("folder", "open", "inherit_workspace", "workspace", "w1"),
+            rel("folder", "secret", "workspace", "workspace", "w1"),
+            rel("folder", "inner", "workspace", "workspace", "w1"),
+            rel("folder", "inner", "inherit_folder", "folder", "secret"),
+            rel("folder", "secret", "rule", "rule", "r1"),
+            rel("workspace", "w1", "folder_rule", "rule", "r1"),
+            rel("rule", "r1", "member", "user", "fay"),
+            rel("rule", "r1", "role", "role", "reader"),
+            rel("role", "reader", "can_read_objects", "user", "*"),
+            rel("object", "d_open", "folder", "folder", "open"),
+            rel("object", "d_secret", "folder", "folder", "secret"),
+            rel("object", "d_inner", "folder", "folder", "inner"),
+            rel("object", "d_root", "workspace", "workspace", "w1"),
+        ])
+        .await
+        .unwrap();
+        a
+    }
+
+    #[tokio::test]
+    async fn a_restricted_folder_is_hidden_from_a_workspace_viewer() {
+        let a = folders().await;
+        let mut seen = a.lookup_resources("object", "read", "bob").await.unwrap();
+        seen.sort();
+        assert_eq!(seen, ["d_open", "d_root"]);
+        assert_eq!(
+            a.lookup_resources("folder", "read", "bob").await.unwrap(),
+            ["open"]
+        );
+        // The owner manages every folder, restricted or not.
+        let f = ObjectRef::new("folder", "secret");
+        assert!(a.check(&f, "manage", "own").await.unwrap());
+        assert!(a.check(&f, "write", "own").await.unwrap());
+        assert!(!a.check(&f, "read", "bob").await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_folder_rule_reaches_its_folder_and_open_subfolders_only() {
+        let a = folders().await;
+        let mut seen = a.lookup_resources("object", "read", "fay").await.unwrap();
+        seen.sort();
+        assert_eq!(seen, ["d_inner", "d_secret"]);
+        let w = ObjectRef::new("workspace", "w1");
+        // The workspace: seen, its objects not read.
+        assert!(a.check(&w, "view", "fay").await.unwrap());
+        assert!(!a.check(&w, "read_objects", "fay").await.unwrap());
+        assert!(!a
+            .check(&ObjectRef::new("object", "d_inner"), "write", "fay")
+            .await
+            .unwrap());
+        assert!(!a
+            .check(&ObjectRef::new("folder", "secret"), "manage", "fay")
+            .await
+            .unwrap());
     }
 
     #[tokio::test]

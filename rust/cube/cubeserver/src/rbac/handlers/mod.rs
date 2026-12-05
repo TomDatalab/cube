@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod connections;
 pub mod cube_models;
+pub mod folders;
 pub mod groups;
 pub mod model;
 pub mod objects;
@@ -168,6 +169,14 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             get(objects::list).post(objects::create),
         )
         .route(
+            &format!("{base}/v1/workspaces/:id/folders"),
+            get(folders::list).post(folders::create),
+        )
+        .route(
+            &format!("{base}/v1/folders/:id"),
+            patch(folders::update).delete(folders::delete),
+        )
+        .route(
             &format!("{base}/v1/organizations/:id/model"),
             get(model::org_detail),
         )
@@ -244,6 +253,10 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
                 .put(objects::update)
                 .delete(objects::delete),
         )
+        .route(
+            &format!("{base}/v1/objects/:id/folder"),
+            put(objects::move_to_folder),
+        )
 }
 
 /// The largest page a listing hands out.
@@ -287,6 +300,17 @@ impl SearchParams {
     pub(crate) fn has_paging(&self) -> bool {
         self.q.is_some() || self.limit.is_some() || self.offset.is_some()
     }
+}
+
+/// For `#[serde(default, deserialize_with = "present")]` on an
+/// `Option<Option<T>>` field: `None` when the field is absent, `Some(None)`
+/// for `null`.
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
 }
 
 /// The JSON body of a request, or 400.

@@ -161,13 +161,45 @@ fn view(role: &Role, rules: i64) -> Value {
     })
 }
 
-async fn rules_count(rbac: &Rbac, role: Uuid) -> Result<i64, ApiError> {
-    Ok(rbac
+/// The folders whose rules the caller may count: `None` (all of them) for a
+/// platform admin. A rule scoped to a folder the caller cannot read is not
+/// counted, so the count reveals nothing of a restricted folder.
+async fn countable_folders(
+    rbac: &Rbac,
+    ctx: &RequestContext,
+    user: &str,
+) -> Result<Option<Vec<Uuid>>, ApiError> {
+    if ctx.platform_admin {
+        Ok(None)
+    } else {
+        Ok(Some(super::rules::readable_folders(rbac, user).await?))
+    }
+}
+
+/// How many rules use the role, as the caller may see them.
+async fn rules_count(
+    rbac: &Rbac,
+    ctx: &RequestContext,
+    user: &str,
+    role: Uuid,
+) -> Result<i64, ApiError> {
+    let rules = rbac
         .store
         .rules_of_role(role)
         .await
-        .map_err(|e| store_error(e, "Conflict"))?
-        .len() as i64)
+        .map_err(|e| store_error(e, "Conflict"))?;
+    let folders = if rules.iter().any(|r| r.folder_id.is_some()) {
+        countable_folders(rbac, ctx, user).await?
+    } else {
+        None
+    };
+    Ok(rules
+        .iter()
+        .filter(|r| match (&folders, r.folder_id) {
+            (Some(folders), Some(folder)) => folders.contains(&folder),
+            _ => true,
+        })
+        .count() as i64)
 }
 
 /// The role in the path, after `permission` is checked on its organization
@@ -205,9 +237,10 @@ pub async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let org = visible_organization(rbac, &org, "view", user).await?;
+    let folders = countable_folders(rbac, &ctx, user).await?;
     let roles: Vec<Value> = rbac
         .store
-        .roles_of_organization(org.id)
+        .roles_of_organization(org.id, folders.as_deref())
         .await
         .map_err(|e| store_error(e, "Conflict"))?
         .iter()
@@ -256,7 +289,7 @@ pub async fn get(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let role = visible_role(rbac, &id, "view", user).await?;
-    let rules = rules_count(rbac, role.id).await?;
+    let rules = rules_count(rbac, &ctx, user, role.id).await?;
     Ok(Json(view(&role, rules)))
 }
 
@@ -317,7 +350,7 @@ pub async fn update(
         // Dropping `tx` rolls the row back.
         .map_err(authz_error)?;
     tx.commit().await.map_err(|e| store_error(e, DUPLICATE))?;
-    let rules = rules_count(rbac, role.id).await?;
+    let rules = rules_count(rbac, &ctx, user, role.id).await?;
     Ok(Json(view(&updated, rules)))
 }
 
