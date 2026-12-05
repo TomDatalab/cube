@@ -31,6 +31,11 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "clickhouse",
     // SAP HANA over its own SQL protocol (`hana`).
     "hana",
+    // SAP ASE and SAP IQ (Sybase) over TDS 5.0 (`sybase`).
+    "sybase",
+    "sybaseiq",
+    // Teradata through its Query Service (`teradata`).
+    "teradata",
     // SofiaDB speaks ClickHouse's HTTP protocol and SQL: the ClickHouse driver.
     "sofiadb",
     "crate",
@@ -192,6 +197,12 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "excel",
     #[cfg(feature = "hana")]
     "hana",
+    #[cfg(feature = "sybase")]
+    "sybase",
+    #[cfg(feature = "sybase")]
+    "sybaseiq",
+    #[cfg(feature = "teradata")]
+    "teradata",
     #[cfg(feature = "ftp")]
     "ftp",
     #[cfg(feature = "ftp")]
@@ -509,6 +520,13 @@ impl DriverFactory {
                 let remote = crate::files::kaggle::KaggleRemote::new(crate::files::kaggle::KaggleConfig::from_env_source(&config, env)?);
                 files_driver(config, remote, "kaggle", db_type, env)
             }
+            #[cfg(feature = "teradata")]
+            "teradata" => Ok(Arc::new(crate::teradata::TeradataDriver::new(crate::teradata::TeradataConfig::from_env_source(config, env)?)?)),
+            #[cfg(feature = "sybase")]
+            "sybase" | "sybaseiq" => {
+                let flavor = if db_type == "sybase" { crate::sybase::Flavor::Ase } else { crate::sybase::Flavor::Iq };
+                Ok(Arc::new(crate::sybase::SybaseDriver::new(crate::sybase::SybaseConfig::from_env_source(config, env, flavor)?)?))
+            }
             #[cfg(feature = "hana")]
             "hana" => Ok(Arc::new(crate::hana::HanaDriver::new(crate::hana::HanaConfig::from_env_source(config, env)?)?)),
             #[cfg(feature = "erp")]
@@ -769,6 +787,9 @@ mod tests {
         ("kaggle", "CUBEJS_DB_KAGGLE_USERNAME"),
         ("huggingface", "CUBEJS_DB_HF_DATASETS"),
         ("hana", "CUBEJS_DB_HOST"),
+        ("sybase", "CUBEJS_DB_HOST"),
+        ("sybaseiq", "CUBEJS_DB_HOST"),
+        ("teradata", "CUBEJS_DB_HOST"),
         ("sap_s4hana", "CUBEJS_DB_SAP_URL"),
         ("sap_extractors", "CUBEJS_DB_SAP_URL"),
         ("oracle_erp", "CUBEJS_DB_ORACLE_ERP_URL"),

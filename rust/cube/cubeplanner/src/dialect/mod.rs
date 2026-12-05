@@ -118,12 +118,16 @@ pub enum Dialect {
     /// SAP HANA.
     #[serde(alias = "hana")]
     Hana,
+    /// SAP ASE and SAP IQ (Sybase).
+    #[serde(alias = "sybase", alias = "sybaseiq")]
+    Sybase,
+    Teradata,
 }
 
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 69] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 72] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -144,6 +148,9 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 69] = [
     ("hive", Dialect::Hive),
     ("oracle", Dialect::Oracle),
     ("hana", Dialect::Hana),
+    ("sybase", Dialect::Sybase),
+    ("sybaseiq", Dialect::Sybase),
+    ("teradata", Dialect::Teradata),
     ("sqlite", Dialect::Sqlite),
     ("materialize", Dialect::Postgres),
     ("cubestore", Dialect::CubeStore),
@@ -217,7 +224,7 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 69] = [
 impl Dialect {
     /// Every dialect the Rust planner renders, in the order they are listed in
     /// an error message.
-    pub const ALL: [Dialect; 25] = [
+    pub const ALL: [Dialect; 27] = [
         Dialect::Postgres,
         Dialect::CubeStore,
         Dialect::MySql,
@@ -243,6 +250,8 @@ impl Dialect {
         Dialect::Pinot,
         Dialect::DuckDb,
         Dialect::Hana,
+        Dialect::Sybase,
+        Dialect::Teradata,
     ];
 
     /// The dialect a data source of type `db_type` (`CUBEJS_DB_TYPE`, or a
@@ -296,6 +305,8 @@ impl Dialect {
             Self::Pinot => "pinot",
             Self::DuckDb => "duck_db",
             Self::Hana => "hana",
+            Self::Sybase => "sybase",
+            Self::Teradata => "teradata",
         }
     }
 
@@ -330,6 +341,8 @@ impl Dialect {
             Self::Pinot => templates::pinot(),
             Self::DuckDb => templates::duckdb(),
             Self::Hana => templates::hana(),
+            Self::Sybase => templates::sybase(),
+            Self::Teradata => templates::teradata(),
         }
     }
 
@@ -405,6 +418,8 @@ impl FromStr for Dialect {
             "pinot" => Ok(Self::Pinot),
             "duckdb" | "minio" | "s3" | "ozone" | "ceph" | "azurestorage" => Ok(Self::DuckDb),
             "hana" => Ok(Self::Hana),
+            "sybase" | "sybaseiq" => Ok(Self::Sybase),
+            "teradata" => Ok(Self::Teradata),
             other => Err(crate::PlannerError::unsupported(format!(
                 "Unknown SQL dialect `{other}`. Supported dialects: {}",
                 Dialect::ALL

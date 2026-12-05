@@ -78,6 +78,10 @@ pub mod azure_storage;
 pub mod files;
 #[cfg(feature = "hana")]
 pub mod hana;
+#[cfg(feature = "sybase")]
+pub mod sybase;
+#[cfg(feature = "teradata")]
+pub mod teradata;
 #[cfg(feature = "api")]
 pub mod api;
 #[cfg(feature = "ga4")]

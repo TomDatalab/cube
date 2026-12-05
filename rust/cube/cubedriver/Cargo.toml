@@ -116,7 +116,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface", "hana", "erp",
+    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface", "hana", "erp", "sybase", "teradata",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -161,6 +161,10 @@ huggingface = ["files"]
 hana = ["dep:hdbconnect_async"]
 # SAP S/4HANA and extractors (OData), Oracle ERP Cloud (REST), NetSuite (SuiteQL)
 erp = ["files", "dep:hmac"]
+# SAP ASE and SAP IQ (Sybase) over TDS 5.0, pure Rust
+sybase = []
+# Teradata through its Query Service (REST)
+teradata = []
 gbp = ["api"]
 threads = ["api"]
 whatsapp = ["api"]

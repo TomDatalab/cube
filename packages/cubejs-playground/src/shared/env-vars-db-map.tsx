@@ -36,6 +36,9 @@ import logoSapS4hana from '../img/db/sap_s4hana.svg';
 import logoSapExtractors from '../img/db/sap_extractors.svg';
 import logoOracleErp from '../img/db/oracle_erp.svg';
 import logoNetsuite from '../img/db/netsuite.svg';
+import logoSybase from '../img/db/sybase.svg';
+import logoSybaseiq from '../img/db/sybaseiq.svg';
+import logoTeradata from '../img/db/teradata.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
@@ -598,6 +601,69 @@ NetSuite records through SuiteQL, each table read whole, with token-based authen
       { env: 'CUBEJS_DB_NETSUITE_TABLES', title: 'Tables (customer, transaction, item…)' },
       { env: 'CUBEJS_DB_NETSUITE_MAX_ROWS', title: 'Rows per table (100000)' },
       { env: 'CUBEJS_DB_NETSUITE_REFRESH_MINUTES', title: 'Refresh every N minutes (60)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'SAP ASE (Sybase)',
+        driver: 'sybase',
+        logo: logoSybase,
+        instructions: `
+SAP Adaptive Server Enterprise over TDS 5.0 (port <code>5000</code> by default). Each session sets <code>quoted_identifier on</code>. Paging with OFFSET and common table expressions are not available in ASE.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Host' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_NAME', title: 'Database (optional)' },
+      { env: 'CUBEJS_DB_SYBASE_SERVER', title: 'Server name (optional)' },
+      { env: 'CUBEJS_DB_SYBASE_CHARSET', title: 'Character set (utf8)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'SAP IQ (Sybase IQ)',
+        driver: 'sybaseiq',
+        logo: logoSybaseiq,
+        instructions: `
+SAP IQ over TDS 5.0 (port <code>2638</code> by default), the same client as ASE; tables are read from the SYS catalog.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Host' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_NAME', title: 'Database (optional)' },
+      { env: 'CUBEJS_DB_SYBASE_SERVER', title: 'Server name (optional)' },
+      { env: 'CUBEJS_DB_SYBASE_CHARSET', title: 'Character set (utf8)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Teradata',
+        driver: 'teradata',
+        logo: logoTeradata,
+        instructions: `
+Teradata Vantage through the Teradata Query Service (REST, port <code>1443</code>), which ships with Vantage and VantageCloud. Set the system name the Query Service gives the database (the first one when empty). Custom granularities are not available.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_HOST', title: 'Query Service host (or https:// URL)' },
+      { env: 'CUBEJS_DB_PORT', title: 'Port (1443)' },
+      { env: 'CUBEJS_DB_TERADATA_SYSTEM', title: 'System name (optional)' },
+      { env: 'CUBEJS_DB_USER', title: 'User' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password' },
+      { env: 'CUBEJS_DB_NAME', title: 'Default database (optional)' },
+      { env: 'CUBEJS_DB_TERADATA_INSECURE', title: 'Accept a self-signed certificate (true/false)' },
     ],
   },
   {

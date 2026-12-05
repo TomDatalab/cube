@@ -87,6 +87,8 @@ dialect_snapshots!(Crate, crate_grouped, crate_by_month);
 dialect_snapshots!(Hive, hive_grouped, hive_by_month);
 dialect_snapshots!(Oracle, oracle_grouped, oracle_by_month);
 dialect_snapshots!(Hana, hana_grouped, hana_by_month);
+dialect_snapshots!(Sybase, sybase_grouped, sybase_by_month);
+dialect_snapshots!(Teradata, teradata_grouped, teradata_by_month);
 dialect_snapshots!(Sqlite, sqlite_grouped, sqlite_by_month);
 dialect_snapshots!(Druid, druid_grouped, druid_by_month);
 dialect_snapshots!(Firebolt, firebolt_grouped, firebolt_by_month);
@@ -117,6 +119,8 @@ fn every_dialect_quotes_and_parameterizes_the_way_its_driver_does() {
         (Dialect::Hive, '`', "?"),
         (Dialect::Oracle, '"', "?"),
         (Dialect::Hana, '"', "?"),
+        (Dialect::Sybase, '"', "?"),
+        (Dialect::Teradata, '"', "?"),
         (Dialect::Sqlite, '"', "?"),
         (Dialect::Druid, '"', "?"),
         (Dialect::Firebolt, '"', "?"),
@@ -157,6 +161,8 @@ fn time_grouping_uses_each_dialects_own_expression() {
         (Dialect::Hive, "DATE_FORMAT("),
         (Dialect::Oracle, "TRUNC("),
         (Dialect::Hana, "TO_VARCHAR(UTCTOLOCAL("),
+        (Dialect::Sybase, "DATEADD(month, DATEDIFF(month, '19000101',"),
+        (Dialect::Teradata, "TRUNC(CAST("),
         (Dialect::Sqlite, "strftime('%Y-%m-01T00:00:00.000'"),
         (Dialect::Druid, "DATE_TRUNC('month'"),
         (Dialect::Firebolt, "DATE_TRUNC('MONTH'"),
@@ -199,6 +205,9 @@ fn convert_tz_is_the_dialects_own() {
         // `OracleQuery.convertTz` leaves the column as it is.
         (Dialect::Oracle, "TRUNC(\"orders\".created_at, 'DD')"),
         (Dialect::Hana, "UTCTOLOCAL(\"orders\".created_at, 'America/Los_Angeles')"),
+        // ASE and IQ have no time zones.
+        (Dialect::Sybase, "DATEDIFF(day, '19000101', \"orders\".created_at)"),
+        (Dialect::Teradata, "AT TIME ZONE 'America/Los_Angeles') AS TIMESTAMP(3))"),
         (Dialect::Sqlite, "|| '+0"),
         (Dialect::Druid, "TIME_FORMAT("),
         (Dialect::Firebolt, "AT TIME ZONE 'America/Los_Angeles'"),
@@ -249,6 +258,10 @@ fn custom_granularity_uses_each_dialects_date_bin() {
             Dialect::Hana,
             "ADD_MONTHS(TO_TIMESTAMP(REPLACE(REPLACE('2024-01-01T00:00:00.000'",
         ),
+        (
+            Dialect::Sybase,
+            "DATEADD(month, (DATEDIFF(month, CONVERT(DATETIME, LEFT('2024-01-01T00:00:00.000', 23))",
+        ),
         (Dialect::QuestDb, "timestamp_floor('6M',"),
         (Dialect::Pinot, "TIMESTAMPADD(MONTH,"),
         (Dialect::DuckDb, "date_diff('month',"),
@@ -283,6 +296,7 @@ fn custom_granularity_is_refused_where_the_dialect_has_no_date_bin() {
         Dialect::Firebolt,
         Dialect::Dremio,
         Dialect::Ksql,
+        Dialect::Teradata,
     ] {
         let query = PlannerQuery::from_value(json!({
             "measures": ["orders.count"],
@@ -333,6 +347,8 @@ fn dialect_names_are_accepted_the_way_a_driver_spells_them() {
         ("hive", Dialect::Hive),
         ("oracle", Dialect::Oracle),
         ("hana", Dialect::Hana),
+        ("sybase", Dialect::Sybase),
+        ("teradata", Dialect::Teradata),
         ("sqlite", Dialect::Sqlite),
         ("druid", Dialect::Druid),
         ("firebolt", Dialect::Firebolt),
@@ -381,6 +397,8 @@ fn dialect_deserializes_from_the_request() {
         "hive",
         "oracle",
         "hana",
+        "sybase",
+        "teradata",
         "sqlite",
         "druid",
         "firebolt",
@@ -457,6 +475,9 @@ fn every_db_type_maps_to_its_dialect() {
         ("hive", Dialect::Hive),
         ("oracle", Dialect::Oracle),
         ("hana", Dialect::Hana),
+        ("sybase", Dialect::Sybase),
+        ("sybaseiq", Dialect::Sybase),
+        ("teradata", Dialect::Teradata),
         ("sqlite", Dialect::Sqlite),
         ("materialize", Dialect::Postgres),
         ("cubestore", Dialect::CubeStore),

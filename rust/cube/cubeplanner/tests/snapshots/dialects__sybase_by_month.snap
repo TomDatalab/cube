@@ -1,0 +1,10 @@
+---
+source: cubeplanner/tests/dialects.rs
+expression: "by_month(Dialect :: Sybase).sql"
+---
+SELECT DATEADD(month, DATEDIFF(month, '19000101', "orders".created_at), '19000101') "orders__created_at_month", count("orders".id) "orders__count" 
+FROM  (SELECT * FROM public.orders WHERE (created_at >= CONVERT(DATETIME, LEFT(?, 23)) AND created_at <= CONVERT(DATETIME, LEFT(?, 23))) AND 1 = 1
+)  AS "orders"
+WHERE ("orders".created_at >= CONVERT(DATETIME, LEFT(?, 23)) AND "orders".created_at <= CONVERT(DATETIME, LEFT(?, 23)))
+GROUP BY DATEADD(month, DATEDIFF(month, '19000101', "orders".created_at), '19000101')
+ORDER BY  1  ASC
