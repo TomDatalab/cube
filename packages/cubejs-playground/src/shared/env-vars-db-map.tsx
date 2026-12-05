@@ -31,14 +31,8 @@ import logoOnedrive from '../img/db/onedrive.svg';
 import logoSharepoint from '../img/db/sharepoint.svg';
 import logoKaggle from '../img/db/kaggle.svg';
 import logoHuggingface from '../img/db/huggingface.svg';
-import logoHana from '../img/db/hana.svg';
-import logoSapS4hana from '../img/db/sap_s4hana.svg';
-import logoSapExtractors from '../img/db/sap_extractors.svg';
-import logoOracleErp from '../img/db/oracle_erp.svg';
-import logoNetsuite from '../img/db/netsuite.svg';
-import logoSybase from '../img/db/sybase.svg';
-import logoSybaseiq from '../img/db/sybaseiq.svg';
 import logoTeradata from '../img/db/teradata.svg';
+import logoSap from '../img/db/sap.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
@@ -503,7 +497,7 @@ Hugging Face Hub datasets, each config and split a table (<code>dataset_config_s
       {
         title: 'SAP HANA',
         driver: 'hana',
-        logo: logoHana,
+        logo: logoSap,
         instructions: `
 SAP HANA over its own SQL protocol. HANA Cloud: the instance host, port 443 and SSL. On premise: the tenant's SQL port (<code>3&lt;nn&gt;15</code>; HANA Express <code>39041</code>), or the system database's port with the tenant name.
     `,
@@ -524,7 +518,7 @@ SAP HANA over its own SQL protocol. HANA Cloud: the instance host, port 443 and 
       {
         title: 'SAP S/4HANA',
         driver: 'sap_s4hana',
-        logo: logoSapS4hana,
+        logo: logoSap,
         instructions: `
 The entity sets of S/4HANA OData services (V2 or V4), each a table, read with a communication user. Leave the entity sets empty to read every set of the services. Data is read again every refresh period.
     `,
@@ -545,7 +539,7 @@ The entity sets of S/4HANA OData services (V2 or V4), each a table, read with a 
       {
         title: 'SAP Extractors (ODP)',
         driver: 'sap_extractors',
-        logo: logoSapExtractors,
+        logo: logoSap,
         instructions: `
 Extractors (DataSources) exposed as ODP OData services (SEGW, Redefine › ODP Extraction): the <code>FactsOf…</code>, <code>AttrOf…</code> and <code>TextsOf…</code> sets, each a table. Each refresh reads them whole (no delta queue).
     `,
@@ -566,7 +560,7 @@ Extractors (DataSources) exposed as ODP OData services (SEGW, Redefine › ODP E
       {
         title: 'Oracle ERP Cloud',
         driver: 'oracle_erp',
-        logo: logoOracleErp,
+        logo: logoOracle,
         instructions: `
 Oracle Fusion Cloud ERP REST resources (invoices, suppliers, journals…), each a table, read with a user that has their read privileges. A bare name is under <code>fscmRestApi/resources/latest</code>.
     `,
@@ -586,7 +580,7 @@ Oracle Fusion Cloud ERP REST resources (invoices, suppliers, journals…), each 
       {
         title: 'Oracle NetSuite',
         driver: 'netsuite',
-        logo: logoNetsuite,
+        logo: logoOracle,
         instructions: `
 NetSuite records through SuiteQL, each table read whole, with token-based authentication: an integration record (consumer key and secret) and an access token (token id and secret) with the SuiteAnalytics Workbook and REST Web Services permissions.
     `,
@@ -608,7 +602,7 @@ NetSuite records through SuiteQL, each table read whole, with token-based authen
       {
         title: 'SAP ASE (Sybase)',
         driver: 'sybase',
-        logo: logoSybase,
+        logo: logoSap,
         instructions: `
 SAP Adaptive Server Enterprise over TDS 5.0 (port <code>5000</code> by default). Each session sets <code>quoted_identifier on</code>. Paging with OFFSET and common table expressions are not available in ASE.
     `,
@@ -629,7 +623,7 @@ SAP Adaptive Server Enterprise over TDS 5.0 (port <code>5000</code> by default).
       {
         title: 'SAP IQ (Sybase IQ)',
         driver: 'sybaseiq',
-        logo: logoSybaseiq,
+        logo: logoSap,
         instructions: `
 SAP IQ over TDS 5.0 (port <code>2638</code> by default), the same client as ASE; tables are read from the SYS catalog.
     `,

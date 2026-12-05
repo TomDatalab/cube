@@ -1,6 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
-  <!-- An in-memory database: SAP HANA. -->
-  <defs><linearGradient id="g-hana" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#00B8F1"/><stop offset="1" stop-color="#0057D2"/></linearGradient></defs>
-  <rect x="4" y="9" width="40" height="30" rx="7" fill="url(#g-hana)"/>
-  <text x="24" y="29.5" text-anchor="middle" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="12" fill="#FFFFFF">HANA</text>
-</svg>
