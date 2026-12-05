@@ -409,6 +409,81 @@ api_test!(export_lists_every_file, |store| {
     assert_eq!(content("_platform/orders.yml"), Some(json!(cube("orders"))));
 });
 
+api_test!(export_names_the_sync_of_its_files, |store| {
+    let env = env_live(store.clone()).await;
+    let admin = login(&env, ADMIN, ADMIN_PASSWORD).await;
+    let (digital, _) = org(&env, &store, &admin, "Digital").await;
+    install_policy(&[("digital", &["other"])], &["default"]);
+    env.writer.clone().unwrap()
+        .write("ann", "seed", |_| Ok(vec![
+            put_in(Some(digital), "sofiadb/t.yml", &cube_on("t", "other"), Some("sofiadb-sync")),
+            put_in(Some(digital), "hand.yml", &cube_on("hand", "other"), None),
+        ]))
+        .await
+        .unwrap();
+    let (_, body) = call(&env, Method::GET, &admin, "/cube/v1/model/export", None).await;
+    let files = body["files"].as_array().unwrap();
+    let file = |p: &str| files.iter().find(|f| f["path"] == p).unwrap().clone();
+    assert_eq!(file("digital/sofiadb/t.yml")["managedBy"], "sofiadb-sync");
+    assert!(file("digital/hand.yml").get("managedBy").is_none());
+});
+
+api_test!(import_writes_the_exported_files_all_or_none, |store| {
+    let env = env_live(store.clone()).await;
+    let admin = login(&env, ADMIN, ADMIN_PASSWORD).await;
+    let (digital, _) = org(&env, &store, &admin, "Digital").await;
+    install_policy(&[("digital", &["other"])], &["default"]);
+    env.writer.clone().unwrap()
+        .write("ann", "seed", |_| Ok(vec![
+            put_in(Some(digital), "fatos.yml", &cube_on("fatos", "other"), None),
+            put_in(Some(digital), "keep.yml", &cube_on("keep", "other"), None),
+        ]))
+        .await
+        .unwrap();
+    let files = json!({ "files": [
+        { "path": "digital/fatos.yml", "content": cube_on("fatos2", "other") },
+        { "path": "digital/sofiadb/novo.yml", "content": cube_on("novo", "other"), "managedBy": "sofiadb-sync" },
+        { "path": "_platform/orders.yml", "content": cube("orders") },
+    ]});
+    let (status, body) = call(&env, Method::POST, &admin, "/cube/v1/model/import", Some(files.clone())).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!((body["created"].clone(), body["updated"].clone(), body["unchanged"].clone()), (json!(2), json!(1), json!(0)));
+    assert_eq!(body["version"], store.model_version().await.unwrap());
+    let (_, export) = call(&env, Method::GET, &admin, "/cube/v1/model/export", None).await;
+    let list = export["files"].as_array().unwrap();
+    let file = |p: &str| list.iter().find(|f| f["path"] == p).cloned();
+    assert_eq!(file("digital/fatos.yml").unwrap()["content"], json!(cube_on("fatos2", "other")));
+    assert_eq!(file("digital/sofiadb/novo.yml").unwrap()["managedBy"], "sofiadb-sync");
+    assert_eq!(file("_platform/orders.yml").unwrap()["content"], json!(cube("orders")));
+    // The files it does not list stay.
+    assert!(file("digital/keep.yml").is_some());
+
+    // The same files again change nothing.
+    let version = store.model_version().await.unwrap();
+    let (status, body) = call(&env, Method::POST, &admin, "/cube/v1/model/import", Some(files)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["unchanged"], 3);
+    assert_eq!(store.model_version().await.unwrap(), version);
+
+    // One bad file and nothing is written.
+    for bad in [
+        json!({ "files": [{ "path": "digital/ok.yml", "content": cube_on("ok", "other") }, { "path": "nowhere/x.yml", "content": cube("x") }] }),
+        json!({ "files": [{ "path": "digital/../x.yml", "content": cube("x") }] }),
+        json!({ "files": [{ "path": "digital/a.yml", "content": cube_on("a", "other") }, { "path": "digital/a.yml", "content": cube_on("b", "other") }] }),
+        json!({ "files": [{ "path": "x.yml", "content": cube("x") }] }),
+    ] {
+        let (status, body) = call(&env, Method::POST, &admin, "/cube/v1/model/import", Some(bad)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    // A model that does not validate is rejected whole as well.
+    let (status, _) = call(&env, Method::POST, &admin, "/cube/v1/model/import", Some(json!({ "files": [
+        { "path": "digital/ok.yml", "content": cube_on("ok", "other") },
+        { "path": "digital/broken.yml", "content": "cubes: [" },
+    ]}))).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(store.model_version().await.unwrap(), version);
+});
+
 api_test!(non_admin_cannot_reach_platform, |store| {
     let env = env_live(store.clone()).await;
     let admin = login(&env, ADMIN, ADMIN_PASSWORD).await;
@@ -418,6 +493,7 @@ api_test!(non_admin_cannot_reach_platform, |store| {
     let ann = login(&env, "ann", "ann-password-1").await;
     assert_eq!(call(&env, Method::GET, &ann, "/cube/v1/platform/model", None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call(&env, Method::GET, &ann, "/cube/v1/model/export", None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(call(&env, Method::POST, &ann, "/cube/v1/model/import", Some(json!({ "files": [] }))).await.0, StatusCode::FORBIDDEN);
     let id = uuid::Uuid::new_v4();
     assert_eq!(call(&env, Method::PUT, &ann, &format!("/cube/v1/model/files/{id}/organization"), Some(json!({ "organizationId": null }))).await.0, StatusCode::FORBIDDEN);
     assert_eq!(call(&env, Method::GET, &ann, &format!("/cube/v1/platform/model/files/{id}"), None).await.0, StatusCode::FORBIDDEN);

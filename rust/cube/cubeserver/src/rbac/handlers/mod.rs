@@ -239,6 +239,7 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             put(model::move_file),
         )
         .route(&format!("{base}/v1/model/export"), get(model::export))
+        .route(&format!("{base}/v1/model/import"), post(model::import))
         .route(
             &format!("{base}/v1/model/sync/:connection/context"),
             get(model::sync_context),

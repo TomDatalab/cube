@@ -1,4 +1,4 @@
-//! Reading, editing, deleting, moving and exporting the model files kept in
+//! Reading, editing, deleting, moving, exporting and importing the model files kept in
 //! the RBAC database: `/v1/organizations/{id}/model*`, `/v1/platform/model*`
 //! and `/v1/model/*`. Every write goes through the `ModelWriter`, which
 //! validates the candidate model and serializes writers.
@@ -22,7 +22,7 @@ use crate::error::ApiError;
 use crate::handlers::tree::org_detail_for;
 use crate::rbac::model_redact::redact;
 use crate::handlers::scaffold::{plan, split_schema, GenerateRequest};
-use crate::rbac::model_snapshot::{is_editable, source_path, sources, validate_path};
+use crate::rbac::model_snapshot::{is_editable, source_path, sources, validate_path, UNOWNED_DIR};
 use crate::rbac::model_sync::{SyncContext, SYNC_MANAGER};
 use crate::rbac::model_store::{ModelChange, ModelFile};
 use crate::rbac::model_writer::{ModelWriter, WriteError};
@@ -369,7 +369,8 @@ pub async fn move_file(
     Ok(Json(json!({ "version": written.version })))
 }
 
-/// `GET /model/export`: every file under its compile path.
+/// `GET /model/export`: every file under its compile path, with `managedBy`
+/// when a sync writes it.
 pub async fn export(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -386,11 +387,137 @@ pub async fn export(
         .organization_slugs()
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
-    let files: Vec<Value> = sources(&rows, &slugs)
+    let mut owned: Vec<(String, &ModelFile)> = rows
+        .files
+        .iter()
+        .filter_map(|f| source_path(f, &slugs).map(|p| (p, f)))
+        .collect();
+    owned.sort_by(|a, b| a.0.cmp(&b.0));
+    let files: Vec<Value> = owned
         .into_iter()
-        .map(|(path, content)| json!({ "path": path, "content": content }))
+        .map(|(path, f)| {
+            let mut file = json!({ "path": path, "content": f.content });
+            if let Some(by) = f.managed_by.as_deref().filter(|m| !m.is_empty()) {
+                file["managedBy"] = json!(by);
+            }
+            file
+        })
         .collect();
     Ok(Json(json!({ "version": rows.version, "files": files })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFile {
+    path: String,
+    content: String,
+    #[serde(default)]
+    managed_by: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ImportRequest {
+    files: Vec<ImportFile>,
+}
+
+/// The owner and the path inside it of a source path of `GET /model/export`:
+/// `<slug>/<path>`, `_platform/<path>` or `_unowned/<path>`.
+fn import_target(
+    source: &str,
+    by_slug: &std::collections::HashMap<&str, Uuid>,
+) -> Result<(Option<Uuid>, String), String> {
+    let (head, rest) = source
+        .split_once('/')
+        .ok_or_else(|| format!("{source}: expected <organization>/<file> or {PLATFORM_FOLDER}/<file>"))?;
+    let target = match head {
+        UNOWNED_DIR => (None, source.to_string()),
+        PLATFORM_FOLDER => (None, rest.to_string()),
+        slug => match by_slug.get(slug) {
+            Some(org) => (Some(*org), rest.to_string()),
+            None => return Err(format!("{source}: no organization with the slug '{slug}'")),
+        },
+    };
+    validate_path(&target.1).map_err(|e| format!("{source}: {e}"))?;
+    Ok(target)
+}
+
+/// `POST /model/import` `{files: [{path, content, managedBy?}]}`: admin. Files
+/// as `GET /model/export` lists them, written all or none: each replaces the
+/// file at its path, or is created there; the other files stay. Answers
+/// `{version, created, updated, unchanged}`.
+pub async fn import(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    request: Result<Json<ImportRequest>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let (rbac, _) = caller(&state, &ctx)?;
+    let user = super::actor(&ctx)?;
+    require_platform_admin(&ctx, "import the model")?;
+    let request = body(request)?;
+    let slugs = rbac
+        .store
+        .organization_slugs()
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?;
+    let by_slug: std::collections::HashMap<&str, Uuid> =
+        slugs.iter().map(|(id, slug)| (slug.as_str(), *id)).collect();
+    let mut targets = Vec::with_capacity(request.files.len());
+    let mut seen = std::collections::HashSet::new();
+    for file in request.files {
+        let (organization, path) = import_target(&file.path, &by_slug).map_err(ApiError::bad_request)?;
+        if !seen.insert((organization, path.clone())) {
+            return Err(ApiError::bad_request(format!("{}: listed twice", file.path)));
+        }
+        let managed_by = file.managed_by.filter(|m| !m.is_empty());
+        targets.push((organization, path, file.content, managed_by));
+    }
+    let writer = writer(&state)?;
+    let (mut created, mut updated, mut unchanged) = (0usize, 0usize, 0usize);
+    let written = writer
+        .write(user, "import", |rows| {
+            let mut changes = Vec::new();
+            for (organization, path, content, managed_by) in targets {
+                let row = rows
+                    .files
+                    .iter()
+                    .find(|f| f.organization_id == organization && f.path == path);
+                match row {
+                    Some(row) if row.content == content && row.managed_by.as_deref().filter(|m| !m.is_empty()) == managed_by.as_deref() => {
+                        unchanged += 1;
+                    }
+                    Some(row) => {
+                        updated += 1;
+                        changes.push(ModelChange::Put {
+                            id: Some(row.id),
+                            organization_id: organization,
+                            path,
+                            content,
+                            expected_version: Some(row.version),
+                            managed_by,
+                        });
+                    }
+                    None => {
+                        created += 1;
+                        changes.push(ModelChange::Put {
+                            id: None,
+                            organization_id: organization,
+                            path,
+                            content,
+                            expected_version: None,
+                            managed_by,
+                        });
+                    }
+                }
+            }
+            Ok(changes)
+        })
+        .await?;
+    Ok(Json(json!({
+        "version": written.version,
+        "created": created,
+        "updated": updated,
+        "unchanged": unchanged,
+    })))
 }
 
 /// Writes the cubes of `tables` into the model of one owner, all or none:
