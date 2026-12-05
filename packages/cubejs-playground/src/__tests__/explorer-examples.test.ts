@@ -4,18 +4,18 @@ import { parseFormat } from '../pages/Explorer/dashboards';
 import { EXAMPLE_COUNT, EXAMPLES } from '../pages/Explorer/examples';
 import { VISUAL_IDS } from '../pages/Explorer/visuals';
 
-// The sidebar of recharts.github.io/en-US/examples, by category.
+// The example gallery, by category.
 const SIDEBAR: Record<string, number> = {
-  LineChart: 21, AreaChart: 13, BarChart: 27, ComposedChart: 7, ScatterChart: 9, PieChart: 10, RadarChart: 3,
-  RadialBarChart: 3, TreeMap: 5, SunburstChart: 3, Tooltip: 2, Legend: 3, ResponsiveContainer: 3, XAxis: 3,
+  Line: 21, Area: 13, Bar: 27, Combined: 7, Scatter: 9, Pie: 10, Radar: 3,
+  'Radial bar': 3, Treemap: 5, Sunburst: 3, Tooltip: 2, Legend: 3, Responsive: 3, 'X-axis': 3,
 };
 
 describe('the example gallery', () => {
-  it('has every category and example of the recharts sidebar, in its order', () => {
+  it('has every category and example, in order', () => {
     expect(EXAMPLES.map((g) => g.category)).toEqual(Object.keys(SIDEBAR));
     EXAMPLES.forEach((g) => expect(g.examples).toHaveLength(SIDEBAR[g.category]));
     expect(EXAMPLE_COUNT).toBe(112);
-    expect(EXAMPLES.find((g) => g.category === 'XAxis')!.examples.map((x) => x.name)).toEqual(['Multiple X Axes', 'Automatic X Axis Height', 'Tick Interval']);
+    expect(EXAMPLES.find((g) => g.category === 'X-axis')!.examples.map((x) => x.name)).toEqual(['Multiple X Axes', 'Automatic X Axis Height', 'Tick Interval']);
   });
 
   it('maps each example to a visual and Format options that exist', () => {

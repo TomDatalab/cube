@@ -3,7 +3,7 @@ import {
 } from 'react';
 import {
   Area, AreaChart, Bar, BarChart, CartesianGrid, Legend, Line, LineChart,
-  ResponsiveContainer, Tooltip, XAxis, YAxis,
+  matchByDataKey, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 
 import {
@@ -23,7 +23,8 @@ import { apiFetch } from '../../shared/helpers';
 import { Content, Header } from '../components/Ui';
 import {
   formatBytes, formatClock, formatMs, formatNumber, formatPercent, formatUptime,
-  mergeSnapshot, metricsUrl, MetricsSnapshot, POLL_MS, summarize, WindowMinutes, WINDOWS, windowSamples,
+  mergeSnapshot, metricsUrl, MetricsSnapshot, POLL_MS, STREAM_MS, streamDomain, streamSamples, streamTicks, summarize,
+  WindowMinutes, WINDOWS, windowSamples,
 } from './metrics';
 
 
@@ -37,6 +38,14 @@ const TOOLTIP_STYLE = {
   fontSize: 12,
 };
 const clockLabel = (ts: any) => formatClock(Number(ts));
+// The ticks fall on whole minutes: HH:MM.
+const minuteLabel = (ts: any) => formatClock(Number(ts)).slice(0, 5);
+// A series over time: each point is its sample (`ts`) and slides to where the
+// moving window puts it, at a steady pace that ends as the next one arrives.
+// `isAnimationActive` stays 'auto', so reduced motion turns it off.
+const STREAM = { animationDuration: STREAM_MS, animationEasing: 'linear', animationMatchBy: matchByDataKey('ts') } as const;
+// The bars ease to their new lengths; a route keeps its bar as the order changes.
+const EASE = { animationDuration: STREAM_MS, animationEasing: 'ease-in-out' } as const;
 
 /** Polls the metrics every second for the new samples; keeps the data through a failure. */
 function useMetrics() {
@@ -114,15 +123,18 @@ function ChartCard({ title, children, className }: { title: string; children: Re
   );
 }
 
-function timeAxis() {
+/** The window's time axis; what falls outside it (the padding samples) is clipped. */
+function timeAxis(domain: [number, number], ticks: number[]) {
   return (
     <XAxis
       dataKey="ts"
       type="number"
       scale="time"
-      domain={['dataMin', 'dataMax']}
-      tickFormatter={clockLabel}
-      minTickGap={40}
+      domain={domain}
+      allowDataOverflow
+      ticks={ticks}
+      interval={0}
+      tickFormatter={minuteLabel}
       {...AXIS}
     />
   );
@@ -139,17 +151,21 @@ export function DashboardPage() {
   const { data, error } = useMetrics();
   const [minutes, setMinutes] = useState<WindowMinutes>(15);
 
+  const secs = data?.intervalSeconds || 5;
+  const now = data?.samples.length ? data.samples[data.samples.length - 1].ts : Date.now();
+  // The numbers read the window; the charts also draw a little past its edges.
+  const inWindow = useMemo(() => (data ? windowSamples(data.samples, minutes, now) : []), [data, minutes, now]);
   const samples = useMemo(() => {
     if (!data) return [];
-    const now = data.samples.length ? data.samples[data.samples.length - 1].ts : Date.now();
-    return windowSamples(data.samples, minutes, now).map((s) => ({
+    return streamSamples(data.samples, minutes, now).map((s) => ({
       ...s,
       rssMb: s.rssBytes != null ? s.rssBytes / 1048576 : null,
     }));
-  }, [data, minutes]);
-  const summary = useMemo(() => summarize(samples), [samples]);
-  const last = samples[samples.length - 1];
-  const secs = data?.intervalSeconds || 5;
+  }, [data, minutes, now]);
+  const domain = useMemo(() => streamDomain(minutes, now, secs), [minutes, now, secs]);
+  const ticks = useMemo(() => streamTicks(domain, minutes), [domain, minutes]);
+  const summary = useMemo(() => summarize(inWindow), [inWindow]);
+  const last = inWindow[inWindow.length - 1];
 
   return (
     <div className="pg-plain-buttons tw:text-foreground">
@@ -210,7 +226,7 @@ export function DashboardPage() {
               <Kpi icon={<Clock />} label="Uptime" value={formatUptime(data.uptimeSeconds)} hint={`${formatNumber(last?.inFlight)} in flight`} />
             </div>
 
-            {samples.length === 0 ? (
+            {inWindow.length === 0 ? (
               <EmptyState className="tw:mt-6">The first samples arrive in a few seconds</EmptyState>
             ) : (
               <div className="tw:mt-4 tw:grid tw:grid-cols-1 tw:gap-4 tw:lg:grid-cols-2">
@@ -221,26 +237,26 @@ export function DashboardPage() {
                     }))}
                   >
                     <CartesianGrid {...GRID} />
-                    {timeAxis()}
+                    {timeAxis(domain, ticks)}
                     <YAxis width={40} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(2)} />
                     <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                    <Area type="monotone" dataKey="2xx" stackId="s" stroke={TEAL} fill={TEAL} fillOpacity={0.35} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="3xx" stackId="s" stroke={BLUE} fill={BLUE} fillOpacity={0.35} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="4xx" stackId="s" stroke={AMBER} fill={AMBER} fillOpacity={0.35} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="5xx" stackId="s" stroke={RED} fill={RED} fillOpacity={0.45} isAnimationActive={false} />
+                    <Area type="monotone" dataKey="2xx" stackId="s" stroke={TEAL} fill={TEAL} fillOpacity={0.35} {...STREAM} />
+                    <Area type="monotone" dataKey="3xx" stackId="s" stroke={BLUE} fill={BLUE} fillOpacity={0.35} {...STREAM} />
+                    <Area type="monotone" dataKey="4xx" stackId="s" stroke={AMBER} fill={AMBER} fillOpacity={0.35} {...STREAM} />
+                    <Area type="monotone" dataKey="5xx" stackId="s" stroke={RED} fill={RED} fillOpacity={0.45} {...STREAM} />
                   </AreaChart>
                 </ChartCard>
 
                 <ChartCard title="Latency (p50, p95, p99)">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis()}
+                    {timeAxis(domain, ticks)}
                     <YAxis width={52} tickFormatter={(v) => formatMs(v)} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatMs(Number(v))} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
-                    <Line type="monotone" dataKey="p50" stroke={TEAL} dot={false} strokeWidth={2} connectNulls isAnimationActive={false} />
-                    <Line type="monotone" dataKey="p95" stroke={BLUE} dot={false} strokeWidth={2} connectNulls isAnimationActive={false} />
+                    <Line type="monotone" dataKey="p50" stroke={TEAL} dot={false} strokeWidth={2} connectNulls {...STREAM} />
+                    <Line type="monotone" dataKey="p95" stroke={BLUE} dot={false} strokeWidth={2} connectNulls {...STREAM} />
                     <Line
                       type="monotone"
                       dataKey="p99"
@@ -249,7 +265,7 @@ export function DashboardPage() {
                       strokeWidth={1.5}
                       strokeDasharray="4 3"
                       connectNulls
-                      isAnimationActive={false}
+                      {...STREAM}
                     />
                   </LineChart>
                 </ChartCard>
@@ -257,12 +273,12 @@ export function DashboardPage() {
                 <ChartCard title="CPU (% of the host)">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis()}
+                    {timeAxis(domain, ticks)}
                     <YAxis width={40} domain={[0, 100]} tickFormatter={(v) => `${v}%`} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatPercent(Number(v))} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
-                    <Line type="monotone" name="Server" dataKey="procCpu" stroke={BLUE} dot={false} strokeWidth={2} isAnimationActive={false} />
-                    <Line type="monotone" name="Host" dataKey="hostCpu" stroke={SKY} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="monotone" name="Server" dataKey="procCpu" stroke={BLUE} dot={false} strokeWidth={2} {...STREAM} />
+                    <Line type="monotone" name="Host" dataKey="hostCpu" stroke={SKY} dot={false} strokeWidth={2} {...STREAM} />
                   </LineChart>
                 </ChartCard>
 
@@ -275,23 +291,23 @@ export function DashboardPage() {
                       </linearGradient>
                     </defs>
                     <CartesianGrid {...GRID} />
-                    {timeAxis()}
+                    {timeAxis(domain, ticks)}
                     <YAxis width={48} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => `${Number(v).toFixed(1)} MB`} />
-                    <Area type="monotone" name="RSS" dataKey="rssMb" stroke={VIOLET} fill="url(#dash-rss)" isAnimationActive={false} />
+                    <Area type="monotone" name="RSS" dataKey="rssMb" stroke={VIOLET} fill="url(#dash-rss)" {...STREAM} />
                   </AreaChart>
                 </ChartCard>
 
                 <ChartCard title="Host load average (1, 5, 15 min)">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis()}
+                    {timeAxis(domain, ticks)}
                     <YAxis width={40} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(2)} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
-                    <Line type="monotone" name="1 min" dataKey="load1" stroke={BLUE} dot={false} strokeWidth={2} isAnimationActive={false} />
-                    <Line type="monotone" name="5 min" dataKey="load5" stroke={TEAL} dot={false} strokeWidth={2} isAnimationActive={false} />
-                    <Line type="monotone" name="15 min" dataKey="load15" stroke={AMBER} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="monotone" name="1 min" dataKey="load1" stroke={BLUE} dot={false} strokeWidth={2} {...STREAM} />
+                    <Line type="monotone" name="5 min" dataKey="load5" stroke={TEAL} dot={false} strokeWidth={2} {...STREAM} />
+                    <Line type="monotone" name="15 min" dataKey="load15" stroke={AMBER} dot={false} strokeWidth={2} {...STREAM} />
                   </LineChart>
                 </ChartCard>
 
@@ -308,7 +324,7 @@ export function DashboardPage() {
                           'Average',
                         ]}
                       />
-                      <Bar dataKey="avgMs" fill={BLUE} radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                      <Bar dataKey="avgMs" fill={BLUE} radius={[0, 4, 4, 0]} {...EASE} animationMatchBy={matchByDataKey('route')} />
                     </BarChart>
                   ) : (
                     <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-sm">No requests yet</div>
@@ -318,13 +334,13 @@ export function DashboardPage() {
                 <ChartCard title="Threads, open files and requests in flight">
                   <LineChart data={samples}>
                     <CartesianGrid {...GRID} />
-                    {timeAxis()}
+                    {timeAxis(domain, ticks)}
                     <YAxis width={40} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} />
                     <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
-                    <Line type="stepAfter" name="Threads" dataKey="threads" stroke={TEAL} dot={false} strokeWidth={2} isAnimationActive={false} />
-                    <Line type="stepAfter" name="Open files" dataKey="openFiles" stroke={VIOLET} dot={false} strokeWidth={2} isAnimationActive={false} />
-                    <Line type="stepAfter" name="In flight" dataKey="inFlight" stroke={AMBER} dot={false} strokeWidth={2} isAnimationActive={false} />
+                    <Line type="stepAfter" name="Threads" dataKey="threads" stroke={TEAL} dot={false} strokeWidth={2} {...STREAM} />
+                    <Line type="stepAfter" name="Open files" dataKey="openFiles" stroke={VIOLET} dot={false} strokeWidth={2} {...STREAM} />
+                    <Line type="stepAfter" name="In flight" dataKey="inFlight" stroke={AMBER} dot={false} strokeWidth={2} {...STREAM} />
                   </LineChart>
                 </ChartCard>
 
@@ -341,8 +357,8 @@ export function DashboardPage() {
                     <YAxis type="category" dataKey="name" width={70} {...AXIS} />
                     <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: any) => formatBytes(Number(v))} />
                     <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                    <Bar name="Used" dataKey="used" stackId="m" fill={BLUE} isAnimationActive={false} />
-                    <Bar name="Free" dataKey="free" stackId="m" fill={SKY} fillOpacity={0.5} radius={[0, 4, 4, 0]} isAnimationActive={false} />
+                    <Bar name="Used" dataKey="used" stackId="m" fill={BLUE} {...EASE} />
+                    <Bar name="Free" dataKey="free" stackId="m" fill={SKY} fillOpacity={0.5} radius={[0, 4, 4, 0]} {...EASE} />
                   </BarChart>
                 </ChartCard>
               </div>

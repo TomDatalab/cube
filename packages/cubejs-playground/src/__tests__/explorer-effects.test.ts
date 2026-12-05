@@ -4,7 +4,7 @@ import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { defaultElement } from '../pages/Explorer/dashboards';
-import { EffectText } from '../pages/Explorer/elements';
+import { EffectText, tickerRun } from '../pages/Explorer/elements';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -22,12 +22,23 @@ describe('text effects', () => {
     vi.useRealTimers();
   });
 
-  it('runs a ticker with two copies, the speed and the direction', () => {
+  it('runs a ticker across the whole box: in at one edge, out past the other, at a steady speed', () => {
+    // To the left: from the right edge of a 500px box until the 200px text is gone.
+    expect(tickerRun(500, 200, 'normal', 'left')).toEqual({ from: 500, to: -200, seconds: 700 / 80 });
+    expect(tickerRun(500, 200, 'normal', 'right')).toEqual({ from: -200, to: 500, seconds: 700 / 80 });
+    // A wider box: a longer way at the same speed, still from its edge.
+    expect(tickerRun(900, 200, 'fast', 'left')).toEqual({ from: 900, to: -200, seconds: 1100 / 160 });
+    // Before the box is measured it still moves.
+    expect(tickerRun(0, 0, 'slow', 'left').seconds).toBeGreaterThan(0);
+  });
+
+  it('draws the ticker once, its run in CSS variables', () => {
     draw({ effect: 'ticker', speed: 'fast', direction: 'right' });
     const run = host.querySelector('.dashboard-ticker') as HTMLElement;
-    expect(run.children).toHaveLength(2);
-    expect(run.style.animationDuration).toBe('8s');
-    expect(run.style.animationDirection).toBe('reverse');
+    expect(run.textContent).toBe('Sales up 12%');
+    expect(run.style.getPropertyValue('--ticker-from')).toMatch(/px$/);
+    expect(run.style.getPropertyValue('--ticker-to')).toMatch(/px$/);
+    expect(run.style.animationDuration).toMatch(/s$/);
   });
 
   it('types the text out', () => {

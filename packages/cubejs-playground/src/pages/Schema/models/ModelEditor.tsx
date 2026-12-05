@@ -1794,6 +1794,8 @@ function Editor({
           onDrop={onDrop}
         >
           <ReactFlow
+            // No React Flow mark in the corner (the library's MIT license allows it).
+            proOptions={{ hideAttribution: true }}
             nodes={nodes}
             edges={edges}
             nodeTypes={NODE_TYPES}

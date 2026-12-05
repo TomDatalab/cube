@@ -304,11 +304,11 @@ export const SECTIONS: Section[] = [
       { method: 'GET', path: '/v1/rules', summary: 'Search rules', who: 'any member', query: '?q=&organizationId=&workspaceId=&limit=50&offset=0' },
       { method: 'GET', path: '/v1/workspaces/:id/rules', summary: 'A workspace\'s rules', who: 'workspace member' },
       {
-        method: 'POST', path: '/v1/workspaces/:id/rules', summary: 'Create a rule', who: 'workspace owner', body: { description: 'Analysts', type: 'analytics', role: 'viewer' },
+        method: 'POST', path: '/v1/workspaces/:id/rules', summary: 'Create a rule, on the workspace or one of its folders (folderId)', who: 'workspace owner, manage on the folder', body: { description: 'Analysts', type: 'analytics', role: 'viewer' },
       },
       { method: 'GET', path: '/v1/rules/:id', summary: 'One rule', who: 'workspace member' },
       {
-        method: 'PATCH', path: '/v1/rules/:id', summary: 'Edit a rule, or move it to another workspace', who: 'workspace owner', body: { description: 'Analysts (EU)' },
+        method: 'PATCH', path: '/v1/rules/:id', summary: 'Edit a rule, move it to another workspace, or set its folder (folderId)', who: 'workspace owner, manage on the folder', body: { description: 'Analysts (EU)' },
       },
       { method: 'DELETE', path: '/v1/rules/:id', summary: 'Delete a rule', who: 'workspace owner' },
       { method: 'GET', path: '/v1/rules/:id/members', summary: 'A rule\'s members', who: 'workspace member' },
@@ -338,17 +338,36 @@ export const SECTIONS: Section[] = [
   {
     key: 'objects',
     title: 'Workspace objects',
-    description: 'Documents a workspace keeps (dashboards, saved queries...), with versions.',
+    description: 'Documents a workspace keeps (dashboards, saved queries...), with versions, at its root or in folders.',
     endpoints: [
-      { method: 'GET', path: '/v1/workspaces/:id/objects', summary: 'A workspace\'s objects', who: 'read_objects' },
+      { method: 'GET', path: '/v1/workspaces/:id/objects', summary: 'The workspace\'s objects the caller reads, each with its folderId and canWrite', who: 'view (lists what read_objects or a folder rule reaches)', query: '?type=dashboard' },
       {
-        method: 'POST', path: '/v1/workspaces/:id/objects', summary: 'Create an object', who: 'write_objects', body: { type: 'dashboard', name: 'Sales', contentType: 'application/json', content: '{}' },
+        method: 'POST', path: '/v1/workspaces/:id/objects', summary: 'Create an object, at the root or in a folder (folderId)', who: 'write_objects, or write on the folder', body: { type: 'dashboard', name: 'Sales', contentType: 'application/json', content: '{}' },
       },
       { method: 'GET', path: '/v1/objects/:id', summary: 'One object', who: 'read_objects' },
       {
         method: 'PUT', path: '/v1/objects/:id', summary: 'Replace an object (with the version read)', who: 'write_objects', body: { content: '{}', version: 1 },
       },
       { method: 'DELETE', path: '/v1/objects/:id', summary: 'Delete an object', who: 'write_objects' },
+      {
+        method: 'PUT', path: '/v1/objects/:id/folder', summary: 'Move an object into a folder of its workspace, or to the root (null)', who: 'write on the object and on the destination', body: { folderId: '<folder id>' },
+      },
+    ],
+  },
+  {
+    key: 'folders',
+    title: 'Folders',
+    description: 'Folders and subfolders of a workspace\'s objects. An open folder inherits its parent\'s access; '
+      + 'a restricted one is seen only by its rules\' members and the workspace\'s managers.',
+    endpoints: [
+      { method: 'GET', path: '/v1/workspaces/:id/folders', summary: 'The workspace\'s folders the caller reads, with canWrite and canManage', who: 'view' },
+      {
+        method: 'POST', path: '/v1/workspaces/:id/folders', summary: 'Create a folder (restricted needs manage)', who: 'write_objects (root), write on the parent', body: { name: 'Sales', parentId: null, restricted: false },
+      },
+      {
+        method: 'PATCH', path: '/v1/folders/:id', summary: 'Rename, restrict or open, or move a folder (parentId, null = the root)', who: 'write (name), manage (restricted, move)', body: { name: 'Sales EU' },
+      },
+      { method: 'DELETE', path: '/v1/folders/:id', summary: 'Delete an empty folder and its rules', who: 'manage on the folder' },
     ],
   },
   {

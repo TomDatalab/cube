@@ -1,6 +1,6 @@
-// The recharts example gallery (recharts.github.io/en-US/examples), in its
-// sidebar's order: each example is a visual with the Format options that make
-// it. Picking one turns the selected visual into it, or adds it.
+// The chart example gallery, by category: each example is a visual with the
+// Format options that make it. Picking one turns the selected visual into it,
+// or adds it.
 
 import { ChartFormat } from './dashboards';
 import { VisualId } from './visuals';
@@ -21,7 +21,7 @@ const e = (name: string, visual: VisualId, format?: Partial<ChartFormat>, hint?:
 
 export const EXAMPLES: ExampleGroup[] = [
   {
-    category: 'LineChart',
+    category: 'Line',
     examples: [
       e('Simple Line Chart', 'line', { dots: 'ring' }),
       e('Dashed Line Chart', 'line', { dashed: true, dots: 'ring' }),
@@ -47,7 +47,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'AreaChart',
+    category: 'Area',
     examples: [
       e('Simple Area Chart', 'area'),
       e('Stacked Area Chart', 'stackedArea'),
@@ -65,7 +65,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'BarChart',
+    category: 'Bar',
     examples: [
       e('Simple Bar Chart', 'column'),
       e('Stacked Bar Chart', 'stackedColumn'),
@@ -97,7 +97,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'ComposedChart',
+    category: 'Combined',
     examples: [
       e('Line Bar Area Composed Chart', 'combo', { comboLine: 'area' }),
       e('Same Data Composed Chart', 'combo'),
@@ -109,7 +109,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'ScatterChart',
+    category: 'Scatter',
     examples: [
       e('Simple Scatter Chart', 'scatter'),
       e('Three Dim Scatter Chart', 'bubble'),
@@ -123,7 +123,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'PieChart',
+    category: 'Pie',
     examples: [
       e('Two Level Pie Chart', 'twoLevelPie'),
       e('Straight Angle Pie Chart', 'pie', { pieAngle: 'half', pieLabel: 'name' }),
@@ -138,7 +138,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'RadarChart',
+    category: 'Radar',
     examples: [
       e('Simple Radar Chart', 'radar'),
       e('Specified Domain Radar Chart', 'radar', { radarMax: 150 }, 'Set the scale maximum in Format'),
@@ -146,7 +146,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'RadialBarChart',
+    category: 'Radial bar',
     examples: [
       e('Simple Radial Bar Chart', 'radialBar', { legend: 'right' }),
       e('Radial Bar Chart with Click to Focus Legend', 'radialBar', { legend: 'right' }, 'Click the legend'),
@@ -154,7 +154,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'TreeMap',
+    category: 'Treemap',
     examples: [
       e('Bundle Size Treemap', 'treemap', { labels: true }),
       e('Simple Treemap', 'treemap'),
@@ -164,7 +164,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'SunburstChart',
+    category: 'Sunburst',
     examples: [
       e('Bundle Size Sunburst', 'sunburst'),
       e('Sunburst Chart Example', 'sunburst'),
@@ -187,7 +187,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'ResponsiveContainer',
+    category: 'Responsive',
     examples: [
       e('Area Responsive Container', 'area'),
       e('Composed Responsive Container', 'combo'),
@@ -195,7 +195,7 @@ export const EXAMPLES: ExampleGroup[] = [
     ],
   },
   {
-    category: 'XAxis',
+    category: 'X-axis',
     examples: [
       e('Multiple X Axes', 'line', {}, 'Two fields on the X-axis'),
       e('Automatic X Axis Height', 'column', { xAngle: -45, xInterval: 0 }),

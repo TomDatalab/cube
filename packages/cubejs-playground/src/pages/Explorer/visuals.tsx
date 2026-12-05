@@ -1,10 +1,12 @@
-// The visuals the Visualizations pane offers (the recharts example charts)
+// The visuals the Visualizations pane offers (charts, maps and elements)
 // and the wells each one takes.
 
 import {
   ChartArea, ChartBar, ChartBarStacked, ChartColumn, ChartColumnIncreasing, ChartColumnStacked, ChartLine,
   ChartNoAxesCombined, ChartPie, ChartScatter, CircleDot, Donut, Funnel, Gauge, Hash, LayoutGrid, Radar, Sun, Table,
   Layers, ChartSpline, ChartBarBig, ChartGantt, ChartCandlestick, Flower2, CircleDashed, Compass, Type, ImageIcon,
+  Map as MapIcon, MapPin, ListFilter, RectangleHorizontal, ListTree, FolderTree, CalendarDays, CalendarRange, CalendarClock,
+  SlidersHorizontal, TextSearch,
 } from 'lucide-react';
 import { ReactNode } from 'react';
 
@@ -15,14 +17,22 @@ export const VISUAL_IDS = [
   'pie', 'donut', 'gauge', 'radar', 'radialBar', 'treemap', 'sunburst', 'funnel',
   'rangeBar', 'timeline', 'candlestick', 'boxPlot', 'nightingale', 'twoLevelPie', 'windRose',
   'card', 'table',
+  // Maps (mapcn, MapLibre).
+  'filledMap', 'pointMap',
   // Elements: no data, laid out like the visuals.
   'text', 'image',
+  // Filters: their selection narrows the other visuals' queries.
+  'slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown', 'slicerDate', 'slicerDateRange', 'slicerPeriod',
+  'slicerSlider', 'slicerSearch',
 ] as const;
 export type VisualId = (typeof VISUAL_IDS)[number];
 
 export const WELL_IDS = [
   'axis', 'legend', 'values', 'values2', 'size', 'details', 'columns', 'line',
-  'open', 'high', 'low', 'close', 'qmin', 'q1', 'median', 'q3', 'qmax',
+  'open', 'high', 'low', 'close', 'qmin', 'q1', 'median', 'q3', 'qmax', 'latitude', 'longitude',
+  'route', 'order', 'mark', 'popup',
+  'pathLatitude', 'pathLongitude', 'pathRoute', 'pathOrder',
+  'field', 'levels',
 ] as const;
 export type WellId = (typeof WELL_IDS)[number];
 
@@ -50,6 +60,11 @@ const VALUES: WellSpec = { id: 'values', label: 'Y-axis', accepts: 'measure', re
 const CATEGORY: WellSpec = { id: 'axis', label: 'Category', accepts: 'dimension', max: 1 };
 const measure = (id: WellId, label: string, required = true): WellSpec => ({ id, label, accepts: 'measure', max: 1, required });
 const VALUE: WellSpec = { id: 'values', label: 'Values', accepts: 'measure', max: 1, required: true };
+
+// A filter's field, and a tree's levels from the top down.
+const FIELD: WellSpec = { id: 'field', label: 'Field', accepts: 'dimension', max: 1, required: true };
+const TIME_FIELD: WellSpec = { id: 'field', label: 'Date field', accepts: 'dimension', max: 1, required: true };
+const LEVELS: WellSpec = { id: 'levels', label: 'Levels (top first)', accepts: 'dimension', required: true };
 
 const cartesian = (yLabel = 'Y-axis', xLabel = 'X-axis'): WellSpec[] => [
   { ...AXIS, label: xLabel }, { ...VALUES, label: yLabel }, LEGEND,
@@ -111,7 +126,8 @@ export const VISUALS: VisualSpec[] = [
   { id: 'radar', label: 'Radar chart', icon: icon(Radar), wells: [{ ...CATEGORY, label: 'Axis' }, { ...VALUES, label: 'Values' }, LEGEND], size: { w: 5, h: 8 } },
   { id: 'radialBar', label: 'Radial bar chart', icon: icon(Sun, 'tw:rotate-12'), wells: [CATEGORY, VALUE], size: { w: 4, h: 8 } },
   { id: 'treemap', label: 'Treemap', icon: icon(LayoutGrid), wells: [{ id: 'axis', label: 'Category', accepts: 'dimension', max: 1 }, { id: 'details', label: 'Details', accepts: 'dimension', max: 1 }, VALUE], size: { w: 6, h: 8 } },
-  { id: 'sunburst', label: 'Sunburst', icon: icon(Sun), wells: [{ id: 'axis', label: 'Inner ring', accepts: 'dimension', max: 1 }, { id: 'details', label: 'Outer ring', accepts: 'dimension', max: 1 }, VALUE], size: { w: 5, h: 8 } },
+  // Each field in Outer rings adds a ring, in order (the Bundle Size Sunburst example).
+  { id: 'sunburst', label: 'Sunburst', icon: icon(Sun), wells: [{ id: 'axis', label: 'Inner ring', accepts: 'dimension', max: 1 }, { id: 'details', label: 'Outer rings', accepts: 'dimension' }, VALUE], size: { w: 5, h: 8 } },
   { id: 'funnel', label: 'Funnel', icon: icon(Funnel), wells: [CATEGORY, VALUE], size: { w: 5, h: 8 } },
   { id: 'rangeBar', label: 'Ranged column chart', icon: icon(ChartColumn, 'tw:opacity-70'), wells: [{ ...AXIS, max: 1 }, measure('low', 'Low'), measure('high', 'High')], size: { w: 6, h: 8 } },
   { id: 'timeline', label: 'Timeline', icon: icon(ChartGantt), wells: [{ ...CATEGORY, label: 'Task' }, measure('low', 'Start'), measure('high', 'End')], size: { w: 6, h: 8 } },
@@ -135,8 +151,50 @@ export const VISUALS: VisualSpec[] = [
   // A Trend field draws the Tiny chart under the number.
   { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }, { id: 'axis', label: 'Trend axis', accepts: 'dimension', max: 1 }], size: { w: 3, h: 4 } },
   { id: 'table', label: 'Table', icon: icon(Table), wells: [{ id: 'columns', label: 'Columns', accepts: 'any', required: true }], size: { w: 6, h: 8 } },
+  // Countries or Brazil's states colored by the value, matched by name, code or region.
+  {
+    id: 'filledMap',
+    label: 'Filled map',
+    icon: icon(MapIcon),
+    wells: [{ id: 'axis', label: 'Location', accepts: 'dimension', max: 1, required: true }, VALUE],
+    size: { w: 6, h: 9 },
+  },
+  // A circle per row at its latitude and longitude: sized by a measure, colored by a legend.
+  {
+    id: 'pointMap',
+    label: 'Map',
+    icon: icon(MapPin),
+    wells: [
+      { id: 'latitude', label: 'Latitude', accepts: 'any', max: 1, required: true },
+      { id: 'longitude', label: 'Longitude', accepts: 'any', max: 1, required: true },
+      { id: 'size', label: 'Bubble size', accepts: 'measure', max: 1 },
+      LEGEND,
+      { id: 'details', label: 'Tooltips', accepts: 'dimension', max: 1 },
+      // Points joined into a line per route, in order (Format › Draw).
+      { id: 'route', label: 'Route', accepts: 'dimension', max: 1 },
+      { id: 'order', label: 'Order along the route', accepts: 'any', max: 1 },
+      // A point whose field has a value is a marker (e.g. a fault), its popup the fields below.
+      { id: 'mark', label: 'Markers (when set)', accepts: 'any', max: 1 },
+      { id: 'popup', label: 'Popup fields', accepts: 'any' },
+      // A route layer under the points, from its own query (e.g. the cables under the events).
+      { id: 'pathLatitude', label: 'Route layer · Latitude', accepts: 'any', max: 1 },
+      { id: 'pathLongitude', label: 'Route layer · Longitude', accepts: 'any', max: 1 },
+      { id: 'pathRoute', label: 'Route layer · Route', accepts: 'dimension', max: 1 },
+      { id: 'pathOrder', label: 'Route layer · Order', accepts: 'any', max: 1 },
+    ],
+    size: { w: 6, h: 9 },
+  },
   { id: 'text', label: 'Text box', icon: icon(Type), wells: [], size: { w: 4, h: 3 } },
   { id: 'image', label: 'Image', icon: icon(ImageIcon), wells: [], size: { w: 3, h: 4 } },
+  { id: 'slicerDropdown', label: 'Filter · Dropdown', icon: icon(ListFilter), wells: [FIELD], size: { w: 3, h: 3 } },
+  { id: 'slicerButtons', label: 'Filter · Buttons', icon: icon(RectangleHorizontal), wells: [FIELD], size: { w: 6, h: 4 } },
+  { id: 'slicerTree', label: 'Filter · Tree', icon: icon(ListTree), wells: [LEVELS], size: { w: 3, h: 8 } },
+  { id: 'slicerTreeDropdown', label: 'Filter · Tree dropdown', icon: icon(FolderTree), wells: [LEVELS], size: { w: 3, h: 3 } },
+  { id: 'slicerDate', label: 'Filter · Date', icon: icon(CalendarDays), wells: [TIME_FIELD], size: { w: 3, h: 3 } },
+  { id: 'slicerDateRange', label: 'Filter · Date range', icon: icon(CalendarRange), wells: [TIME_FIELD], size: { w: 4, h: 4 } },
+  { id: 'slicerPeriod', label: 'Filter · Period', icon: icon(CalendarClock), wells: [TIME_FIELD], size: { w: 6, h: 4 } },
+  { id: 'slicerSlider', label: 'Filter · Number range', icon: icon(SlidersHorizontal), wells: [FIELD], size: { w: 4, h: 3 } },
+  { id: 'slicerSearch', label: 'Filter · Search', icon: icon(TextSearch), wells: [FIELD], size: { w: 3, h: 3 } },
 ];
 
 export const VISUAL_BY_ID = Object.fromEntries(VISUALS.map((v) => [v.id, v])) as Record<VisualId, VisualSpec>;
@@ -147,3 +205,10 @@ export type PaletteId = (typeof PALETTE_IDS)[number];
 /** Text boxes and images: elements with no query. */
 export const ELEMENTS = new Set<VisualId>(['text', 'image']);
 export const isElement = (v: VisualId) => ELEMENTS.has(v);
+
+/** The filters (slicers): no query of their own to draw, a selection for the others. */
+export const FILTERS = new Set<VisualId>(VISUAL_IDS.filter((v) => v.startsWith('slicer')));
+export const isFilter = (v: VisualId) => FILTERS.has(v);
+export const TREE_FILTERS = new Set<VisualId>(['slicerTree', 'slicerTreeDropdown']);
+export const DATE_FILTERS = new Set<VisualId>(['slicerDate', 'slicerDateRange', 'slicerPeriod']);
+export const LIST_FILTERS = new Set<VisualId>(['slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown']);

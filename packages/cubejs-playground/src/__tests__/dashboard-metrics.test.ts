@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  formatBytes, formatMs, formatPercent, formatUptime, mergeSnapshot, metricsUrl, Sample, summarize, windowSamples,
+  formatBytes, formatMs, formatPercent, formatUptime, mergeSnapshot, metricsUrl, Sample, streamDomain, streamSamples, streamTicks,
+  summarize, windowSamples,
 } from '../pages/Dashboard/metrics';
 
 const sample = (ts: number, extra: Partial<Sample> = {}): Sample => ({
@@ -16,6 +17,26 @@ describe('dashboard metrics', () => {
     const samples = [sample(0), sample(now - 5 * 60_000), sample(now - 60_000), sample(now)];
     expect(windowSamples(samples, 5, now).map((s) => s.ts)).toEqual([now - 60_000, now]);
     expect(windowSamples(samples, 15, now)).toHaveLength(4);
+  });
+
+  it('streams the window with samples past both edges', () => {
+    const now = 10 * 60_000;
+    const samples = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((m) => sample(m * 60_000));
+    // Two samples before the window keep the curve's left edge still.
+    expect(streamSamples(samples, 5, now).map((s) => s.ts / 60_000)).toEqual([4, 5, 6, 7, 8, 9, 10]);
+    expect(streamSamples(samples, 60, now)).toHaveLength(11);
+    expect(streamSamples([], 5, now)).toEqual([]);
+  });
+
+  it('ends the domain a sample behind, so the newest enters from the right', () => {
+    expect(streamDomain(5, 600_000, 1)).toEqual([300_000 - 1000, 599_000]);
+  });
+
+  it('ticks on round times, which slide with the window instead of changing', () => {
+    const m = 60_000;
+    expect(streamTicks([10 * m + 1000, 15 * m + 1000], 5)).toEqual([11 * m, 12 * m, 13 * m, 14 * m, 15 * m]);
+    expect(streamTicks([10 * m + 1000, 25 * m + 1000], 15)).toEqual([12 * m, 15 * m, 18 * m, 21 * m, 24 * m]);
+    expect(streamTicks([0, 60 * m], 60)).toEqual([0, 10 * m, 20 * m, 30 * m, 40 * m, 50 * m, 60 * m]);
   });
 
   it('formats missing values', () => {

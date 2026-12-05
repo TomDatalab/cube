@@ -134,6 +134,28 @@ describe('DashboardEditor', () => {
     expect(JSON.parse(load![1].body).query.measures).toEqual(['Orders.count']);
   });
 
+  it('closes the Visualizations pane, and opens it again from its toolbar button or a chart\'s ear', async () => {
+    const chart = newChart('column', { x: 0, y: 0 }, []);
+    await render(object(true, serialize([chart])));
+    const toggle = () => q('button[aria-label="Visualizations pane"]') as HTMLButtonElement;
+    expect(q('[data-testid="pane-visualizations"]')).not.toBeNull();
+    expect(toggle().getAttribute('aria-pressed')).toBe('true');
+
+    await act(async () => (q('[data-testid="pane-visualizations"] button[aria-label="Close Visualizations"]') as HTMLButtonElement).click());
+    expect(q('[data-testid="pane-visualizations"]')).toBeNull();
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+
+    await act(async () => toggle().click());
+    expect(q('[data-testid="pane-visualizations"]')).not.toBeNull();
+
+    // Closed again, a chart's Format ear brings it back on that tab.
+    await act(async () => toggle().click());
+    expect(q('[data-testid="pane-visualizations"]')).toBeNull();
+    await act(async () => (q(`[data-testid="chart-${chart.id}"] [data-testid="ear-format"]`) as HTMLButtonElement).click());
+    expect(q('[data-testid="pane-visualizations"]')).not.toBeNull();
+    expect(q('[data-testid="pane-format"]')).not.toBeNull();
+  });
+
   it('turns the selected visual into another, keeping its fields', async () => {
     const chart = newChart('column', { x: 0, y: 0 }, []);
     chart.cube = 'Orders';
@@ -151,7 +173,9 @@ describe('DashboardEditor', () => {
     await render(object(true, serialize([chart])));
     await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
     await act(async () => q('[data-testid="gallery-examples"]')!.click());
-    expect(q('[data-testid="example-group-LineChart"]')?.getAttribute('title')).toBe('LineChart');
+    expect(q('[data-testid="example-group-Line"]')?.getAttribute('title')).toBe('Line');
+    // The tab names the gallery, no library.
+    expect(q('[data-testid="gallery-examples"]')?.getAttribute('title')).toBe('Chart examples (112)');
     await act(async () => q('[data-testid="example-Tick Interval"]')!.click());
     expect(q(`[data-testid="chart-${chart.id}"]`)?.textContent).toContain('Tick Interval');
     expect(q('[data-testid="visual-line"]')?.getAttribute('aria-selected')).toBe('true');

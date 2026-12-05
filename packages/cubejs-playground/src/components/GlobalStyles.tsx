@@ -211,6 +211,12 @@ const GlobalStyles = createGlobalStyle`
     color: var(--purple-color);
     opacity: 1;
   }
+
+  /* The Dashboards tree's folders and dashboards: colored icons, at full strength. */
+  .schema-tree-icon-folder,
+  .schema-tree-icon-dashboard {
+    opacity: 1;
+  }
   
   .ant-layout {
     height: 100%;

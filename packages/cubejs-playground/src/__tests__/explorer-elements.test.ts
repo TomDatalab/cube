@@ -84,7 +84,11 @@ describe('the XML import', () => {
     chart.time = { granularity: 'week', dateRange: 'Last 30 days', filter: 'Orders.createdAt' };
     chart.format = { ...chart.format, labels: true, yMax: 500, xInterval: 2, curve: 'step', referenceValue: null };
     const text = newChart('text', { x: 0, y: 9 }, [chart]);
-    text.element = { ...text.element!, text: 'Line one\nLine & <two>', fontSize: 24, italic: true, effect: 'ticker', speed: 'fast', direction: 'right' };
+    text.element = {
+      ...text.element!, text: 'Line one\nLine & <two>', fontSize: 72, italic: true, effect: 'ticker', speed: 'fast', direction: 'right',
+      font: 'serif', color: '#ef4444', underline: true, strike: false, case: 'upper', spacing: 'wide', lineHeight: 1.5, shadow: true,
+      background: true, backgroundColor: '#123456',
+    };
     const image = newChart('image', { x: 6, y: 9 }, [chart, text]);
     image.element = { ...image.element!, image: { src: `data:image/png;base64,${PNG}`, name: 'logo.png', mime: 'image/png' }, alt: 'Bossa', fit: 'cover', link: 'https://bossa.example' };
 
@@ -112,5 +116,26 @@ describe('the XML import', () => {
     expect(back.warnings.join(' ')).toMatch(/over 2 MB/);
     expect(back.warnings.join(' ')).toMatch(/not a PNG/);
     expect(back.warnings.join(' ')).toMatch(/1 chart\(s\) could not be read/);
+  });
+});
+
+describe('a text box\'s formatting', () => {
+  it('keeps fonts, colors and styles through a save, dropping what it cannot use', () => {
+    const text = newChart('text', { x: 0, y: 0 }, []);
+    text.element = {
+      ...text.element!, font: 'mono', color: '#19BFAD', underline: true, strike: true, case: 'capitalize', spacing: 'tight',
+      lineHeight: 2, shadow: true, background: true, backgroundColor: '#000000', fontSize: 96,
+    };
+    expect(parseContent(serialize([text])).charts[0].element).toMatchObject({
+      font: 'mono', color: '#19BFAD', underline: true, strike: true, case: 'capitalize', spacing: 'tight', lineHeight: 2, shadow: true,
+      backgroundColor: '#000000', fontSize: 96,
+    });
+    const odd = JSON.parse(serialize([text]));
+    Object.assign(odd.charts[0].element, {
+      font: 'comic', color: 'red; background: url(x)', case: 'shout', spacing: 9, lineHeight: 7, backgroundColor: 'javascript:1',
+    });
+    expect(parseContent(JSON.stringify(odd)).charts[0].element).toMatchObject({
+      font: 'sans', color: null, case: 'none', spacing: 'normal', lineHeight: 1.2, backgroundColor: null,
+    });
   });
 });

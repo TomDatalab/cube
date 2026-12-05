@@ -19,13 +19,14 @@ import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
-  Confirm, EmptyState, Field, FormDialog, notify, Pager, SearchInput, Spinner, Tag,
+  Confirm, EmptyState, Field, FormDialog, notify, Pager, SearchInput, SimpleSelect, Spinner, Tag,
 } from '@/components/kit';
 
 import { useIsMounted } from '../../hooks';
 import { IdText } from './IdText';
+import { folderPaths } from '../Explorer/folderTree';
 import {
-  AdminApi, OrgRole, PAGE_SIZE, Rule,
+  AdminApi, FolderChoice, OrgRole, PAGE_SIZE, Rule,
 } from './api';
 import { organizationOptions, RemoteSelect, workspaceOptions } from './RemoteSelect';
 import { RULE_DRAG_TYPE, ruleDragData, RuleTree } from './RuleTree';
@@ -40,7 +41,8 @@ const MAX_DESCRIPTION = 500;
 const MAX_TYPE = 100;
 
 // The form's role: the id of one of the organization's roles.
-type FormValues = { description: string; type: string; role?: string; workspaceId?: string };
+// `folderId`: the rule grants in that folder of the workspace only.
+type FormValues = { description: string; type: string; role?: string; workspaceId?: string; folderId?: string };
 
 type Missing = Partial<Record<keyof FormValues, string>>;
 
@@ -77,6 +79,9 @@ export function RulesTab({ api }: Props) {
   const [orgRoles, setOrgRoles] = useState<OrgRole[]>([]);
   const [rolesLoaded, setRolesLoaded] = useState(false);
   const rolesRequest = useRef(0);
+  // The folders of the workspace picked in the form.
+  const [folders, setFolders] = useState<FolderChoice[] | null>([]);
+  const foldersRequest = useRef(0);
 
   function set(patch: Partial<FormValues>) {
     if ('role' in patch) {
@@ -123,7 +128,28 @@ export function RulesTab({ api }: Props) {
     }
   }
 
+  async function loadFolders(ws: string | undefined) {
+    const request = ++foldersRequest.current;
+    if (!ws) {
+      setFolders([]);
+      return;
+    }
+    setFolders(null);
+    try {
+      const loaded = await api.folders(ws);
+      if (isMounted() && request === foldersRequest.current) {
+        setFolders(loaded);
+      }
+    } catch (e: any) {
+      if (isMounted() && request === foldersRequest.current) {
+        setFolders([]);
+      }
+      notify.error(e.message);
+    }
+  }
+
   async function workspaceChanged(ws: string | undefined, isNew: boolean) {
+    loadFolders(ws);
     if (!ws) {
       loadRoles(null);
       return;
@@ -145,6 +171,18 @@ export function RulesTab({ api }: Props) {
     [result]
   );
 
+  // Folders by path; an edited rule's folder shows by name until they load.
+  const folderOptions = useMemo(() => {
+    const paths = folderPaths(folders ?? []);
+    const options = (folders ?? [])
+      .map((f) => ({ value: f.id, label: paths.get(f.id) ?? f.name }))
+      .sort((a, b) => a.label.localeCompare(b.label));
+    if (values.folderId && !options.some((o) => o.value === values.folderId) && editing && editing !== true && editing.folderId === values.folderId) {
+      options.unshift({ value: values.folderId, label: editing.folderName || values.folderId });
+    }
+    return options;
+  }, [folders, values.folderId, editing]);
+
   function changed() {
     reload();
     setTreeVersion((v) => v + 1);
@@ -158,11 +196,13 @@ export function RulesTab({ api }: Props) {
         type: rule.type,
         role: rule.roleId ?? undefined,
         workspaceId: rule.workspaceId,
+        folderId: rule.folderId ?? undefined,
       };
     roleRef.current = next.role;
     setValues(next);
     setMissing({});
     loadRoles(rule === true ? null : rule.organizationId);
+    loadFolders(rule === true ? undefined : rule.workspaceId);
     setError(null);
     setEditing(rule);
   }
@@ -196,13 +236,17 @@ export function RulesTab({ api }: Props) {
       const description = values.description.trim();
       const type = values.type.trim();
       if (editing === true) {
-        await api.createRule(values.workspaceId!, { description, type, roleId: values.role! });
+        await api.createRule(values.workspaceId!, {
+          description, type, roleId: values.role!, ...(values.folderId ? { folderId: values.folderId } : {}),
+        });
       } else if (editing) {
         await api.updateRule(editing.id, {
           description,
           type,
           roleId: values.role,
           workspaceId: values.workspaceId,
+          // Sent when it changed: null puts the rule back on the whole workspace.
+          ...((values.folderId ?? null) !== (editing.folderId ?? null) ? { folderId: values.folderId ?? null } : {}),
         });
       }
       notify.success(`${description} saved`);
@@ -270,6 +314,7 @@ export function RulesTab({ api }: Props) {
                     <TableHead>Type</TableHead>
                     <TableHead>Role</TableHead>
                     <TableHead>Workspace</TableHead>
+                    <TableHead>Folder</TableHead>
                     <TableHead>Organization</TableHead>
                     <TableHead className="tw:sticky tw:right-0 tw:bg-background" />
                   </TableRow>
@@ -277,7 +322,7 @@ export function RulesTab({ api }: Props) {
                 <TableBody>
                   {rows.length === 0 ? (
                     <TableRow>
-                      <TableCell colSpan={8}>
+                      <TableCell colSpan={9}>
                         <EmptyState className="tw:py-6">{loading ? <Spinner className="tw:mx-auto" /> : 'No data'}</EmptyState>
                       </TableCell>
                     </TableRow>
@@ -313,6 +358,9 @@ export function RulesTab({ api }: Props) {
                         </Tooltip>
                       </TableCell>
                       <TableCell>{rule.workspaceName}</TableCell>
+                      <TableCell>
+                        {rule.folderId ? (rule.folderName || rule.folderId) : <span className="tw:text-muted-foreground">—</span>}
+                      </TableCell>
                       <TableCell>{rule.organizationName}</TableCell>
                       <TableCell className="tw:sticky tw:right-0 tw:bg-background tw:text-right">
                         <span className="tw:inline-flex tw:items-center tw:gap-1">
@@ -408,7 +456,8 @@ export function RulesTab({ api }: Props) {
                   value={values.workspaceId}
                   invalid={Boolean(missing.workspaceId)}
                   onChange={(v) => {
-                    set({ workspaceId: v });
+                    // A folder belongs to one workspace.
+                    set({ workspaceId: v, folderId: undefined });
                     workspaceChanged(v, editing === true);
                   }}
                   valueLabel={editing && editing !== true
@@ -416,6 +465,22 @@ export function RulesTab({ api }: Props) {
                     : undefined}
                 />
                 <Hint>The organization is the workspace&apos;s.</Hint>
+              </Field>
+              <Field label="Folder (optional)" htmlFor="rule-folder">
+                <SimpleSelect
+                  id="rule-folder"
+                  allowClear
+                  placeholder={values.workspaceId ? 'The whole workspace' : 'Pick a workspace first'}
+                  disabled={!values.workspaceId}
+                  loading={folders === null}
+                  value={values.folderId}
+                  onChange={(v) => set({ folderId: v })}
+                  options={folderOptions}
+                />
+                <Hint>
+                  With a folder, the rule grants its role&apos;s object permissions (read, write, manage) in that
+                  folder and the open folders below it only.
+                </Hint>
               </Field>
               <Field label="Role" htmlFor="rule-role" error={missing.role}>
                 <Select value={values.role ?? ''} onValueChange={(v) => set({ role: v })}>

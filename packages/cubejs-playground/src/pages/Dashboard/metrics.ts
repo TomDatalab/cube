@@ -54,6 +54,36 @@ export function windowSamples(samples: Sample[], minutes: number, nowMs: number)
   return samples.filter((s) => s.ts > from);
 }
 
+// Streaming: each point keeps its identity (its `ts`) and slides left as the
+// window moves, over about one poll, so a new second reads as motion rather
+// than a redraw. The curve is drawn past both edges and clipped there.
+export const STREAM_MS = POLL_MS - 100;
+const STREAM_PAD = 2;
+
+/** The window's samples plus `STREAM_PAD` older ones, which shape the curve at the left edge. */
+export function streamSamples(samples: Sample[], minutes: number, nowMs: number): Sample[] {
+  const from = nowMs - minutes * 60_000;
+  const first = samples.findIndex((s) => s.ts > from);
+  if (first < 0) return [];
+  return samples.slice(Math.max(0, first - STREAM_PAD));
+}
+
+/** The time axis: the window, one sample behind the newest, which enters from the right. */
+export function streamDomain(minutes: number, nowMs: number, intervalSeconds: number): [number, number] {
+  const end = nowMs - intervalSeconds * 1000;
+  return [end - minutes * 60_000, end];
+}
+
+const TICK_MINUTES: Record<WindowMinutes, number> = { 5: 1, 15: 3, 60: 10 };
+
+/** The time axis' ticks: round minutes, so a label keeps its text as it slides. */
+export function streamTicks([from, to]: [number, number], minutes: WindowMinutes): number[] {
+  const step = TICK_MINUTES[minutes] * 60_000;
+  const ticks: number[] = [];
+  for (let t = Math.ceil(from / step) * step; t <= to; t += step) ticks.push(t);
+  return ticks;
+}
+
 export function formatBytes(v: number | null | undefined): string {
   if (!known(v)) return MISSING;
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];

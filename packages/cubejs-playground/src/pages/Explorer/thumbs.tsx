@@ -357,6 +357,31 @@ export function Thumb({ visual, format = {}, multiX }: { visual: VisualId; forma
       );
       break;
     }
+    case 'filledMap': {
+      // A few regions, shaded by value.
+      body = (
+        <>
+          <path d="M3,6 L11,3 L15,7 L12,12 L5,12 Z" fill="currentColor" opacity={0.9} />
+          <path d="M15,7 L23,4 L29,9 L24,14 L12,12 Z" fill="currentColor" opacity={0.5} />
+          <path d="M5,12 L12,12 L24,14 L21,21 L8,20 Z" fill="currentColor" opacity={0.25} />
+          <path d="M3,6 L11,3 L15,7 L23,4 L29,9 L24,14 L21,21 L8,20 L5,12 Z" fill="none" stroke="currentColor" strokeWidth={0.6} strokeOpacity={0.6} />
+        </>
+      );
+      break;
+    }
+    case 'pointMap': {
+      // Bubbles over a faint map.
+      body = (
+        <>
+          <path d="M2,8 C8,4 12,10 18,6 S28,4 30,8 L30,20 C24,22 18,18 12,21 S4,20 2,19 Z" fill="currentColor" opacity={0.12} />
+          <circle cx={9} cy={11} r={3.2} fill="currentColor" opacity={0.85} />
+          <circle cx={19} cy={9} r={2} fill="currentColor" opacity={0.85} />
+          <circle cx={23} cy={16} r={4} fill="currentColor" opacity={0.6} />
+          <circle cx={13} cy={17} r={1.5} fill="currentColor" opacity={0.85} />
+        </>
+      );
+      break;
+    }
     case 'table':
       body = (
         <>

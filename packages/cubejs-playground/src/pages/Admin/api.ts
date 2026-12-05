@@ -161,11 +161,17 @@ export type Rule = {
   permissions: Permission[];
   workspaceId: string;
   workspaceName: string;
+  // A rule on a folder of the workspace grants there only (null: the whole workspace).
+  folderId?: string | null;
+  folderName?: string | null;
   organizationId: string;
   organizationName: string;
   createdAt: string;
   createdBy: string | null;
 };
+
+// A folder of a workspace's objects, as the rules form picks it.
+export type FolderChoice = { id: string; name: string; parentId: string | null };
 
 // A group of users of an organization. Placed in rules of that organization,
 // its members are members of them. `members` and `rules` are counts.
@@ -187,6 +193,8 @@ export type RulePatch = {
   description?: string;
   type?: string;
   workspaceId?: string;
+  // A folder of the rule's workspace; null puts the rule back on the whole workspace.
+  folderId?: string | null;
 } & Partial<{ role: Role; roleId: string }>;
 
 // A connection of an organization, with the workspaces it is released to.
@@ -378,7 +386,8 @@ export function adminApi(basePath: string) {
     rulesOf: async (ws: string): Promise<Rule[]> => (
       await call('GET', `/v1/workspaces/${id(ws)}/rules`)
     ).rules,
-    createRule: (ws: string, rule: { description: string; type: string } & RuleGrant): Promise<Rule> => call(
+    // With `folderId`, the rule grants in that folder of the workspace only.
+    createRule: (ws: string, rule: { description: string; type: string; folderId?: string } & RuleGrant): Promise<Rule> => call(
       'POST', `/v1/workspaces/${id(ws)}/rules`, rule
     ),
     // `workspaceId` moves the rule, with its members, to that workspace.
@@ -386,6 +395,10 @@ export function adminApi(basePath: string) {
       'PATCH', `/v1/rules/${id(rule)}`, patch
     ),
     deleteRule: (rule: string) => call('DELETE', `/v1/rules/${id(rule)}`),
+    // The workspace's folders the caller reads.
+    folders: async (ws: string): Promise<FolderChoice[]> => (
+      (await call('GET', `/v1/workspaces/${id(ws)}/folders`)).folders || []
+    ).map((f: any) => ({ id: String(f.id), name: String(f.name), parentId: f.parentId ? String(f.parentId) : null })),
     ruleMembers: async (rule: string): Promise<RuleMember[]> => (
       await call('GET', `/v1/rules/${id(rule)}/members`)
     ).members.map((m: RuleMember) => ({ user: m.user, username: m.username ?? null })),

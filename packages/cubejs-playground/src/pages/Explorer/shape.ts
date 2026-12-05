@@ -1,5 +1,6 @@
 // Rows of `/load` shaped for each visual.
 
+import { shade } from '../../QueryBuilderV2/utils/chart-colors';
 import { formatValue, Row } from '../Schema/preview';
 import { ChartSpec, MemberKind, rowKey, TOP_SLICES } from './dashboards';
 
@@ -79,28 +80,58 @@ export function slices(rows: Row[], chart: ChartSpec, look: Lookup, limit = TOP_
   return [...all.slice(0, limit - 1), { name: 'Other', value: rest }];
 }
 
-/** Category > detail nesting for the treemap and the sunburst. */
-export function hierarchy(rows: Row[], chart: ChartSpec, look: Lookup) {
-  const outer = first(chart, 'axis');
-  const inner = first(chart, 'details');
+type Ring = { name: string; value: number; children?: Ring[] };
+
+/** Category > detail nesting for the treemap and the sunburst: a level per field, the category
+ * first and then each detail in order (the treemap takes one, the sunburst any number), each
+ * level's items largest first. Without a category, one group named after the measure. */
+export function hierarchy(rows: Row[], chart: ChartSpec, look: Lookup): Ring[] {
   const m = first(chart, 'values');
   if (!m) return [];
-  const ok = outer ? rowKey(outer, look.kind(outer), chart) : null;
-  const ik = inner ? rowKey(inner, look.kind(inner), chart) : null;
-  const groups = new Map<string, Map<string, number>>();
+  const category = first(chart, 'axis');
+  const levels = [category, ...(chart.wells.details ?? [])].filter((f): f is string => Boolean(f));
+  const keys = levels.map((f) => rowKey(f, look.kind(f), chart));
+  type Node = { value: number; children: Map<string, Node> };
+  const root: Node = { value: 0, children: new Map() };
   rows.forEach((r) => {
-    const g = ok ? label(r[ok], outer, look) : look.title(m);
-    const d = ik ? label(r[ik], inner, look) : null;
-    const map = groups.get(g) ?? new Map<string, number>();
-    groups.set(g, map);
-    const k = d ?? '';
-    map.set(k, (map.get(k) ?? 0) + Math.max(0, num(r[m]) ?? 0));
+    const v = Math.max(0, num(r[m]) ?? 0);
+    const path = category ? levels.map((f, i) => label(r[keys[i]], f, look)) : [look.title(m)];
+    let at = root;
+    at.value += v;
+    path.forEach((name) => {
+      const next = at.children.get(name) ?? { value: 0, children: new Map() };
+      at.children.set(name, next);
+      next.value += v;
+      at = next;
+    });
   });
-  return [...groups.entries()].map(([name, children]) => {
-    const kids = [...children.entries()].filter(([k]) => k !== '').map(([n, value]) => ({ name: n, value }));
-    const value = [...children.values()].reduce((s, v) => s + v, 0);
-    return kids.length ? { name, value, children: kids.sort((a, b) => b.value - a.value) } : { name, value };
-  }).sort((a, b) => b.value - a.value);
+  const out = (node: Node): Ring[] => [...node.children.entries()]
+    .map(([name, child]) => (child.children.size ? { name, value: child.value, children: out(child) } : { name, value: child.value }))
+    .sort((a, b) => b.value - a.value);
+  return out(root);
+}
+
+export type SunburstNode = { name: string; value: number; fill: string; children?: SunburstNode[] };
+
+/** The sunburst's data as the Bundle Size Sunburst example colors it: each inner arc its
+ * palette color, the arcs around it the same hue, lighter a ring out and apart from their
+ * siblings. The root carries the total, which recharts scales the angles by (1 when all are
+ * zero, so nothing is NaN). */
+export function sunburstRings(groups: Ring[], palette: readonly string[]): { name: string; value: number; children: SunburstNode[] } {
+  const paint = (node: Ring, base: string, depth: number, i: number, n: number): SunburstNode => {
+    const spread = n > 1 ? i / (n - 1) - 0.5 : 0;
+    const fill = depth === 0 ? base : shade(base, depth * 0.06 + spread * 0.16, -depth * 0.04);
+    const kids = node.children ?? [];
+    return {
+      name: node.name,
+      value: node.value,
+      fill,
+      ...(kids.length ? { children: kids.map((k, j) => paint(k, base, depth + 1, j, kids.length)) } : {}),
+    };
+  };
+  const children = groups.map((g, i) => paint(g, palette[i % palette.length], 0, 0, 1));
+  const total = children.reduce((sum, g) => sum + g.value, 0) || 1;
+  return { name: 'Total', value: total, children };
 }
 
 /** Floating bars from the running total, then the total itself. */

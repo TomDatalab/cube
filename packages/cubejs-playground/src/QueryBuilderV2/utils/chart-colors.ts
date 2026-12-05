@@ -186,6 +186,26 @@ function toHex([h, s, l]: [number, number, number]): string {
   return `#${rgb.map((c) => Math.round(c * 255).toString(16).padStart(2, '0')).join('')}`;
 }
 
+/** The color with its lightness and saturation moved by these amounts (0 to 1); itself when it
+ * is not a #rrggbb color. */
+export function shade(color: string, lightness: number, saturation: number): string {
+  const rgb = hexRgb(color);
+  if (!rgb) return color;
+  if (!lightness && !saturation) return color;
+  const [h, s, l] = toHsl(rgb);
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  // A gray stays gray; a color keeps some color.
+  const sat = s === 0 ? 0 : clamp(s + saturation, Math.min(s, 0.2), 0.9);
+  return toHex([h, sat, clamp(l + lightness, 0.18, 0.92)]);
+}
+
+/** Text on a fill of `color`: white or near black, whichever reads better. */
+export function onColor(color: string): string {
+  const light = '#ffffff';
+  const dark = '#111827';
+  return contrast(light, color) >= contrast(dark, color) ? light : dark;
+}
+
 /**
  * The color, lightened on a dark surface or darkened on a light one until it
  * stands out from it (`min` contrast, 3:1 for chart marks); the same hue.
@@ -216,3 +236,8 @@ export function readablePalette(colors: readonly string[], surface: string): str
   }
   return out;
 }
+
+// A text box's color choices (the bossa palette, white and black) and its text shadow: chosen
+// colors, the same in both themes.
+export const TEXT_SWATCHES = [...DASHBOARD_PALETTES.bossa, '#ffffff', '#000000'];
+export const TEXT_SHADOW = '0 1px 2px rgba(0, 0, 0, 0.35), 0 2px 8px rgba(0, 0, 0, 0.25)';

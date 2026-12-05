@@ -94,12 +94,13 @@
   animation: dashboard-ticker linear infinite;
 }
 
+/* From one edge of the box until the text is past the other (elements.tsx measures both). */
 @keyframes dashboard-ticker {
   from {
-    transform: translateX(0);
+    transform: translateX(var(--ticker-from, 100%));
   }
   to {
-    transform: translateX(-50%);
+    transform: translateX(var(--ticker-to, -100%));
   }
 }
 
@@ -223,4 +224,68 @@
   font: inherit;
   margin: 0;
   padding: 0;
+}
+
+/* MapLibre's own boxes in the page's colors (what mapcn's registry adds with @apply). */
+.maplibregl-popup-content {
+  background: transparent !important;
+  box-shadow: none !important;
+  padding: 0 !important;
+  border-radius: 0 !important;
+}
+
+.maplibregl-popup-tip {
+  display: none !important;
+}
+
+.maplibregl-ctrl-attrib {
+  background: var(--background) !important;
+  color: var(--muted-foreground) !important;
+  border: 1px solid var(--border) !important;
+  border-radius: 6px !important;
+}
+
+.maplibregl-ctrl-attrib a {
+  color: var(--muted-foreground) !important;
+}
+
+/* A card's toolbar and ears: shown on a pointer that rests on the card (a short delay, so cards
+   moving under it do not flash them), and never while the canvas scrolls. */
+.dashboard-visual:hover .dashboard-chrome {
+  transition-delay: 120ms;
+}
+
+.dashboard-canvas[data-scrolling] .dashboard-chrome {
+  opacity: 0 !important;
+  transition: none !important;
+  pointer-events: none;
+}
+
+/* The dashboards tree: the selected row as a soft accent (like the sidebar's active item), not
+   antd's solid block; no focus ring on the tree's hidden input. */
+.dashboards-tree .ant-tree .ant-tree-node-content-wrapper.ant-tree-node-selected,
+.dashboards-tree .ant-tree .ant-tree-treenode-selected .ant-tree-node-content-wrapper {
+  background: var(--pg-accent-soft) !important;
+  color: var(--pg-accent) !important;
+  font-weight: 500;
+}
+.dashboards-tree .ant-tree-focused:not(:hover):not(.ant-tree-active-focused),
+.dashboards-tree .ant-tree.ant-tree-focused {
+  background: transparent;
+}
+.dashboards-tree .ant-tree input:focus,
+.dashboards-tree .ant-tree input:focus-visible {
+  outline: none;
+}
+
+/* A visual on the whole screen: the card's colors, room around it, no selection ring. */
+.dashboard-visual:fullscreen {
+  border-radius: 0;
+  border: 0;
+  padding: 16px 24px 24px;
+  background: var(--card, #fff);
+  box-shadow: none;
+}
+.dashboard-visual:fullscreen > :first-child {
+  font-size: 1.125rem;
 }

@@ -1,5 +1,5 @@
 import {
-  ReactNode, useEffect, useMemo, useRef, useState,
+  lazy, ReactNode, Suspense, useEffect, useMemo, useRef, useState,
 } from 'react';
 import {
   Area, Bar, Brush, CartesianGrid, Cell, ComposedChart, Funnel, FunnelChart, LabelList, Legend, Line, Pie, PieChart,
@@ -9,19 +9,24 @@ import {
 
 import { Spinner } from '@/components/kit';
 
-import { onUnauthorized } from '../../shared/auth';
-import { DASHBOARD_PALETTES, readablePalette } from '../../QueryBuilderV2/utils/chart-colors';
+import { DASHBOARD_PALETTES, onColor, readablePalette } from '../../QueryBuilderV2/utils/chart-colors';
 import { useThemeColor } from '../../shared/useThemeColor';
 import { formatValue, loadRows, Row } from '../Schema/preview';
 import {
-  ChartFormat, ChartSpec, chartFields, dataHeaders, DURATIONS, MemberKind, rowKey, toCubeQuery,
+  ChartFormat, ChartSpec, chartFields, dataHeaders, DURATIONS, MemberKind, rowKey, TEXT_VALUES, textFields, textQueries,
+  toCubeQuery,
 } from './dashboards';
 import { CubeMeta, findMember } from './meta';
+import { doFetch, loadQuery } from './load';
+import { useDashboardFilters } from './filterContext';
 import {
   bestFit, boxes, candles, cartesian, compact, fitLine, hierarchy, label, Lookup, pairs, points, ranges, referenceAt,
-  slices, total, waterfall,
+  slices, sunburstRings, total, waterfall,
 } from './shape';
 import { VISUAL_BY_ID } from './visuals';
+
+// The maps (MapLibre and the boundaries) load only when a dashboard has one.
+const MapVisual = lazy(() => import('./MapVisual'));
 
 const AXIS = { stroke: 'currentColor', fontSize: 11, tickLine: false, axisLine: false } as const;
 const TOOLTIP_STYLE = {
@@ -35,10 +40,7 @@ const TOOLTIP_STYLE = {
 const ON_COLOR = 'var(--primary-foreground, #fff)';
 const CARD = 'var(--card, #fff)';
 
-const doFetch = (url: string, init: RequestInit) => fetch(url, init).then((r) => {
-  onUnauthorized(r);
-  return r;
-});
+export { loadQuery };
 
 /** How the chart's fields read: kind, title and type, from the data model. */
 export function lookup(cubes: CubeMeta[] | null): Lookup {
@@ -57,9 +59,10 @@ export function lookup(cubes: CubeMeta[] | null): Lookup {
   };
 }
 
-/** The chart's rows, reloaded whenever its query changes. */
+/** The chart's rows, reloaded whenever its query changes (or a dashboard filter that reaches it). */
 export function useChartRows(basePath: string, workspaceId: string, chart: ChartSpec, cubes: CubeMeta[] | null) {
   const look = useMemo(() => lookup(cubes), [cubes]);
+  const { filtered } = useDashboardFilters();
   // Until the model arrives a field's kind is unknown: ask nothing yet.
   const query = useMemo(() => (cubes ? toCubeQuery(chart, look.kind) : null), [chart.visual, chart.wells, chart.time, cubes]);
   const key = JSON.stringify(query);
@@ -74,16 +77,68 @@ export function useChartRows(basePath: string, workspaceId: string, chart: Chart
     }
     let live = true;
     setState((s) => ({ ...s, loading: true, error: null }));
-    loadRows(`${basePath.replace(/\/$/, '')}/v1/load`, dataHeaders(workspaceId), query, doFetch).then(
+    // With the dashboard's filters that reach it.
+    filtered(query, undefined, chart.id).then((q) => loadQuery(basePath, workspaceId, q)).then(
       (rows) => live && setState({ rows, error: null, loading: false }),
       (e) => live && setState({ rows: null, error: e?.message || 'The query failed', loading: false })
     );
     return () => {
       live = false;
     };
-  }, [basePath, workspaceId, key]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [basePath, workspaceId, key, filtered]);
 
   return { query, look, ...state };
+}
+
+/** The values of the fields a text box names, by field: a measure's total, a dimension's first
+ * values; null when there is none (or the field is not in the model). Fields still loading are
+ * not in the map. */
+export function useTextValues(basePath: string, workspaceId: string, chart: ChartSpec, cubes: CubeMeta[] | null) {
+  const look = useMemo(() => lookup(cubes), [cubes]);
+  const text = chart.element?.text ?? '';
+  const { filtered } = useDashboardFilters();
+  const queries = useMemo(
+    () => (cubes ? textQueries(chart, look.kind) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [text, chart.time, cubes],
+  );
+  const key = JSON.stringify(queries);
+  const [values, setValues] = useState<Map<string, string | null>>(() => new Map());
+
+  useEffect(() => {
+    let live = true;
+    // The fields the model does not know have no value, once it has arrived.
+    const asked = new Set(queries.flatMap((q) => q.fields));
+    const start = new Map<string, string | null>();
+    if (cubes) textFields(text).filter((f) => !asked.has(f)).forEach((f) => start.set(f, null));
+    setValues(start);
+    const url = `${basePath.replace(/\/$/, '')}/v1/load`;
+    queries.forEach(({ fields, query }) => {
+      filtered(query, undefined, chart.id).then((q) => loadRows(url, dataHeaders(workspaceId), q as any, doFetch)).then(
+        (rows) => {
+          if (!live) return;
+          const got = new Map<string, string | null>();
+          if (query.measures) {
+            fields.forEach((f) => got.set(f, formatValue(rows[0]?.[f], look.type(f))));
+          } else {
+            const [d] = fields;
+            const shown = rows.slice(0, TEXT_VALUES).map((r) => formatValue(r[d], look.type(d))).filter((v): v is string => Boolean(v));
+            got.set(d, shown.length ? `${shown.join(', ')}${rows.length > TEXT_VALUES ? ', …' : ''}` : null);
+          }
+          setValues((v) => new Map([...v, ...got]));
+        },
+        () => live && setValues((v) => new Map([...v, ...fields.map((f) => [f, null] as const)])),
+      );
+    });
+    return () => {
+      live = false;
+    };
+    // `key` is the queries; `filtered` changes with the dashboard's filters.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [basePath, workspaceId, key, cubes, filtered]);
+
+  return values;
 }
 
 /** The element's size, for the drawings recharts has no chart for. */
@@ -326,7 +381,37 @@ function Rose({
   );
 }
 
-type Props = { chart: ChartSpec; rows: Row[]; look: Lookup; syncId?: string };
+/** The Bundle Size Sunburst example: rings sized to the box with a hole a third of the radius,
+ * an arc per category and detail in its own shade, thin card-colored seams, names and values in
+ * the tooltip rather than on the arcs. */
+function Sunburst({ data, half, tooltip }: { data: ReturnType<typeof sunburstRings>; half: boolean; tooltip: ReactNode }) {
+  const [ref, size] = useSize<HTMLDivElement>();
+  // Half a circle sits on the bottom edge: its radius can take the whole height.
+  const outer = Math.max(0, Math.min(size.width / 2, half ? size.height : size.height / 2) - 8);
+  return (
+    <div ref={ref} className="tw:h-full tw:w-full">
+      {outer > 0 ? (
+        <SunburstChart
+          width={size.width}
+          height={size.height}
+          data={data}
+          dataKey="value"
+          nameKey="name"
+          innerRadius={Math.round(outer * 0.34)}
+          outerRadius={outer}
+          {...(half ? { cy: size.height - 8, startAngle: 180, endAngle: 0 } : {})}
+          stroke={CARD}
+          textOptions={{ fill: 'none', stroke: 'none' }}
+        >
+          {tooltip}
+        </SunburstChart>
+      ) : null}
+    </div>
+  );
+}
+
+// `load` runs another query in the chart's workspace (a point map's route layer).
+type Props = { chart: ChartSpec; rows: Row[]; look: Lookup; syncId?: string; load?: (query: Record<string, any>) => Promise<Row[]> };
 
 const legendLayout = (position: ChartFormat['legend']) => (position === 'right'
   ? { layout: 'vertical' as const, align: 'right' as const, verticalAlign: 'middle' as const }
@@ -337,6 +422,13 @@ const LEGEND_ICON = { circle: 'circle', square: 'square', line: 'plainline' } as
 /** Draws rows that already arrived, as the chart's visual; text boxes and images draw themselves (elements.tsx). */
 export function ChartBody(props: Props) {
   if (props.chart.visual === 'text' || props.chart.visual === 'image') return null;
+  if (props.chart.visual === 'filledMap' || props.chart.visual === 'pointMap') {
+    return (
+      <Suspense fallback={<div className="tw:flex tw:h-full tw:items-center tw:justify-center"><Spinner /></div>}>
+        <MapVisual chart={props.chart} rows={props.rows} look={props.look} load={props.load} />
+      </Suspense>
+    );
+  }
   return <VisualBody {...props} />;
 }
 
@@ -481,17 +573,22 @@ function VisualBody({
     return (
       <div className="tw:h-full tw:overflow-auto">
         <table className="tw:w-full tw:border-collapse tw:text-xs tw:text-foreground" data-testid="chart-table">
-          <thead className="tw:sticky tw:top-0 tw:z-[1] tw:bg-accent">
+          {/* The palette's first color heads the table and tints every other row. */}
+          <thead className="tw:sticky tw:top-0 tw:z-[1]" style={{ background: color(0), color: onColor(color(0)) }} data-testid="table-head">
             <tr>
               {columns.map((c) => (
-                <th key={c} className={`tw:border-b tw:border-border tw:px-2 tw:py-1.5 tw:font-semibold ${right(c)}`}>{look.title(c)}</th>
+                <th key={c} className={`tw:px-2 tw:py-1.5 tw:font-semibold ${right(c)}`}>{look.title(c)}</th>
               ))}
             </tr>
           </thead>
           <tbody>
             {rows.map((r, i) => (
-              // eslint-disable-next-line react/no-array-index-key
-              <tr key={i} className="tw:even:bg-accent/40 tw:hover:bg-accent">
+              <tr
+                // eslint-disable-next-line react/no-array-index-key
+                key={i}
+                className="tw:hover:bg-accent"
+                style={i % 2 ? { background: `color-mix(in srgb, ${color(0)} 10%, transparent)` } : undefined}
+              >
                 {columns.map((c) => (
                   <td key={c} className={`tw:border-b tw:border-border/40 tw:px-2 tw:py-1 ${right(c)}`}>
                     {label(r[rowKey(c, look.kind(c), chart)], c, look)}
@@ -627,18 +724,7 @@ function VisualBody({
   }
 
   if (visual === 'sunburst') {
-    const children = hierarchy(rows, chart, look).map((g, i) => ({
-      ...g,
-      fill: color(i),
-      children: (g as any).children?.map((c: any) => ({ ...c, fill: color(i) })),
-    }));
-    return (
-      <Responsive>
-        <SunburstChart data={{ name: 'Total', children }} dataKey="value" nameKey="name" innerRadius={24} stroke={CARD} {...(half ? { startAngle: 180, endAngle: 0 } : {})}>
-          {tooltip}
-        </SunburstChart>
-      </Responsive>
-    );
+    return <Sunburst data={sunburstRings(hierarchy(rows, chart, look), palette)} half={half} tooltip={tooltip} />;
   }
 
   if (visual === 'radar') {
@@ -688,7 +774,9 @@ function VisualBody({
             <Scatter
               key={g.name}
               name={g.name}
-              dataKey={g.name}
+              // recharts reads the value axis from the Scatter's own dataKey, before the axis':
+              // it must name the points' y, or no point has one and none is drawn.
+              dataKey="y"
               data={g.data}
               hide={hidden.has(g.name)}
               fill={color(i)}
@@ -1049,6 +1137,12 @@ export function ChartView({
     query, rows, error, loading, look,
   } = useChartRows(basePath, workspaceId, chart, cubes);
   const [ref, seen] = useSeen<HTMLDivElement>(chart.format.animate && chart.format.animateOnScroll);
+  const { filtered } = useDashboardFilters();
+  // The route layer's query, narrowed by the filters that reach it too.
+  const load = useMemo(
+    () => (q: Record<string, any>) => filtered(q, undefined, chart.id).then((fq) => loadQuery(basePath, workspaceId, fq)),
+    [basePath, workspaceId, filtered, chart.id],
+  );
   const spec = VISUAL_BY_ID[chart.visual];
 
   let body: ReactNode;
@@ -1073,7 +1167,7 @@ export function ChartView({
   } else if (!rows.length) {
     body = <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-xs">No data</div>;
   } else {
-    body = seen ? <ChartBody chart={chart} rows={rows} look={look} syncId={syncId} /> : null;
+    body = seen ? <ChartBody chart={chart} rows={rows} look={look} syncId={syncId} load={load} /> : null;
   }
   return (
     <div ref={ref} className="tw:relative tw:h-full">

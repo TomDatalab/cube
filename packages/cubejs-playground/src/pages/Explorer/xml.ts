@@ -48,8 +48,7 @@ function chartXml(c: ChartSpec, pad: string): string {
     const e = c.element;
     if (c.visual === 'text') {
       lines.push(`${pad}  <text${attrs({
-        fontSize: e.fontSize, bold: e.bold, italic: e.italic, align: e.align, valign: e.valign, tone: e.tone, background: e.background,
-        effect: e.effect, speed: e.speed, direction: e.direction,
+        ...Object.fromEntries(TEXT_ATTRS.map((a) => [a, (e as any)[a]])),
       })}>${escapeXml(e.text)}</text>`);
     }
     const data = e.image ? parseDataUrl(e.image.src) : null;
@@ -65,6 +64,12 @@ function chartXml(c: ChartSpec, pad: string): string {
   lines.push(`${pad}</visual>`);
   return lines.join('\n');
 }
+
+// A text box's look, as attributes of its <text>.
+const TEXT_ATTRS = [
+  'fontSize', 'bold', 'italic', 'align', 'valign', 'tone', 'background', 'effect', 'speed', 'direction',
+  'font', 'color', 'underline', 'strike', 'case', 'spacing', 'lineHeight', 'shadow', 'backgroundColor',
+] as const;
 
 export function dashboardXml(d: {
   name: string; workspaceId?: string; charts: ChartSpec[]; settings: DashboardSettings; exportedAt?: Date;
@@ -159,7 +164,7 @@ export function parseDashboardXml(text: string): { name: string; settings: Setti
     if (t || img) {
       const element: Record<string, unknown> = {};
       if (t) {
-        ['fontSize', 'bold', 'italic', 'align', 'valign', 'tone', 'background', 'effect', 'speed', 'direction'].forEach((a) => {
+        TEXT_ATTRS.forEach((a) => {
           element[a] = typed(t.getAttribute(a));
         });
         element.text = t.textContent ?? '';

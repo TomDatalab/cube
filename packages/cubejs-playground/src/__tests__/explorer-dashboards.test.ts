@@ -131,3 +131,18 @@ describe('dashboard content', () => {
     expect(JSON.parse(init.body)).toEqual({ name: 'Sales', content: serialize([]), version: 3 });
   });
 });
+
+describe('a filter\'s saved settings', () => {
+  it('keeps the visuals it applies to, and drops anything else', () => {
+    const raw = {
+      schema: 2,
+      charts: [{
+        id: 'f', visual: 'slicerDropdown', title: '', layout: { x: 0, y: 0, w: 3, h: 3 }, wells: { field: ['R.basin'] },
+        slicer: { targets: ['c1', 7, 'c2'], byName: true },
+      }],
+    };
+    const [f] = parseContent(JSON.stringify(raw)).charts;
+    expect(f.slicer).toMatchObject({ targets: ['c1', 'c2'], byName: true });
+    expect(parseContent(JSON.stringify({ ...raw, charts: [{ ...raw.charts[0], slicer: {} }] })).charts[0].slicer!.targets).toEqual([]);
+  });
+});

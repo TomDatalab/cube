@@ -6,13 +6,16 @@ import { authHeaders, onUnauthorized, WORKSPACE_HEADER } from '../../shared/auth
 import { sessionFetchJson } from '../../shared/helpers';
 
 import {
-  isElement, PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
+  isElement, isFilter, PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
 } from './visuals';
 
 export const OBJECT_TYPE = 'dashboard';
 export const SCHEMA = 2;
 export const GRID_COLUMNS = 12;
 export const QUERY_LIMIT = 1000;
+// A point map draws its rows as one MapLibre layer: it takes as many as the server serves in one
+// query (50,000 rows; more is refused).
+export const MAP_QUERY_LIMIT = 50000;
 export const TOP_SLICES = 12;
 
 export const GRANULARITIES = ['day', 'week', 'month', 'quarter', 'year'] as const;
@@ -40,6 +43,9 @@ export const TREND_STYLES = ['area', 'line', 'bar'] as const;
 // XAxis `interval` (the Tick Interval example): what hides labels that do not fit, or every N+1-th.
 export const X_INTERVALS = ['preserveStart', 'preserveEnd', 'preserveStartEnd', 'equidistantPreserveStart', 'equidistantPreserveEnd', 0, 1, 2, 3] as const;
 export type XInterval = (typeof X_INTERVALS)[number];
+export const BASEMAPS = ['map', 'none'] as const;
+export const MAP_REGIONS = ['auto', 'world', 'brazil'] as const;
+export const MAP_DRAWS = ['points', 'routes', 'both'] as const;
 
 export type ChartFormat = {
   showTitle: boolean;
@@ -89,11 +95,31 @@ export type ChartFormat = {
   duration: keyof typeof DURATIONS;
   easing: (typeof EASINGS)[number];
   animateOnScroll: boolean;
+  // Maps: the basemap (CARTO tiles, or none: no internet needed), what a filled map covers,
+  // points grouped into clusters, and the largest bubble's radius (px).
+  basemap: (typeof BASEMAPS)[number];
+  mapRegion: (typeof MAP_REGIONS)[number];
+  clusters: boolean;
+  bubbleMax: number;
+  // A point map: points, routes (the points joined per route), or both; the routes' width; a popup
+  // of the point's fields on click.
+  mapDraw: (typeof MAP_DRAWS)[number];
+  routeWidth: number;
+  mapPopup: boolean;
+  // The markers pulse (a halo that grows and fades).
+  mapBlink: boolean;
 };
 
 export type Layout = { x: number; y: number; w: number; h: number };
 
-export const TEXT_SIZES = [12, 14, 16, 20, 24, 32, 40, 56] as const;
+export const TEXT_SIZES = [12, 14, 16, 20, 24, 32, 40, 56, 64, 72, 96] as const;
+// The system's own fonts (nothing to download on the LAN).
+export const TEXT_FONTS = ['sans', 'serif', 'mono', 'condensed', 'rounded'] as const;
+export const TEXT_CASES = ['none', 'upper', 'lower', 'capitalize'] as const;
+export const TEXT_SPACINGS = ['tight', 'normal', 'wide', 'wider'] as const;
+export const LINE_HEIGHTS = [1, 1.2, 1.5, 2] as const;
+// A color as #rrggbb: nothing else reaches a style.
+export const isHexColor = (v: unknown): v is string => typeof v === 'string' && /^#[0-9a-f]{6}$/i.test(v);
 export const ALIGNS = ['left', 'center', 'right'] as const;
 export const TONES = ['foreground', 'muted', 'primary'] as const;
 export const IMAGE_FITS = ['contain', 'cover', 'fill'] as const;
@@ -116,6 +142,17 @@ export type ElementSpec = {
   speed: (typeof EFFECT_SPEEDS)[number];
   // The ticker runs to the left, or to the right.
   direction: 'left' | 'right';
+  font: (typeof TEXT_FONTS)[number];
+  // Its own color (#rrggbb), over the tone; null: the tone.
+  color: string | null;
+  underline: boolean;
+  strike: boolean;
+  case: (typeof TEXT_CASES)[number];
+  spacing: (typeof TEXT_SPACINGS)[number];
+  lineHeight: (typeof LINE_HEIGHTS)[number];
+  shadow: boolean;
+  // The background's own color, when it has one; null: the theme's.
+  backgroundColor: string | null;
   image: { src: string; name: string; mime: string } | null;
   alt: string;
   fit: (typeof IMAGE_FITS)[number];
@@ -125,6 +162,8 @@ export type ElementSpec = {
 export const defaultElement = (): ElementSpec => ({
   text: '', fontSize: 16, bold: false, italic: false, align: 'left', valign: 'top', tone: 'foreground', background: false,
   effect: 'none', speed: 'normal', direction: 'left',
+  font: 'sans', color: null, underline: false, strike: false, case: 'none', spacing: 'normal', lineHeight: 1.2, shadow: false,
+  backgroundColor: null,
   image: null, alt: '', fit: 'contain', link: '',
 });
 
@@ -134,6 +173,41 @@ export function parseDataUrl(src: unknown): { mime: string; base64: string } | n
   const m = /^data:(image\/(?:png|jpeg|gif|webp|svg\+xml));base64,([A-Za-z0-9+/=\s]+)$/.exec(src);
   return m ? { mime: m[1], base64: m[2].replace(/\s/g, '') } : null;
 }
+
+/** What a filter has chosen; which parts count depends on the filter. */
+export type Selection = {
+  // Dropdown, buttons.
+  values?: string[];
+  // Trees: the checked nodes, each the values from the top level down.
+  paths?: string[][];
+  // Date (from only), date range, number range.
+  from?: string | null;
+  to?: string | null;
+  // Period.
+  preset?: DateRange;
+  // Search.
+  text?: string;
+};
+
+export const ORIENTATIONS = ['horizontal', 'vertical'] as const;
+
+/** A filter's behavior: one value or many, its buttons' layout, an "All" choice, the selection
+ * it opens with. */
+export type SlicerSpec = {
+  multi: boolean;
+  orientation: (typeof ORIENTATIONS)[number];
+  selectAll: boolean;
+  defaults: Selection | null;
+  // A visual that cannot join the field is filtered on its own field of the same name (e.g. every
+  // cube's `bacia`); off by default, since a name can mean different things in different cubes.
+  byName: boolean;
+  // The visuals it narrows (ids); empty: every visual that joins its field.
+  targets: string[];
+};
+
+export const defaultSlicer = (visual: VisualId): SlicerSpec => ({
+  multi: visual !== 'slicerButtons', orientation: 'horizontal', selectAll: true, defaults: null, byName: false, targets: [],
+});
 
 export type ChartSpec = {
   id: string;
@@ -148,13 +222,19 @@ export type ChartSpec = {
   format: ChartFormat;
   // Text boxes and images only.
   element?: ElementSpec;
+  // Filters only.
+  slicer?: SlicerSpec;
 };
 
 export type Dashboard = {
   id: string;
   workspaceId: string;
+  // The folder it is in; null at the workspace's root.
+  folderId: string | null;
   name: string;
   version: number;
+  // Per dashboard: the server's `write` on the object (its folder's, or the
+  // workspace's `write_objects` at the root).
   canWrite: boolean;
   updatedAt?: string;
   updatedBy?: string;
@@ -212,6 +292,14 @@ export const defaultFormat = (): ChartFormat => ({
   duration: 'normal',
   easing: 'ease-out',
   animateOnScroll: true,
+  basemap: 'map',
+  mapRegion: 'auto',
+  clusters: false,
+  bubbleMax: 24,
+  mapDraw: 'points',
+  routeWidth: 3,
+  mapPopup: true,
+  mapBlink: true,
 });
 
 export type DashboardSettings = { sync: boolean };
@@ -238,8 +326,9 @@ export function newChart(visual: VisualId, at: Partial<Layout>, existing: ChartS
     cube: null,
     wells: {},
     time: { granularity: 'month', dateRange: 'All time', filter: null },
-    format: isElement(visual) ? { ...defaultFormat(), showTitle: false } : defaultFormat(),
+    format: isElement(visual) || isFilter(visual) ? { ...defaultFormat(), showTitle: false } : defaultFormat(),
     ...(isElement(visual) ? { element: { ...defaultElement(), text: visual === 'text' ? 'Text' : '' } } : {}),
+    ...(isFilter(visual) ? { slicer: defaultSlicer(visual) } : {}),
   };
 }
 
@@ -262,11 +351,45 @@ function parseElement(raw: unknown): ElementSpec {
     effect: pick(e.effect, TEXT_EFFECTS, d.effect),
     speed: pick(e.speed, EFFECT_SPEEDS, d.speed),
     direction: pick(e.direction, ['left', 'right'] as const, d.direction),
+    font: pick(e.font, TEXT_FONTS, d.font),
+    color: isHexColor(e.color) ? e.color : null,
+    underline: e.underline === true,
+    strike: e.strike === true,
+    case: pick(e.case, TEXT_CASES, d.case),
+    spacing: pick(e.spacing, TEXT_SPACINGS, d.spacing),
+    lineHeight: pick(e.lineHeight, LINE_HEIGHTS, d.lineHeight),
+    shadow: e.shadow === true,
+    backgroundColor: isHexColor(e.backgroundColor) ? e.backgroundColor : null,
     image: img,
     alt: typeof e.alt === 'string' ? e.alt : '',
     fit: pick(e.fit, IMAGE_FITS, d.fit),
     // Only web links: no javascript: or data: URLs behind a click.
     link: typeof e.link === 'string' && /^https?:\/\//i.test(e.link) ? e.link : '',
+  };
+}
+
+function parseSelection(raw: unknown): Selection | null {
+  if (!isObject(raw)) return null;
+  const out: Selection = {};
+  if (Array.isArray(raw.values)) out.values = strings(raw.values);
+  if (Array.isArray(raw.paths)) out.paths = raw.paths.filter(Array.isArray).map(strings).filter((p: string[]) => p.length);
+  if (typeof raw.from === 'string') out.from = raw.from;
+  if (typeof raw.to === 'string') out.to = raw.to;
+  if (DATE_RANGES.includes(raw.preset)) out.preset = raw.preset;
+  if (typeof raw.text === 'string') out.text = raw.text;
+  return Object.keys(out).length ? out : null;
+}
+
+function parseSlicer(raw: unknown, visual: VisualId): SlicerSpec {
+  const d = defaultSlicer(visual);
+  const e = isObject(raw) ? raw : {};
+  return {
+    multi: typeof e.multi === 'boolean' ? e.multi : d.multi,
+    orientation: ORIENTATIONS.includes(e.orientation) ? e.orientation : d.orientation,
+    selectAll: typeof e.selectAll === 'boolean' ? e.selectAll : d.selectAll,
+    defaults: parseSelection(e.defaults),
+    byName: e.byName === true,
+    targets: strings(e.targets),
   };
 }
 
@@ -283,6 +406,13 @@ export function changeVisual(chart: ChartSpec, visual: VisualId): ChartSpec {
   const next: ChartSpec = { ...chart, visual, wells, title };
   if (element) next.element = element;
   else delete next.element;
+  if (isFilter(visual)) {
+    // A tree's top level is a list's field, and back.
+    if (!wells.field && chart.wells.levels?.length && spec.wells.some((w) => w.id === 'field')) wells.field = chart.wells.levels.slice(0, 1);
+    if (!wells.levels && chart.wells.field?.length && spec.wells.some((w) => w.id === 'levels')) wells.levels = chart.wells.field;
+    // A selection of another kind of filter means nothing here.
+    next.slicer = { ...(chart.slicer ?? defaultSlicer(visual)), defaults: null };
+  } else delete next.slicer;
   return next;
 }
 
@@ -312,6 +442,9 @@ const ONE_OF: Partial<Record<keyof ChartFormat, readonly unknown[]>> = {
   trendStyle: TREND_STYLES,
   duration: Object.keys(DURATIONS),
   easing: EASINGS,
+  basemap: BASEMAPS,
+  mapRegion: MAP_REGIONS,
+  mapDraw: MAP_DRAWS,
 };
 const NULLABLE = new Set<keyof ChartFormat>(['yMin', 'yMax', 'referenceValue', 'gaugeMax', 'radarMax']);
 
@@ -402,6 +535,7 @@ function parseChart(raw: unknown, index: number): ChartSpec | null {
     time,
     format: parseFormat(raw.format, legacy ? raw.options : undefined),
     ...(isElement(visual) ? { element: parseElement(raw.element) } : {}),
+    ...(isFilter(visual) ? { slicer: parseSlicer(raw.slicer, visual) } : {}),
   };
 }
 
@@ -434,8 +568,45 @@ export function serialize(charts: ChartSpec[], settings?: DashboardSettings): st
 
 export type MemberKind = 'measure' | 'dimension' | 'time';
 
-/** Every field the chart's wells hold, in well order, once each. */
+// A field in a text box's text: `{Cube.member}`.
+const TEXT_FIELD = /\{([A-Za-z_]\w*(?:\.\w+)+)\}/g;
+
+/** The fields a text box's text names, in order, once each. */
+export function textFields(text: string): string[] {
+  return [...new Set([...text.matchAll(TEXT_FIELD)].map((m) => m[1]))];
+}
+
+/** The text with each field's value in its place: … until it arrives, — when there is none. */
+export function fillText(text: string, values: Map<string, string | null>): string {
+  return text.replace(TEXT_FIELD, (_all, field: string) => {
+    if (!values.has(field)) return '…';
+    return values.get(field) ?? '—';
+  });
+}
+
+/** A text box's queries: its measures' totals together, and each dimension's values (the first
+ * ten, ordered), all in the box's period. Fields the model does not know are left out. */
+export function textQueries(
+  chart: ChartSpec, kindOf: (field: string) => MemberKind | undefined,
+): { fields: string[]; query: Record<string, any> }[] {
+  const fields = textFields(chart.element?.text ?? '');
+  const range = chart.time.filter && chart.time.dateRange !== 'All time'
+    ? { timeDimensions: [{ dimension: chart.time.filter, dateRange: chart.time.dateRange }] }
+    : {};
+  const measures = fields.filter((f) => kindOf(f) === 'measure');
+  const dimensions = fields.filter((f) => kindOf(f) === 'dimension' || kindOf(f) === 'time');
+  return [
+    ...(measures.length ? [{ fields: measures, query: { measures, limit: 1, ...range } }] : []),
+    ...dimensions.map((d) => ({ fields: [d], query: { dimensions: [d], limit: TEXT_VALUES + 1, order: { [d]: 'asc' }, ...range } })),
+  ];
+}
+
+/** How many of a dimension's values a text box lists. */
+export const TEXT_VALUES = 10;
+
+/** Every field the chart's wells hold, in well order, once each (a text box's, in its text). */
 export function chartFields(chart: ChartSpec): string[] {
+  if (chart.visual === 'text') return textFields(chart.element?.text ?? '');
   const seen = new Set<string>();
   VISUAL_BY_ID[chart.visual].wells.forEach((w) => (chart.wells[w.id] ?? []).forEach((f) => seen.add(f)));
   return [...seen];
@@ -446,17 +617,35 @@ export const rowKey = (field: string, kind: MemberKind | undefined, chart: Chart
   kind === 'time' ? `${field}.${chart.time.granularity}` : field
 );
 
+// A point map's route layer: its own query, not the chart's.
+export const PATH_WELLS = ['pathLatitude', 'pathLongitude', 'pathRoute', 'pathOrder'] as const;
+
+/** The query of a point map's route layer (the points of each route, in order), or null until
+ * its latitude, longitude and route are set. It ignores the chart's period: the paths are fixed. */
+export function pathQuery(chart: ChartSpec, kindOf: (field: string) => MemberKind | undefined): Record<string, any> | null {
+  if (chart.visual !== 'pointMap') return null;
+  const [lat, lng, route, order] = PATH_WELLS.map((w) => chart.wells[w]?.[0]);
+  if (!lat || !lng || !route) return null;
+  const fields = [lat, lng, route, ...(order ? [order] : [])];
+  const dimensions = fields.filter((f) => kindOf(f) !== 'measure');
+  const measures = fields.filter((f) => kindOf(f) === 'measure');
+  return { ...(measures.length ? { measures } : {}), dimensions, limit: MAP_QUERY_LIMIT };
+}
+
 /** The chart's `/load` query, or null while a required well is empty. */
 export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberKind | undefined): Record<string, any> | null {
-  if (isElement(chart.visual)) return null;
+  if (isElement(chart.visual) || isFilter(chart.visual)) return null;
   const spec = VISUAL_BY_ID[chart.visual];
   if (spec.wells.some((w) => w.required && !(chart.wells[w.id] ?? []).length)) return null;
-  const fields = chartFields(chart);
+  // The route layer's fields go in a query of their own (pathQuery).
+  const layer = new Set(PATH_WELLS.flatMap((w) => chart.wells[w] ?? []));
+  const own = new Set(spec.wells.filter((w) => !(PATH_WELLS as readonly string[]).includes(w.id)).flatMap((w) => chart.wells[w.id] ?? []));
+  const fields = chartFields(chart).filter((f) => own.has(f) || !layer.has(f));
   if (!fields.length) return null;
   const measures = fields.filter((f) => kindOf(f) === 'measure');
   const dimensions = fields.filter((f) => kindOf(f) === 'dimension');
   const times = fields.filter((f) => kindOf(f) === 'time');
-  const query: Record<string, any> = { limit: QUERY_LIMIT };
+  const query: Record<string, any> = { limit: chart.visual === 'pointMap' ? MAP_QUERY_LIMIT : QUERY_LIMIT };
   if (measures.length) query.measures = measures;
   if (dimensions.length) query.dimensions = dimensions;
   const range = chart.time.dateRange !== 'All time' ? { dateRange: chart.time.dateRange } : {};
@@ -492,12 +681,14 @@ async function send(url: string, method: string, body?: unknown): Promise<{ stat
   return { status: response.status, body: parsed };
 }
 
-const failure = (r: { status: number; body: any }) => new Error(r.body?.error || `HTTP ${r.status}`);
+// The server's message, and its status (e.g. 404 from a server without folders).
+const failure = (r: { status: number; body: any }) => Object.assign(new Error(r.body?.error || `HTTP ${r.status}`), { status: r.status });
 
 function summary(o: any, canWrite?: boolean): DashboardSummary {
   return {
     id: String(o.id),
     workspaceId: String(o.workspaceId),
+    folderId: o.folderId ? String(o.folderId) : null,
     name: String(o.name ?? ''),
     version: Number(o.version ?? 1),
     canWrite: Boolean(o.canWrite ?? canWrite),
@@ -541,9 +732,14 @@ export async function createDashboard(
   workspaceId: string,
   name: string,
   content: { charts: ChartSpec[]; settings?: DashboardSettings } = { charts: [] },
+  folderId: string | null = null,
 ): Promise<DashboardSummary> {
   const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/objects`, 'POST', {
-    type: OBJECT_TYPE, name: name.trim(), contentType: 'application/json', content: serialize(content.charts, content.settings),
+    type: OBJECT_TYPE,
+    name: name.trim(),
+    contentType: 'application/json',
+    content: serialize(content.charts, content.settings),
+    ...(folderId ? { folderId } : {}),
   });
   if (r.status !== 201) throw failure(r);
   return summary(r.body, true);
@@ -566,6 +762,86 @@ export async function saveDashboard(
 export async function deleteDashboard(basePath: string, id: string): Promise<void> {
   const r = await send(`${base(basePath)}/v1/objects/${encodeURIComponent(id)}`, 'DELETE');
   if (r.status !== 204 && r.status !== 200) throw failure(r);
+}
+
+// ---- Folders ----
+
+/** A folder of a workspace's dashboards, as the caller reads it. */
+export type Folder = {
+  id: string;
+  workspaceId: string;
+  // Its parent folder; null at the workspace's root. A parent the caller
+  // cannot read still comes as its id (the tree then shows the folder at the top).
+  parentId: string | null;
+  name: string;
+  // Only its rules' members (and the workspace's managers) see a restricted folder.
+  restricted: boolean;
+  // `write` on the folder: rename it, create dashboards and subfolders in it.
+  canWrite: boolean;
+  // `manage` on the folder: restrict or open it, its rules, delete it.
+  canManage: boolean;
+  createdAt?: string;
+  createdBy?: string;
+};
+
+function folder(f: any): Folder {
+  return {
+    id: String(f.id),
+    workspaceId: String(f.workspaceId),
+    parentId: f.parentId ? String(f.parentId) : null,
+    name: String(f.name ?? ''),
+    restricted: Boolean(f.restricted),
+    canWrite: Boolean(f.canWrite),
+    canManage: Boolean(f.canManage),
+    createdAt: f.createdAt,
+    createdBy: f.createdBy,
+  };
+}
+
+/** The folders of a workspace the caller reads. */
+export async function listFolders(basePath: string, workspaceId: string): Promise<Folder[]> {
+  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/folders`, 'GET');
+  if (r.status !== 200) throw failure(r);
+  return (r.body?.folders ?? []).map(folder);
+}
+
+export async function createFolder(
+  basePath: string,
+  workspaceId: string,
+  f: { name: string; parentId?: string | null; restricted?: boolean },
+): Promise<Folder> {
+  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/folders`, 'POST', {
+    name: f.name.trim(),
+    ...(f.parentId ? { parentId: f.parentId } : {}),
+    ...(f.restricted !== undefined ? { restricted: f.restricted } : {}),
+  });
+  if (r.status !== 201) throw failure(r);
+  return folder(r.body);
+}
+
+/** Renames (`write`), restricts or opens (`manage`), or moves (`parentId`, null = the root) a folder. */
+export async function updateFolder(
+  basePath: string,
+  id: string,
+  patch: { name?: string; parentId?: string | null; restricted?: boolean },
+): Promise<Folder> {
+  const body = patch.name === undefined ? patch : { ...patch, name: patch.name.trim() };
+  const r = await send(`${base(basePath)}/v1/folders/${encodeURIComponent(id)}`, 'PATCH', body);
+  if (r.status !== 200) throw failure(r);
+  return folder(r.body);
+}
+
+/** Deletes an empty folder (409 while it holds subfolders or objects). */
+export async function deleteFolder(basePath: string, id: string): Promise<void> {
+  const r = await send(`${base(basePath)}/v1/folders/${encodeURIComponent(id)}`, 'DELETE');
+  if (r.status !== 204 && r.status !== 200) throw failure(r);
+}
+
+/** Moves a dashboard into a folder of its workspace, or (null) to the root. */
+export async function moveDashboard(basePath: string, id: string, folderId: string | null): Promise<DashboardSummary> {
+  const r = await send(`${base(basePath)}/v1/objects/${encodeURIComponent(id)}/folder`, 'PUT', { folderId });
+  if (r.status !== 200) throw failure(r);
+  return summary(r.body);
 }
 
 /** Headers of a chart's data requests: the session and the dashboard's workspace. */

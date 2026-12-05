@@ -15,6 +15,10 @@ const EXCEPTIONS: [string, string][] = [
   ['shared/icons/CubejsIcon.tsx', ''],
   // chart series palettes, they read well on both backgrounds
   ['QueryBuilderV2/utils/chart-colors.ts', ''],
+  // mapcn's map component, copied as its registry intends (MapLibre paint takes concrete colors)
+  ['components/ui/map.tsx', ''],
+  // file-manager icons (folder, dashboard sheet): like a desktop's, the same in both themes
+  ['pages/Explorer/fileIcons.tsx', ''],
   // terminal (ANSI) palette of the error output
   ['components/Error/utils.ts', ''],
   // recharts default pie fill, replaced by each Cell

@@ -1,4 +1,6 @@
-import { ReactNode, useState } from 'react';
+import {
+  ReactNode, useEffect, useRef, useState,
+} from 'react';
 import {
   CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Sigma, Type, Wrench, X,
 } from 'lucide-react';
@@ -9,22 +11,29 @@ import { Switch } from '@/components/ui/switch';
 import { EmptyState, Field, SearchInput, SimpleSelect } from '@/components/kit';
 import { cn } from '@/lib/utils';
 
-import { DASHBOARD_PALETTES } from '../../QueryBuilderV2/utils/chart-colors';
+import { DASHBOARD_PALETTES, TEXT_SWATCHES } from '../../QueryBuilderV2/utils/chart-colors';
 import { Example, EXAMPLE_COUNT, EXAMPLES } from './examples';
 import { Thumb } from './thumbs';
 import { readImage } from './elements';
 import {
-  ALIGNS, BAR_SHAPES, ChartSpec, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, defaultElement, EASINGS,
+  ALIGNS, BAR_SHAPES, LINE_HEIGHTS, TEXT_CASES, TEXT_FONTS, TEXT_SPACINGS, ChartSpec, defaultSlicer, SlicerSpec, toCubeQuery, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, defaultElement, EASINGS,
   EFFECT_SPEEDS, FILLS, Granularity, GRANULARITIES, IMAGE_FITS, TEXT_EFFECTS, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS,
   TEXT_SIZES, TONES, TREND_STYLES,
 } from './dashboards';
 import { CubeMeta, Member } from './meta';
 import {
-  isElement, PALETTE_IDS, PaletteId, VISUALS, VISUAL_BY_ID, VisualId, WellId, WellSpec,
+  joinKey, queryCubes, reachCount, slicerFields,
+} from './filters';
+import { useDashboardFilters } from './filterContext';
+import { Button } from '@/components/ui/button';
+import {
+  isElement, isFilter, LIST_FILTERS, TREE_FILTERS, PALETTE_IDS, PaletteId, VISUALS, VISUAL_BY_ID, VisualId, WellId, WellSpec,
 } from './visuals';
 
 export const VISUAL_DRAG = 'application/x-dashboard-visual';
 export const FIELD_DRAG = 'application/x-dashboard-field';
+// A visual of the canvas onto a filter's "Applies to" (it does not move the visual).
+export const CHART_DRAG = 'application/x-dashboard-chart';
 
 export type PaneTab = 'build' | 'format';
 
@@ -34,6 +43,11 @@ const accepts = (well: WellSpec, kind: MemberKind | undefined) => (
 
 /** The chart with `field` in `well` (or the first well that takes it). */
 export function addField(chart: ChartSpec, field: string, kind: MemberKind | undefined, well?: WellId): ChartSpec {
+  // A text box takes the field into its text, where its value shows.
+  if (chart.visual === 'text' && chart.element) {
+    const text = chart.element.text.trimEnd();
+    return { ...chart, element: { ...chart.element, text: text ? `${text} {${field}}` : `{${field}}` } };
+  }
   const spec = VISUAL_BY_ID[chart.visual];
   const target = well
     ? spec.wells.find((w) => w.id === well && accepts(w, kind))
@@ -46,6 +60,11 @@ export function addField(chart: ChartSpec, field: string, kind: MemberKind | und
 }
 
 export function removeField(chart: ChartSpec, field: string, well?: WellId): ChartSpec {
+  if (chart.visual === 'text' && chart.element) {
+    const token = `{${field}}`;
+    const text = chart.element.text.split(token).join('').replace(/ {2,}/g, ' ').trim();
+    return { ...chart, element: { ...chart.element, text } };
+  }
   const wells = { ...chart.wells };
   (Object.keys(wells) as WellId[]).forEach((k) => {
     if (!well || k === well) wells[k] = (wells[k] ?? []).filter((f) => f !== field);
@@ -102,11 +121,15 @@ type VisualsProps = {
   kindOf: (field: string) => MemberKind | undefined;
   titleOf: (field: string) => string;
   cubes: CubeMeta[] | null;
+  // Closes the pane; the dashboard's toolbar opens it again.
+  onClose?: () => void;
+  // The dashboard's visuals: what a filter reaches.
+  charts?: ChartSpec[];
 };
 
 /** Power BI's Visualizations pane: the visual types, then Build or Format for the selected one. */
 export function VisualizationsPane({
-  chart, readOnly, tab, onTab, onAdd, onExample, onChange, kindOf, titleOf, cubes,
+  chart, readOnly, tab, onTab, onAdd, onExample, onChange, kindOf, titleOf, cubes, onClose, charts = [],
 }: VisualsProps) {
   const [over, setOver] = useState<WellId | null>(null);
   const [gallery, setGallery] = useState<'visuals' | 'examples'>('visuals');
@@ -116,7 +139,7 @@ export function VisualizationsPane({
 
   return (
     <section className="tw:flex tw:w-[272px] tw:flex-none tw:flex-col tw:border-l tw:border-border tw:bg-card" aria-label="Visualizations" data-testid="pane-visualizations">
-      <PaneHeader icon={<Paintbrush />} title="Visualizations" />
+      <PaneHeader icon={<Paintbrush />} title="Visualizations" onClose={onClose} />
       <div className="tw:flex tw:gap-1 tw:border-b tw:border-border tw:px-2 tw:pt-2" role="tablist" aria-label="Pick from">
         {(['visuals', 'examples'] as const).map((g) => (
           <button
@@ -125,7 +148,7 @@ export function VisualizationsPane({
             role="tab"
             aria-selected={gallery === g}
             aria-label={g === 'visuals' ? 'Visuals' : `Examples (${EXAMPLE_COUNT})`}
-            title={g === 'visuals' ? 'Visuals' : `Recharts examples (${EXAMPLE_COUNT})`}
+            title={g === 'visuals' ? 'Visuals' : `Chart examples (${EXAMPLE_COUNT})`}
             data-testid={`gallery-${g}`}
             onClick={() => setGallery(g)}
             className={cn(
@@ -192,7 +215,7 @@ export function VisualizationsPane({
           <div className="tw:flex-1 tw:overflow-y-auto" data-testid={`pane-${tab}`}>
             <div className="tw:px-3 tw:pt-2 tw:text-xs tw:text-muted-foreground">{spec.label}</div>
             {tab === 'build' && isElement(chart.visual) ? (
-              <EmptyState className="tw:px-4">{chart.visual === 'text' ? 'A text box has no data: write in it (double-click) and style it in Format.' : 'An image has no data: choose it and fit it in Format.'}</EmptyState>
+              <EmptyState className="tw:px-4">{chart.visual === 'text' ? 'Write in the text box (double-click) and style it in Format. Drag a measure or a dimension from the Data pane onto it, or write {Cube.field}, to show its value.' : 'An image has no data: choose it and fit it in Format.'}</EmptyState>
             ) : null}
             {tab === 'build' && !isElement(chart.visual) ? (
               <>
@@ -237,6 +260,9 @@ export function VisualizationsPane({
                     </div>
                   );
                 })}
+                {isFilter(chart.visual) ? <AppliesTo chart={chart} charts={charts} readOnly={readOnly} onChange={onChange} /> : null}
+                {isFilter(chart.visual) ? <FilterReach chart={chart} charts={charts} cubes={cubes ?? null} kindOf={kindOf} /> : null}
+                {isFilter(chart.visual) ? null : (
                 <Section title="Time">
                   <div className="tw:flex tw:flex-col tw:gap-2">
                     {timeFields.length ? (
@@ -273,9 +299,10 @@ export function VisualizationsPane({
                     </Field>
                   </div>
                 </Section>
+                )}
               </>
             ) : null}
-            {tab === 'format' ? <FormatPane chart={chart} readOnly={readOnly} onChange={onChange} /> : null}
+            {tab === 'format' ? <FormatPane chart={chart} readOnly={readOnly} onChange={onChange} cubes={cubes} /> : null}
           </div>
         </>
       )}
@@ -283,7 +310,7 @@ export function VisualizationsPane({
   );
 }
 
-/** The recharts example gallery as icons, by the examples page's categories. */
+/** The chart example gallery as icons, by category. */
 function ExampleList({ readOnly, onPick, hasChart }: { readOnly: boolean; onPick: (e: Example) => void; hasChart: boolean }) {
   return (
     <div className="tw:max-h-[50vh] tw:overflow-y-auto tw:border-b tw:border-border tw:p-2" data-testid="example-list" role="listbox" aria-label="Examples">
@@ -378,18 +405,112 @@ const BARS = new Set<VisualId>(['column', 'stackedColumn', 'percentColumn', 'bar
 const STACKED = new Set<VisualId>(['stackedColumn', 'stackedBar', 'stackedArea']);
 const PIES = new Set<VisualId>(['pie', 'donut', 'twoLevelPie', 'radialBar', 'sunburst']);
 const VERTICAL = new Set<VisualId>(['line', 'area', 'stackedArea', 'percentArea', 'combo', 'rangeArea']);
+// What each visual draws, so the pane offers only options that change it (an option that does
+// nothing reads as a chart that does not update).
+// Categories down the side: the X-axis carries the values, so its label options do nothing.
+const HORIZONTAL = new Set<VisualId>(['bar', 'stackedBar', 'percentBar', 'pyramid', 'timeline']);
+// No legend drawn.
+const NO_LEGEND = new Set<VisualId>(['card', 'filledMap', 'funnel', 'gauge', 'nightingale', 'sunburst', 'table', 'treemap', 'twoLevelPie', 'windRose']);
+// No value labels drawn (the pies label their slices with Slice labels instead).
+const NO_LABELS = new Set<VisualId>([
+  'boxPlot', 'bubble', 'candlestick', 'card', 'donut', 'filledMap', 'gauge', 'nightingale', 'pie', 'pointMap', 'pyramid', 'rangeArea',
+  'rangeBar', 'sunburst', 'table', 'timeline', 'twoLevelPie', 'windRose',
+]);
+const SLICE_LABELS = new Set<VisualId>(['pie', 'donut', 'twoLevelPie']);
+const FILLED = new Set<VisualId>([
+  'column', 'stackedColumn', 'percentColumn', 'bar', 'stackedBar', 'percentBar', 'area', 'stackedArea', 'percentArea', 'combo',
+  'pie', 'donut', 'pyramid', 'rangeArea',
+]);
+// Bars drawn their own way (ranges, a pyramid): no shape or background options.
+const PLAIN_BARS = new Set<VisualId>(['column', 'stackedColumn', 'percentColumn', 'bar', 'stackedBar', 'percentBar', 'combo']);
+// Charts with their own marks, not series: no reference line.
+const NO_REFERENCE = new Set<VisualId>(['boxPlot', 'bubble', 'candlestick', 'rangeArea', 'rangeBar', 'timeline', 'waterfall']);
 
 /** A text box's or an image's Format. */
-function ElementFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void }) {
+// A color: the theme's (Auto), a palette swatch, or any other from the picker.
+const SWATCHES = TEXT_SWATCHES;
+
+function ColorField({
+  label, value, disabled, onChange, testid,
+}: { label: string; value: string | null; disabled?: boolean; onChange: (v: string | null) => void; testid?: string }) {
+  const swatch = (on: boolean) => cn(
+    'tw:size-5 tw:cursor-pointer tw:rounded tw:border tw:border-border tw:p-0 tw:transition-shadow',
+    on && 'tw:ring-2 tw:ring-primary tw:ring-offset-1 tw:ring-offset-card',
+  );
+  return (
+    <div className="tw:flex tw:flex-col tw:gap-1.5 tw:py-1 tw:text-sm" data-testid={testid}>
+      <span>{label}</span>
+      <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-1.5" role="radiogroup" aria-label={label}>
+        <button
+          type="button"
+          role="radio"
+          aria-checked={!value}
+          disabled={disabled}
+          onClick={() => onChange(null)}
+          className={cn('tw:h-5 tw:cursor-pointer tw:rounded tw:border tw:border-border tw:px-1.5 tw:text-[11px]', !value ? 'tw:bg-primary tw:text-primary-foreground' : 'tw:bg-background')}
+        >
+          Auto
+        </button>
+        {SWATCHES.map((c) => (
+          <button
+            key={c}
+            type="button"
+            role="radio"
+            aria-checked={value?.toLowerCase() === c}
+            aria-label={c}
+            title={c}
+            disabled={disabled}
+            onClick={() => onChange(c)}
+            className={swatch(value?.toLowerCase() === c)}
+            style={{ background: c }}
+          />
+        ))}
+        <label className={cn('tw:relative', swatch(Boolean(value) && !SWATCHES.includes(value!.toLowerCase())))} title="Other color" style={{ background: 'conic-gradient(red, yellow, lime, aqua, blue, magenta, red)' }}>
+          <input
+            type="color"
+            aria-label={`${label}: other`}
+            value={value ?? SWATCHES[0]}
+            disabled={disabled}
+            onChange={(ev) => onChange(ev.target.value)}
+            className="tw:absolute tw:inset-0 tw:size-full tw:cursor-pointer tw:opacity-0"
+          />
+        </label>
+      </div>
+    </div>
+  );
+}
+
+function ElementFormat({
+  chart, readOnly, onChange, cubes,
+}: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void; cubes: CubeMeta[] | null }) {
   const e = chart.element ?? defaultElement();
   const set = (patch: Partial<typeof e>) => onChange({ ...chart, element: { ...e, ...patch } });
   const [error, setError] = useState<string | null>(null);
+  const textRef = useRef<HTMLTextAreaElement>(null);
+  // Where the caret was in the text, so a picked field lands there.
+  const caret = useRef<number | null>(null);
   const off = readOnly;
+  // A field goes in at the caret, or at the end.
+  const insertField = (field: string) => {
+    const token = `{${field}}`;
+    const at = caret.current ?? e.text.length;
+    const before = e.text.slice(0, at);
+    const after = e.text.slice(at);
+    const pad = before && !/\s$/.test(before) ? ' ' : '';
+    set({ text: `${before}${pad}${token}${after}` });
+    caret.current = at + pad.length + token.length;
+  };
+  const members = (cubes ?? []).flatMap((c) => [
+    ...c.measures.map((m) => ({ value: m.name, label: `${c.title} › ${m.title} (measure)` })),
+    ...[...c.dimensions, ...c.timeDimensions].map((m) => ({ value: m.name, label: `${c.title} › ${m.title}` })),
+  ]);
   if (chart.visual === 'text') {
     return (
       <>
         <Section title="Text">
           <textarea
+            ref={textRef}
+            onSelect={(ev) => { caret.current = (ev.target as HTMLTextAreaElement).selectionStart; }}
             aria-label="Text"
             value={e.text}
             disabled={off}
@@ -398,13 +519,55 @@ function ElementFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOn
             className="tw:w-full tw:rounded-md tw:border tw:border-input tw:bg-transparent tw:px-2 tw:py-1 tw:text-sm"
             data-testid="element-text-input"
           />
+          <div className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:py-1 tw:text-sm" data-testid="text-insert-field">
+            <span className="tw:shrink-0">Insert field</span>
+            <SimpleSelect
+              size="sm"
+              className="tw:w-40"
+              value=""
+              placeholder={members.length ? 'Measure or dimension' : 'No model yet'}
+              disabled={off || !members.length}
+              options={members}
+              onChange={(v) => v && insertField(v)}
+            />
+          </div>
+          <p className="tw:mb-1 tw:text-xs tw:text-muted-foreground">
+            A field shows its value: a measure its total, a dimension its values. Write
+            {' '}
+            <code>{'{Cube.field}'}</code>
+            , pick one here, or drag one from the Data pane onto the box.
+          </p>
+        </Section>
+        <Section title="Font">
+          <Choice
+            label="Font"
+            value={e.font}
+            disabled={off}
+            testid="text-font"
+            options={TEXT_FONTS.map((x) => [x, { sans: 'Sans', serif: 'Serif', mono: 'Monospace', condensed: 'Condensed', rounded: 'Rounded' }[x]] as const)}
+            onChange={(x) => set({ font: x })}
+          />
           <Choice label="Size" value={e.fontSize} disabled={off} options={TEXT_SIZES.map((x) => [x, `${x}px`] as const)} onChange={(x) => set({ fontSize: x })} />
           <Toggle label="Bold" checked={e.bold} disabled={off} onChange={(x) => set({ bold: x })} />
           <Toggle label="Italic" checked={e.italic} disabled={off} onChange={(x) => set({ italic: x })} />
+          <Toggle label="Underline" checked={e.underline} disabled={off} onChange={(x) => set({ underline: x })} />
+          <Toggle label="Strikethrough" checked={e.strike} disabled={off} onChange={(x) => set({ strike: x })} />
+          <Choice label="Case" value={e.case} disabled={off} options={TEXT_CASES.map((x) => [x, { none: 'As written', upper: 'UPPERCASE', lower: 'lowercase', capitalize: 'Capitalize' }[x]] as const)} onChange={(x) => set({ case: x })} />
+          <Toggle label="Shadow" checked={e.shadow} disabled={off} onChange={(x) => set({ shadow: x })} />
+        </Section>
+        <Section title="Color">
+          <ColorField label="Font color" value={e.color} disabled={off} testid="text-color" onChange={(x) => set({ color: x })} />
+          {e.color ? null : (
+            <Choice label="Theme color" value={e.tone} disabled={off} options={TONES.map((x) => [x, { foreground: 'Text', muted: 'Subtle', primary: 'Accent' }[x]] as const)} onChange={(x) => set({ tone: x })} />
+          )}
+          <Toggle label="Background" checked={e.background} disabled={off} onChange={(x) => set({ background: x })} />
+          {e.background ? <ColorField label="Background color" value={e.backgroundColor} disabled={off} testid="text-background-color" onChange={(x) => set({ backgroundColor: x })} /> : null}
+        </Section>
+        <Section title="Layout">
           <Choice label="Align" value={e.align} disabled={off} options={ALIGNS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ align: x })} />
           <Choice label="Vertical" value={e.valign} disabled={off} options={[['top', 'Top'], ['middle', 'Middle'], ['bottom', 'Bottom']] as const} onChange={(x) => set({ valign: x })} />
-          <Choice label="Color" value={e.tone} disabled={off} options={TONES.map((x) => [x, { foreground: 'Text', muted: 'Subtle', primary: 'Accent' }[x]] as const)} onChange={(x) => set({ tone: x })} />
-          <Toggle label="Background" checked={e.background} disabled={off} onChange={(x) => set({ background: x })} />
+          <Choice label="Letter spacing" value={e.spacing} disabled={off} options={TEXT_SPACINGS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ spacing: x })} />
+          <Choice label="Line spacing" value={e.lineHeight} disabled={off} options={LINE_HEIGHTS.map((x) => [x, { 1: 'Single', 1.2: 'Normal', 1.5: '1.5 lines', 2: 'Double' }[x]] as const)} onChange={(x) => set({ lineHeight: x })} />
         </Section>
         <Section title="Effect">
           <Choice
@@ -472,21 +635,186 @@ function ElementFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOn
   );
 }
 
-function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void }) {
-  if (isElement(chart.visual)) return <ElementFormat chart={chart} readOnly={readOnly} onChange={onChange} />;
+/** The visuals a filter narrows: dropped here from the canvas (or picked), none for every visual
+ * that joins its field. */
+function AppliesTo({
+  chart, charts, readOnly, onChange,
+}: { chart: ChartSpec; charts: ChartSpec[]; readOnly: boolean; onChange: (c: ChartSpec) => void }) {
+  const [over, setOver] = useState(false);
+  const s = chart.slicer ?? defaultSlicer(chart.visual);
+  const byId = new Map(charts.map((c) => [c.id, c]));
+  const targets = s.targets.filter((id) => byId.has(id));
+  const name = (c: ChartSpec) => c.title || VISUAL_BY_ID[c.visual].label;
+  const set = (next: string[]) => onChange({ ...chart, slicer: { ...s, targets: next } });
+  const add = (id: string) => {
+    if (id && id !== chart.id && byId.has(id) && !targets.includes(id)) set([...targets, id]);
+  };
+  const others = charts.filter((c) => c.id !== chart.id && !targets.includes(c.id) && !isElement(c.visual));
+  return (
+    <div className="tw:px-3 tw:py-2" data-testid="filter-applies-to">
+      <div className="tw:mb-1 tw:text-xs tw:font-medium">Applies to</div>
+      <div
+        onDragOver={(e) => {
+          if (readOnly || !e.dataTransfer.types.includes(CHART_DRAG)) return;
+          e.preventDefault();
+          e.dataTransfer.dropEffect = 'link';
+          setOver(true);
+        }}
+        onDragLeave={() => setOver(false)}
+        onDrop={(e) => {
+          setOver(false);
+          const id = e.dataTransfer.getData(CHART_DRAG);
+          if (!id) return;
+          e.preventDefault();
+          add(id);
+        }}
+        className={cn('tw:flex tw:min-h-9 tw:flex-col tw:gap-1 tw:rounded-md tw:border tw:border-dashed tw:p-1', over ? 'tw:border-primary tw:bg-primary/5' : 'tw:border-border')}
+        data-testid="applies-to-drop"
+      >
+        {targets.map((id) => {
+          const c = byId.get(id)!;
+          return (
+            <div key={id} className="tw:flex tw:items-center tw:gap-1.5 tw:rounded tw:bg-muted tw:px-2 tw:py-1 tw:text-xs" data-testid={`target-${id}`}>
+              <span className="tw:flex tw:text-primary/80 tw:[&_svg]:size-3.5">{VISUAL_BY_ID[c.visual].icon}</span>
+              <span className="tw:truncate" title={name(c)}>{name(c)}</span>
+              {readOnly ? null : (
+                <button type="button" aria-label={`Remove ${name(c)}`} onClick={() => set(targets.filter((t) => t !== id))} className="tw:ml-auto tw:cursor-pointer tw:text-muted-foreground tw:hover:text-destructive">
+                  <X className="tw:size-3" />
+                </button>
+              )}
+            </div>
+          );
+        })}
+        {!targets.length ? (
+          <span className="tw:px-1 tw:py-1 tw:text-[11px] tw:leading-relaxed tw:text-muted-foreground">
+            Every visual that joins its field. To choose, drag visuals here by their title (or the filter icon on their toolbar).
+          </span>
+        ) : null}
+      </div>
+      {readOnly || !others.length ? null : (
+        <SimpleSelect
+          size="sm"
+          className="tw:mt-1.5"
+          value={undefined}
+          placeholder="Add a visual"
+          options={others.map((c) => ({ value: c.id, label: name(c) }))}
+          onChange={(id) => id && add(id)}
+        />
+      )}
+      {targets.length && !readOnly ? (
+        <button type="button" onClick={() => set([])} className="tw:mt-1 tw:cursor-pointer tw:text-[11px] tw:text-muted-foreground tw:underline-offset-2 tw:hover:text-foreground tw:hover:underline">
+          Back to every visual that joins it
+        </button>
+      ) : null}
+    </div>
+  );
+}
+
+/** How many of the dashboard's visuals a filter narrows (the server says which cubes join). */
+function FilterReach({
+  chart, charts, cubes, kindOf,
+}: { chart: ChartSpec; charts: ChartSpec[]; cubes: CubeMeta[] | null; kindOf: (f: string) => MemberKind | undefined }) {
+  const { joins } = useDashboardFilters();
+  const field = slicerFields(chart)[0];
+  const [count, setCount] = useState<{ reached: number; missed: number } | null>(null);
+  const key = JSON.stringify([field, chart.slicer?.targets, chart.slicer?.byName, charts.map((c) => [c.id, c.wells, c.visual])]);
+  useEffect(() => {
+    if (!field) return undefined;
+    let live = true;
+    const queries = charts.map((c) => toCubeQuery(c, kindOf)).filter((q): q is Record<string, any> => Boolean(q));
+    const sure = new Map<string, boolean>();
+    Promise.all(queries.map((q) => {
+      const qc = queryCubes(q);
+      return joins(qc, field).then((ok) => sure.set(joinKey(qc, field.split('.')[0]), ok));
+    })).then(() => {
+      if (live) setCount(reachCount(chart, charts, cubes, kindOf, (qc, cube) => sure.get(joinKey(qc, cube)) === true));
+    });
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [key, cubes, joins]);
+  if (!field || !count) return null;
+  const { reached, missed } = count;
+  return (
+    <div className="tw:mx-3 tw:my-2 tw:rounded-md tw:border tw:border-border tw:bg-muted/40 tw:px-2.5 tw:py-2 tw:text-[11px] tw:leading-relaxed" data-testid="filter-reach">
+      Narrows {reached} visual{reached === 1 ? '' : 's'} on this dashboard.
+      {missed ? ` ${missed} ${chart.slicer?.targets.length ? 'of those it applies to' : ''} cannot join its field and stay as they are.`.replace('  ', ' ') : ''}
+    </div>
+  );
+}
+
+/** A filter's behavior and the selection it opens with. */
+function SlicerFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void }) {
+  const { selections } = useDashboardFilters();
+  const s = chart.slicer ?? defaultSlicer(chart.visual);
+  const set = (patch: Partial<SlicerSpec>) => onChange({ ...chart, slicer: { ...s, ...patch } });
+  const current = selections[chart.id];
+  const f = chart.format;
+  return (
+    <>
+      <Section title="Title">
+        <Toggle label="Show title" checked={f.showTitle} disabled={readOnly} onChange={(x) => onChange({ ...chart, format: { ...f, showTitle: x } })} />
+        {f.showTitle ? (
+          <Field label="Title">
+            <Input value={chart.title} disabled={readOnly} onChange={(e) => onChange({ ...chart, title: e.target.value })} className="tw:h-8 tw:text-xs" />
+          </Field>
+        ) : null}
+      </Section>
+      {LIST_FILTERS.has(chart.visual) ? (
+        <Section title="Selection">
+          <Toggle label="Many values" checked={s.multi} disabled={readOnly} onChange={(x) => set({ multi: x })} />
+          {TREE_FILTERS.has(chart.visual) ? null : <Toggle label={'"All" choice'} checked={s.selectAll} disabled={readOnly} onChange={(x) => set({ selectAll: x })} />}
+        </Section>
+      ) : null}
+      {chart.visual === 'slicerButtons' ? (
+        <Section title="Layout">
+          <Choice label="Buttons" value={s.orientation} disabled={readOnly} options={[['horizontal', 'Horizontal'], ['vertical', 'Vertical']]} onChange={(o) => set({ orientation: o })} />
+        </Section>
+      ) : null}
+      <Section title="Reach">
+        <Toggle label="Same-named fields" checked={s.byName} disabled={readOnly} onChange={(x) => set({ byName: x })} testid="slicer-by-name" />
+        <p className="tw:text-[11px] tw:leading-relaxed tw:text-muted-foreground">
+          A visual that cannot join this field is filtered on its own field of the same name (e.g. bacia in every cube).
+          Only for fields that mean the same thing everywhere.
+        </p>
+      </Section>
+      <Section title="Default">
+        <div className="tw:flex tw:flex-col tw:gap-2 tw:text-[11px] tw:text-muted-foreground">
+          <span>{s.defaults ? 'The dashboard opens with a saved selection.' : 'The dashboard opens with nothing selected.'}</span>
+          <div className="tw:flex tw:gap-1.5">
+            <Button size="sm" variant="outline" disabled={readOnly || !current} onClick={() => set({ defaults: current ?? null })} data-testid="slicer-save-default">Use current selection</Button>
+            {s.defaults ? <Button size="sm" variant="ghost" disabled={readOnly} onClick={() => set({ defaults: null })}>Clear</Button> : null}
+          </div>
+        </div>
+      </Section>
+    </>
+  );
+}
+
+function FormatPane({
+  chart, readOnly, onChange, cubes,
+}: { chart: ChartSpec; readOnly: boolean; onChange: (c: ChartSpec) => void; cubes?: CubeMeta[] | null }) {
+  if (isFilter(chart.visual)) return <SlicerFormat chart={chart} readOnly={readOnly} onChange={onChange} />;
+  if (isElement(chart.visual)) return <ElementFormat chart={chart} readOnly={readOnly} onChange={onChange} cubes={cubes ?? null} />;
   const f = chart.format;
   const v = chart.visual;
   const set = (patch: Partial<ChartSpec['format']>) => onChange({ ...chart, format: { ...f, ...patch } });
   const off = readOnly;
+  // No category labels along X: categories down the side (horizontal bars, a line chart laid
+  // out vertically) or numbers on both axes (scatter, bubble).
+  const sideways = HORIZONTAL.has(v) || (VERTICAL.has(v) && f.vertical) || v === 'scatter' || v === 'bubble';
   return (
     <>
       <Section title="Title">
         <Toggle label="Show title" checked={f.showTitle} disabled={off} onChange={(x) => set({ showTitle: x })} />
         <Input aria-label="Title text" value={chart.title} disabled={off} onChange={(e) => onChange({ ...chart, title: e.target.value })} className="tw:mt-1 tw:h-8" />
       </Section>
-      <Section title="Legend and tooltip">
-        <Choice label="Legend" value={f.legend} disabled={off} options={LEGEND_POSITIONS.map((p) => [p, p === 'none' ? 'Hidden' : p[0].toUpperCase() + p.slice(1)] as const)} onChange={(x) => set({ legend: x as LegendPosition })} />
-        <Choice label="Legend icon" value={f.legendIcon} disabled={off || f.legend === 'none'} options={LEGEND_ICONS.map((p) => [p, p[0].toUpperCase() + p.slice(1)] as const)} onChange={(x) => set({ legendIcon: x })} />
+      <Section title={NO_LEGEND.has(v) ? 'Tooltip' : 'Legend and tooltip'}>
+        {NO_LEGEND.has(v) ? null : (
+          <>
+            <Choice label="Legend" value={f.legend} disabled={off} options={LEGEND_POSITIONS.map((p) => [p, p === 'none' ? 'Hidden' : p[0].toUpperCase() + p.slice(1)] as const)} onChange={(x) => set({ legend: x as LegendPosition })} />
+            <Choice label="Legend icon" value={f.legendIcon} disabled={off || f.legend === 'none'} options={LEGEND_ICONS.map((p) => [p, p[0].toUpperCase() + p.slice(1)] as const)} onChange={(x) => set({ legendIcon: x })} />
+          </>
+        )}
         <Choice label="Tooltip" value={f.tooltip} disabled={off} options={[['card', 'Card'], ['default', 'Simple'], ['none', 'Hidden']] as const} onChange={(x) => set({ tooltip: x })} />
       </Section>
       <Section title="Colors">
@@ -508,21 +836,27 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
             </button>
           ))}
         </div>
-        {SERIES.has(v) || PIES.has(v) || v === 'pyramid' || v === 'rangeArea' ? (
+        {FILLED.has(v) ? (
           <Choice label="Fill" value={f.fill} disabled={off} options={FILLS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ fill: x })} />
         ) : null}
-      </Section>
-      <Section title="Data labels">
-        <Toggle label="Show values" checked={f.labels} disabled={off} onChange={(x) => set({ labels: x })} />
-        {BARS.has(v) || LINES.has(v) ? <Toggle label="On a background" checked={f.labelBackground} disabled={off || !f.labels} onChange={(x) => set({ labelBackground: x })} /> : null}
-        {PIES.has(v) || v === 'pie' ? (
-          <Choice label="Slice labels" value={f.pieLabel} disabled={off} options={PIE_LABELS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ pieLabel: x })} />
+        {v === 'card' && !(chart.wells.axis ?? []).length ? (
+          <p className="tw:mt-1.5 tw:text-xs tw:text-muted-foreground">The palette colors the trend: put a field in Trend axis.</p>
         ) : null}
       </Section>
+      {NO_LABELS.has(v) && !SLICE_LABELS.has(v) ? null : (
+        <Section title="Data labels">
+          {NO_LABELS.has(v) ? null : <Toggle label="Show values" checked={f.labels} disabled={off} onChange={(x) => set({ labels: x })} />}
+          {(BARS.has(v) || LINES.has(v)) && !NO_LABELS.has(v) ? <Toggle label="On a background" checked={f.labelBackground} disabled={off || !f.labels} onChange={(x) => set({ labelBackground: x })} /> : null}
+          {SLICE_LABELS.has(v) ? (
+            <Choice label="Slice labels" value={f.pieLabel} disabled={off} options={PIE_LABELS.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ pieLabel: x })} />
+          ) : null}
+        </Section>
+      )}
       {CARTESIAN.has(v) ? (
         <Section title="Axes">
           <Toggle label="Gridlines" checked={f.grid} disabled={off} onChange={(x) => set({ grid: x })} />
           <Toggle label="Axis titles" checked={f.axisTitles} disabled={off} onChange={(x) => set({ axisTitles: x })} />
+          {sideways ? null : (
           <Choice
             label="X labels"
             value={f.xInterval}
@@ -541,10 +875,11 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
             ] as const}
             onChange={(x) => set({ xInterval: x })}
           />
-          {typeof f.xInterval === 'string' ? (
+          )}
+          {!sideways && typeof f.xInterval === 'string' ? (
             <NumberField label="Min label gap" value={f.minTickGap} min={0} placeholder="16" disabled={off} onChange={(x) => set({ minTickGap: x ?? 0 })} />
           ) : null}
-          <Choice label="X angle" value={f.xAngle} disabled={off} options={[[0, 'Straight'], [-45, 'Tilted']] as const} onChange={(x) => set({ xAngle: x })} />
+          {sideways ? null : <Choice label="X angle" value={f.xAngle} disabled={off} options={[[0, 'Straight'], [-45, 'Tilted']] as const} onChange={(x) => set({ xAngle: x })} />}
           <NumberField label="Value min" value={f.yMin} disabled={off} onChange={(x) => set({ yMin: x })} />
           <NumberField label="Value max" value={f.yMax} disabled={off} onChange={(x) => set({ yMax: x })} />
           {SERIES.has(v) && v !== 'combo' ? <Toggle label="Second axis (last series)" checked={f.biaxial} disabled={off} onChange={(x) => set({ biaxial: x })} /> : null}
@@ -554,8 +889,12 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
       {LINES.has(v) ? (
         <Section title="Lines">
           <Choice label="Curve" value={f.curve} disabled={off} options={CURVES.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ curve: x })} />
-          <Choice label="Markers" value={f.dots} disabled={off} options={[['none', 'None'], ['dot', 'Dots'], ['ring', 'Rings']] as const} onChange={(x) => set({ dots: x })} />
-          <Toggle label="Dashed" checked={f.dashed} disabled={off} onChange={(x) => set({ dashed: x })} />
+          {v === 'rangeArea' ? null : (
+            <>
+              <Choice label="Markers" value={f.dots} disabled={off} options={[['none', 'None'], ['dot', 'Dots'], ['ring', 'Rings']] as const} onChange={(x) => set({ dots: x })} />
+              <Toggle label="Dashed" checked={f.dashed} disabled={off} onChange={(x) => set({ dashed: x })} />
+            </>
+          )}
           <Toggle label="Connect gaps" checked={f.connectNulls} disabled={off} onChange={(x) => set({ connectNulls: x })} />
           {v === 'area' ? <Toggle label="Color by sign" checked={f.fillByValue} disabled={off} onChange={(x) => set({ fillByValue: x })} /> : null}
           {v === 'combo' ? <Choice label="Line values as" value={f.comboLine} disabled={off} options={[['line', 'Line'], ['area', 'Area']] as const} onChange={(x) => set({ comboLine: x })} /> : null}
@@ -563,20 +902,20 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
       ) : null}
       {BARS.has(v) ? (
         <Section title="Bars">
-          <Choice label="Shape" value={f.barShape} disabled={off} options={BAR_SHAPES.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ barShape: x })} />
-          <Toggle label="Background" checked={f.barBackground} disabled={off} onChange={(x) => set({ barBackground: x })} />
+          {PLAIN_BARS.has(v) ? <Choice label="Shape" value={f.barShape} disabled={off} options={BAR_SHAPES.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ barShape: x })} /> : null}
+          {v === 'pyramid' ? null : <Toggle label="Background" checked={f.barBackground} disabled={off} onChange={(x) => set({ barBackground: x })} />}
           <NumberField label="Minimum height" value={f.minBarHeight} min={0} placeholder="0" disabled={off} onChange={(x) => set({ minBarHeight: x ?? 0 })} />
           {STACKED.has(v) ? <Toggle label="Stack by sign" checked={f.stackBySign} disabled={off} onChange={(x) => set({ stackBySign: x })} /> : null}
         </Section>
       ) : null}
       {CARTESIAN.has(v) ? (
         <Section title="Analytics">
-          <Choice label="Reference line" value={f.reference} disabled={off} options={[['none', 'None'], ['average', 'Average'], ['max', 'Maximum'], ['min', 'Minimum'], ['zero', 'Zero'], ['value', 'Target']] as const} onChange={(x) => set({ reference: x })} />
-          {f.reference === 'value' ? <NumberField label="Target" value={f.referenceValue} disabled={off} onChange={(x) => set({ referenceValue: x })} placeholder="Value" /> : null}
+          {NO_REFERENCE.has(v) ? null : <Choice label="Reference line" value={f.reference} disabled={off} options={[['none', 'None'], ['average', 'Average'], ['max', 'Maximum'], ['min', 'Minimum'], ['zero', 'Zero'], ['value', 'Target']] as const} onChange={(x) => set({ reference: x })} />}
+          {!NO_REFERENCE.has(v) && f.reference === 'value' ? <NumberField label="Target" value={f.referenceValue} disabled={off} onChange={(x) => set({ referenceValue: x })} placeholder="Value" /> : null}
           {SERIES.has(v) || v === 'scatter' || v === 'bubble' ? <Toggle label="Trend line" checked={f.trendLine} disabled={off} onChange={(x) => set({ trendLine: x })} /> : null}
           {v === 'scatter' || v === 'bubble' ? <Toggle label="Join the points" checked={f.jointLine} disabled={off} onChange={(x) => set({ jointLine: x })} /> : null}
           {v !== 'scatter' && v !== 'bubble' ? <Toggle label="Zoom (drag on the chart)" checked={f.zoom} disabled={off} onChange={(x) => set({ zoom: x })} /> : null}
-          {v !== 'scatter' && v !== 'bubble' ? <Toggle label="Brush (range slider)" checked={f.brush} disabled={off} onChange={(x) => set({ brush: x })} /> : null}
+          {v !== 'scatter' && v !== 'bubble' && !sideways ? <Toggle label="Brush (range slider)" checked={f.brush} disabled={off} onChange={(x) => set({ brush: x })} /> : null}
         </Section>
       ) : null}
       {PIES.has(v) ? (
@@ -604,18 +943,55 @@ function FormatPane({ chart, readOnly, onChange }: { chart: ChartSpec; readOnly:
           <NumberField label="Gap" value={f.treemapGap} min={0} placeholder="0" disabled={off} onChange={(x) => set({ treemapGap: x ?? 0 })} />
         </Section>
       ) : null}
+      {v === 'filledMap' || v === 'pointMap' ? (
+        <Section title="Map">
+          <Choice label="Basemap" value={f.basemap} disabled={off} testid="format-basemap" options={[['map', 'Streets'], ['none', 'None (offline)']] as const} onChange={(x) => set({ basemap: x })} />
+          {v === 'filledMap' ? (
+            <Choice label="Region" value={f.mapRegion} disabled={off} testid="format-map-region" options={[['auto', 'Automatic'], ['world', 'World'], ['brazil', 'Brazil']] as const} onChange={(x) => set({ mapRegion: x })} />
+          ) : (
+            <>
+              <Choice
+                label="Draw"
+                value={f.mapDraw}
+                disabled={off}
+                testid="format-map-draw"
+                options={[['points', 'Points'], ['routes', 'Routes'], ['both', 'Routes and points']] as const}
+                onChange={(x) => set({ mapDraw: x })}
+              />
+              {f.mapDraw !== 'points' ? (
+                <NumberField label="Route width" value={f.routeWidth} min={1} placeholder="3" disabled={off} onChange={(x) => set({ routeWidth: x ?? 3 })} />
+              ) : null}
+              {f.mapDraw !== 'routes' ? (
+                <>
+                  <Toggle label="Clusters" checked={f.clusters} disabled={off} onChange={(x) => set({ clusters: x })} />
+                  <NumberField label="Bubble size" value={f.bubbleMax} min={4} placeholder="24" disabled={off || f.clusters} onChange={(x) => set({ bubbleMax: x ?? 24 })} />
+                </>
+              ) : null}
+              <Toggle label="Popup on click" checked={f.mapPopup} disabled={off} onChange={(x) => set({ mapPopup: x })} />
+              <Toggle label="Blink markers" checked={f.mapBlink} disabled={off} onChange={(x) => set({ mapBlink: x })} />
+            </>
+          )}
+          <p className="tw:text-xs tw:text-muted-foreground">
+            {v === 'filledMap'
+              ? 'Location takes countries (English or Portuguese names, ISO codes) or Brazil\'s states (names, UF) and regions.'
+              : 'Latitude and Longitude take fields in degrees. Route joins the points of each route in Order; a point whose Markers field is set is a marker (Blink markers makes it pulse), and a click shows its Popup fields. The Route layer wells draw routes from another cube under the points (e.g. the cables under the events).'}
+          </p>
+        </Section>
+      ) : null}
       {v === 'card' ? (
         <Section title="Trend">
           <Choice label="Tiny chart" value={f.trendStyle} disabled={off} options={TREND_STYLES.map((x) => [x, x[0].toUpperCase() + x.slice(1)] as const)} onChange={(x) => set({ trendStyle: x })} />
           <p className="tw:text-xs tw:text-muted-foreground">Put a field in Trend axis to draw it.</p>
         </Section>
       ) : null}
-      <Section title="Animation">
-        <Toggle label="Animate" checked={f.animate} disabled={off} onChange={(x) => set({ animate: x })} testid="format-animate" />
-        <Choice label="Speed" value={f.duration} disabled={off || !f.animate} options={[['fast', 'Fast'], ['normal', 'Normal'], ['slow', 'Slow']] as const} onChange={(x) => set({ duration: x })} />
-        <Choice label="Easing" value={f.easing} disabled={off || !f.animate} options={EASINGS.map((x) => [x, x] as const)} onChange={(x) => set({ easing: x })} />
-        <Toggle label="When scrolled into view" checked={f.animateOnScroll} disabled={off || !f.animate} onChange={(x) => set({ animateOnScroll: x })} />
-      </Section>
+      {v === 'filledMap' || v === 'pointMap' ? null : (
+        <Section title="Animation">
+          <Toggle label="Animate" checked={f.animate} disabled={off} onChange={(x) => set({ animate: x })} testid="format-animate" />
+          <Choice label="Speed" value={f.duration} disabled={off || !f.animate} options={[['fast', 'Fast'], ['normal', 'Normal'], ['slow', 'Slow']] as const} onChange={(x) => set({ duration: x })} />
+          <Choice label="Easing" value={f.easing} disabled={off || !f.animate} options={EASINGS.map((x) => [x, x] as const)} onChange={(x) => set({ easing: x })} />
+          <Toggle label="When scrolled into view" checked={f.animateOnScroll} disabled={off || !f.animate} onChange={(x) => set({ animateOnScroll: x })} />
+        </Section>
+      )}
     </>
   );
 }

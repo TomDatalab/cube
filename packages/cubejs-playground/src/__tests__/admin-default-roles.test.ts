@@ -130,6 +130,7 @@ describe('default roles in the Playground', () => {
         workspace: vi.fn(async () => ({ organizationId: 'o1' })),
         createRule: vi.fn(async () => rule),
         updateRule: vi.fn(async () => rule),
+        folders: vi.fn(async () => []),
       };
     }
 
@@ -138,7 +139,7 @@ describe('default roles in the Playground', () => {
       await flush();
     }
 
-    const roleSelect = () => dialog()?.querySelector('[data-slot="select-trigger"]');
+    const roleSelect = () => dialog()?.querySelector('#rule-role');
     // The text of the selected role; undefined while none is.
     const selected = () => {
       const trigger = roleSelect();
@@ -223,6 +224,54 @@ describe('default roles in the Playground', () => {
       expect(document.body.textContent).not.toContain(VIEWER_ID);
       // The select shows it is loading.
       expect(roleSelect()!.querySelector('[aria-label="Loading"]')).toBeTruthy();
+    });
+
+    it('shows the rule\'s folder in the list and keeps it when the edit does not change it', async () => {
+      const api = makeApi();
+      api.searchRules.mockResolvedValue({ items: [{ ...rule, folderId: 'f1', folderName: 'Sales' }], total: 1 });
+      api.folders.mockResolvedValue([{ id: 'f1', name: 'Sales', parentId: null }] as any);
+      await render(api);
+      const row = document.querySelector('tbody tr')!;
+      expect(document.querySelector('thead')!.textContent).toContain('Folder');
+      expect(row.textContent).toContain('Sales');
+      await click(document.querySelector('[aria-label="Edit Finance readers"]')!);
+      await flush();
+      expect(api.folders).toHaveBeenCalledWith('w1');
+      expect(dialog()!.querySelector('#rule-folder [data-slot="select-value"]')?.textContent).toBe('Sales');
+      await click(saveButton());
+      await flush();
+      expect(api.updateRule).toHaveBeenCalledTimes(1);
+      expect((api.updateRule.mock.calls[0] as any[])[1]).not.toHaveProperty('folderId');
+    });
+
+    it('creates a rule on a folder of the picked workspace', async () => {
+      const api = makeApi();
+      api.folders.mockResolvedValue([{ id: 'f9', name: 'Reports', parentId: null }, { id: 'f8', name: 'EU', parentId: 'f9' }] as any);
+      await render(api);
+      await click([...document.querySelectorAll('button')].find((b) => b.textContent === 'New rule')!);
+      const type = (sel: string, value: string) => act(async () => {
+        const el = dialog()!.querySelector(sel) as HTMLInputElement | HTMLTextAreaElement;
+        const proto = el instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+        Object.getOwnPropertyDescriptor(proto, 'value')!.set!.call(el, value);
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await type('#rule-description', 'EU readers');
+      await type('#rule-type', 'sales');
+      await pick('Organization / workspace');
+      await flush();
+      expect(api.folders).toHaveBeenCalledWith('x1');
+      await act(async () => {
+        dialog()!.querySelector('#rule-folder')!.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+      });
+      const options = [...document.querySelectorAll('[role="option"]')];
+      // By path, so a subfolder says where it is.
+      expect(options.map((o) => o.textContent)).toEqual(['Reports', 'Reports / EU']);
+      await click(options[1]);
+      await click(saveButton());
+      await flush();
+      expect(api.createRule).toHaveBeenCalledWith('x1', {
+        description: 'EU readers', type: 'sales', roleId: VIEWER_ID, folderId: 'f8',
+      });
     });
 
     it('preselects nothing for a new rule in an organization without a default viewer', async () => {

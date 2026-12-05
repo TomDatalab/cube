@@ -11,6 +11,8 @@ export type CubeMeta = {
   name: string;
   title: string;
   kind: 'cube' | 'view';
+  // The cubes joined to each other share it (dashboard filters reach across them).
+  component?: number;
   measures: Member[];
   dimensions: Member[];
   timeDimensions: Member[];
@@ -32,6 +34,7 @@ export function parseMeta(body: any): CubeMeta[] {
         name: String(c.name),
         title: String(c.title || c.name),
         kind: c.type === 'view' ? 'view' : 'cube',
+        ...(typeof c.connectedComponent === 'number' ? { component: c.connectedComponent } : {}),
         measures: (c.measures ?? []).filter((m: any) => m?.public !== false && m?.isVisible !== false).map(member),
         dimensions: dims.filter((d) => d.type !== 'time').map(member),
         timeDimensions: dims.filter((d) => d.type === 'time').map(member),

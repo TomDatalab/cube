@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import RGL, { Layout as GridItemLayout } from 'react-grid-layout';
 import { Prompt, useHistory } from 'react-router-dom';
 import {
-  Copy, Database, FileDown, FileUp, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Save, Trash2,
+  Copy, Database, Expand, FileDown, ListFilter, FileUp, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Paintbrush, Save, Shrink, Trash2,
 } from 'lucide-react';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -21,15 +21,17 @@ import {
 } from './dashboards';
 import { useWorkspaceMeta } from './meta';
 import {
-  addField, DataPane, FIELD_DRAG, PaneTab, VISUAL_DRAG, VisualizationsPane,
+  addField, CHART_DRAG, DataPane, FIELD_DRAG, PaneTab, VISUAL_DRAG, VisualizationsPane,
 } from './Panes';
 import { Example } from './examples';
 import { ElementView, readImage } from './elements';
+import { SlicerView } from './slicers';
+import { FilterProvider } from './filterContext';
 import {
   dashboardXml, downloadXml, parseDashboardXml, readTextFile, xmlFileName,
 } from './xml';
 import {
-  isElement, VISUAL_BY_ID, VISUAL_IDS, VisualId,
+  isElement, isFilter, VISUAL_BY_ID, VISUAL_IDS, VisualId,
 } from './visuals';
 
 const Grid = RGL.WidthProvider(RGL);
@@ -75,6 +77,8 @@ export function DashboardEditor({
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<PaneTab>('build');
   const [dataOpen, setDataOpen] = useState(true);
+  const [vizOpen, setVizOpen] = useState(true);
+  const scrollEnd = useRef<number>();
   const [focus, setFocus] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
   // The grid's first layout after opening only compacts what was saved: not a change.
@@ -198,14 +202,20 @@ export function DashboardEditor({
     setSelected(copy.id);
   };
   const removeChart = (chartId: string) => {
-    change(charts.filter((c) => c.id !== chartId));
+    // Out of the filters that applied to it, too.
+    change(charts.filter((c) => c.id !== chartId).map((c) => (c.slicer?.targets.includes(chartId)
+      ? { ...c, slicer: { ...c.slicer, targets: c.slicer.targets.filter((t) => t !== chartId) } }
+      : c)));
     if (selected === chartId) setSelected(null);
     if (focus === chartId) setFocus(null);
   };
   const openEar = (chart: ChartSpec, ear: Ear) => {
     setSelected(chart.id);
     if (ear === 'data') setDataOpen(true);
-    else setTab(ear);
+    else {
+      setTab(ear);
+      setVizOpen(true);
+    }
   };
 
   async function save() {
@@ -245,6 +255,19 @@ export function DashboardEditor({
     }
   }
 
+  // The visual on the whole screen (the browser's full screen), if one is.
+  const [fullId, setFullId] = useState<string | null>(null);
+  useEffect(() => {
+    const sync = () => setFullId((document.fullscreenElement as HTMLElement | null)?.dataset.chartId ?? null);
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+  const toggleFullscreen = (el: HTMLElement | null) => {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    else el?.requestFullscreen?.().catch(() => notify.error('The browser did not allow full screen.'));
+  };
+  const canFullscreen = typeof document !== 'undefined' && document.fullscreenEnabled;
+
   if (loadError) {
     return <div role="alert" className="tw:p-6 tw:text-sm tw:text-destructive" data-testid="editor-error">{loadError}</div>;
   }
@@ -252,13 +275,35 @@ export function DashboardEditor({
     return <EmptyState><Spinner className="tw:mx-auto" /></EmptyState>;
   }
 
+  // Dragging a visual onto a filter's "Applies to": its picture follows the pointer; the grid
+  // ignores the drag (onDropDragOver), so nothing moves.
+  const hasFilters = charts.some((c) => isFilter(c.visual));
+  const selectedFilter = charts.find((c) => c.id === selected && isFilter(c.visual));
+  const startLink = (e: React.DragEvent, chart: ChartSpec) => {
+    e.stopPropagation();
+    (window as any).__dashboardDragType = undefined;
+    e.dataTransfer.setData(CHART_DRAG, chart.id);
+    e.dataTransfer.setData('text/plain', chart.title);
+    e.dataTransfer.effectAllowed = 'link';
+    const cardEl = (e.currentTarget as HTMLElement).closest('.dashboard-visual');
+    if (cardEl) e.dataTransfer.setDragImage(cardEl, 24, 16);
+    // "Applies to" is in the filter's Build tab: show it for the drop.
+    if (selectedFilter) {
+      setVizOpen(true);
+      setTab('build');
+    }
+  };
+
   const card = (chart: ChartSpec) => {
     const isSelected = chart.id === selected;
+    const linkable = !readOnly && hasFilters && !isFilter(chart.visual) && !isElement(chart.visual);
+    const isTarget = Boolean(selectedFilter?.slicer?.targets.includes(chart.id));
     const spec = VISUAL_BY_ID[chart.visual];
     return (
       <div
         key={chart.id}
         data-testid={`chart-${chart.id}`}
+        data-chart-id={chart.id}
         onClick={(e) => {
           e.stopPropagation();
           setSelected(chart.id);
@@ -276,19 +321,30 @@ export function DashboardEditor({
         }}
         className={cn(
           'dashboard-visual tw:group tw:relative tw:flex tw:h-full tw:flex-col tw:rounded-xl tw:border tw:bg-card tw:text-muted-foreground tw:transition-shadow',
-          isSelected ? 'tw:border-primary tw:ring-2 tw:ring-primary/25' : 'tw:border-border/70 tw:hover:border-border'
+          isSelected ? 'tw:border-primary tw:ring-2 tw:ring-primary/25' : 'tw:border-border/70 tw:hover:border-border',
+          // The visuals the selected filter applies to.
+          isTarget && 'tw:outline-2 tw:outline-offset-2 tw:outline-dashed tw:outline-primary/70'
         )}
+        data-filter-target={isTarget || undefined}
       >
         <div className="tw:flex tw:min-h-8 tw:items-center tw:gap-1.5 tw:px-3 tw:pt-2">
           {readOnly ? null : (
-            <span className="chart-drag tw:-ml-1 tw:cursor-move tw:text-muted-foreground/40 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100" title="Drag to move" aria-label="Move visual">
+            <span className="chart-drag dashboard-chrome tw:-ml-1 tw:cursor-move tw:text-muted-foreground/40 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100" title="Drag to move" aria-label="Move visual">
               <GripVertical className="tw:size-4" />
             </span>
           )}
           {chart.format.showTitle ? (
-            <span className="tw:truncate tw:text-sm tw:font-semibold tw:text-foreground">{chart.title || spec.label}</span>
+            <span
+              className={cn('tw:truncate tw:text-sm tw:font-semibold tw:text-foreground', linkable && 'tw:cursor-grab')}
+              draggable={linkable}
+              onDragStart={linkable ? (e) => startLink(e, chart) : undefined}
+              title={linkable ? 'Drag onto a filter\'s "Applies to"' : undefined}
+              data-testid="chart-title"
+            >
+              {chart.title || spec.label}
+            </span>
           ) : null}
-          <div className="tw:absolute tw:right-2 tw:top-1.5 tw:z-[3] tw:flex tw:items-center tw:gap-0.5 tw:rounded-md tw:border tw:border-border tw:bg-card tw:p-0.5 tw:opacity-0 tw:shadow-sm tw:transition-opacity tw:group-hover:opacity-100 tw:focus-within:opacity-100">
+          <div className="dashboard-chrome tw:absolute tw:right-2 tw:top-1.5 tw:z-[3] tw:flex tw:items-center tw:gap-0.5 tw:rounded-md tw:border tw:border-border tw:bg-card tw:p-0.5 tw:opacity-0 tw:shadow-sm tw:transition-opacity tw:group-hover:opacity-100 tw:focus-within:opacity-100">
             <button
               type="button"
               aria-label={focus === chart.id ? 'Back to the dashboard' : 'Focus mode'}
@@ -301,6 +357,36 @@ export function DashboardEditor({
             >
               {focus === chart.id ? <Minimize2 className="tw:size-3.5" /> : <Maximize2 className="tw:size-3.5" />}
             </button>
+            {linkable ? (
+              <span
+                role="button"
+                tabIndex={-1}
+                draggable
+                onDragStart={(e) => startLink(e, chart)}
+                aria-label="Drag onto a filter's Applies to"
+                title={'Drag onto a filter\'s "Applies to"'}
+                data-testid="chart-link-filter"
+                className="tw:cursor-grab tw:rounded tw:p-1 tw:hover:bg-accent tw:hover:text-foreground"
+              >
+                <ListFilter className="tw:size-3.5" />
+              </span>
+            ) : null}
+            {/* Full screen: not for filters, whose menus open outside the card. */}
+            {canFullscreen && !isFilter(chart.visual) ? (
+              <button
+                type="button"
+                aria-label={fullId === chart.id ? 'Exit full screen' : 'Full screen'}
+                title={fullId === chart.id ? 'Exit full screen (Esc)' : 'Full screen'}
+                data-testid="chart-fullscreen"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  toggleFullscreen((e.currentTarget as HTMLElement).closest('.dashboard-visual'));
+                }}
+                className="tw:cursor-pointer tw:rounded tw:p-1 tw:hover:bg-accent tw:hover:text-foreground"
+              >
+                {fullId === chart.id ? <Shrink className="tw:size-3.5" /> : <Expand className="tw:size-3.5" />}
+              </button>
+            ) : null}
             {readOnly ? null : (
               <>
                 <button type="button" aria-label="Duplicate visual" title="Duplicate" onClick={(e) => { e.stopPropagation(); duplicate(chart); }} className="tw:cursor-pointer tw:rounded tw:p-1 tw:hover:bg-accent tw:hover:text-foreground">
@@ -314,15 +400,31 @@ export function DashboardEditor({
           </div>
         </div>
         <div className="tw:min-h-0 tw:flex-1 tw:px-2 tw:pb-2">
-          {isElement(chart.visual)
-            ? <ElementView chart={chart} readOnly={readOnly} onChange={updateChart} onError={(m) => notify.error(m)} />
+          {isFilter(chart.visual) ? <SlicerView chart={chart} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} /> : null}
+          {isFilter(chart.visual) ? null : isElement(chart.visual)
+            ? <ElementView chart={chart} readOnly={readOnly} onChange={updateChart} onError={(m) => notify.error(m)} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} />
             : <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} syncId={settings.sync ? `dash-${dashboard.id}` : undefined} />}
         </div>
+        {/* With a filter selected, the other visuals can be dragged whole onto its "Applies to"
+            (a click still selects; the toolbar stays above). The grid ignores the drag. */}
+        {linkable && selectedFilter ? (
+          <div
+            draggable
+            onDragStart={(e) => startLink(e, chart)}
+            title={isTarget ? 'This filter applies to it' : 'Drag onto the filter\'s "Applies to"'}
+            data-testid="chart-link-overlay"
+            className="tw:group/link tw:absolute tw:inset-0 tw:z-[2] tw:flex tw:cursor-grab tw:items-end tw:justify-center tw:rounded-xl tw:transition-colors tw:hover:bg-primary/5 tw:active:cursor-grabbing"
+          >
+            <span className="tw:mb-2 tw:rounded-md tw:border tw:border-border tw:bg-card/95 tw:px-2 tw:py-0.5 tw:text-[11px] tw:text-foreground tw:opacity-0 tw:shadow-sm tw:transition-opacity tw:group-hover/link:opacity-100">
+              {isTarget ? 'In this filter' : 'Drag onto "Applies to"'}
+            </span>
+          </div>
+        ) : null}
         {readOnly ? null : (
           <EarTabs
-            open={isSelected ? (dataOpen ? 'data' : tab) : null}
+            open={isSelected ? (dataOpen ? 'data' : (vizOpen ? tab : null)) : null}
             onOpen={(ear) => openEar(chart, ear)}
-            className={cn('tw:absolute tw:-right-[25px] tw:top-10 tw:z-10 tw:transition-opacity', isSelected ? 'tw:opacity-100' : 'tw:opacity-0 tw:group-hover:opacity-100')}
+            className={cn('tw:absolute tw:-right-[25px] tw:top-10 tw:z-10 tw:transition-opacity', isSelected ? 'tw:opacity-100' : 'dashboard-chrome tw:opacity-0 tw:group-hover:opacity-100')}
           />
         )}
       </div>
@@ -332,6 +434,7 @@ export function DashboardEditor({
   const focused = charts.find((c) => c.id === focus);
 
   return (
+    <FilterProvider charts={charts} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes}>
     <div className="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col" data-testid="dashboard-editor">
       <Prompt when={dirty} message="This dashboard has changes that are not saved. Leave anyway?" />
 
@@ -386,6 +489,9 @@ export function DashboardEditor({
               >
                 <Link2 />
               </Button>
+              <Button variant={vizOpen ? 'secondary' : 'outline'} size="icon-sm" onClick={() => setVizOpen(!vizOpen)} aria-pressed={vizOpen} aria-label="Visualizations pane" title="Visualizations pane">
+                <Paintbrush />
+              </Button>
               <Button variant={dataOpen ? 'secondary' : 'outline'} size="icon-sm" onClick={() => setDataOpen(!dataOpen)} aria-pressed={dataOpen} aria-label="Data pane" title="Data pane">
                 <Database />
               </Button>
@@ -410,7 +516,17 @@ export function DashboardEditor({
 
       <div className="tw:flex tw:min-h-0 tw:flex-1">
         {/* The canvas */}
-        <div className="dashboard-canvas tw:relative tw:min-w-0 tw:flex-1 tw:overflow-auto tw:p-3" onClick={() => setSelected(null)}>
+        <div
+          className="dashboard-canvas tw:relative tw:min-w-0 tw:flex-1 tw:overflow-auto tw:p-3"
+          onClick={() => setSelected(null)}
+          // While it scrolls, the cards passing under the pointer keep their toolbars hidden.
+          onScroll={(e) => {
+            const el = e.currentTarget;
+            el.dataset.scrolling = 'true';
+            window.clearTimeout(scrollEnd.current);
+            scrollEnd.current = window.setTimeout(() => { delete el.dataset.scrolling; }, 200);
+          }}
+        >
           {focused ? (
             <div className="tw:h-[calc(100vh-170px)] tw:min-h-80">{card(focused)}</div>
           ) : (
@@ -435,6 +551,8 @@ export function DashboardEditor({
                 onDropDragOver={(e) => {
                   // Only visuals and image files land on the grid; fields go into a visual.
                   if (e.dataTransfer?.types.includes(FIELD_DRAG)) return false;
+                  // A visual on its way to a filter: no room opens, nothing moves.
+                  if (e.dataTransfer?.types.includes(CHART_DRAG)) return false;
                   if (e.dataTransfer?.types.includes('Files')) return VISUAL_BY_ID.image.size;
                   const v = (window as any).__dashboardDragType as VisualId | undefined;
                   return v && VISUAL_BY_ID[v] ? VISUAL_BY_ID[v].size : undefined;
@@ -449,6 +567,7 @@ export function DashboardEditor({
                   }
                 }}
                 onDrop={(_layout, item, event) => {
+                  if (event.dataTransfer?.types.includes(CHART_DRAG)) return;
                   const file = event.dataTransfer?.files?.[0];
                   if (file) {
                     addImage(file, item ? { x: item.x, y: item.y } : {});
@@ -467,6 +586,7 @@ export function DashboardEditor({
 
         {readOnly ? null : (
           <>
+            {vizOpen ? (
             <VisualizationsPane
               chart={current}
               readOnly={readOnly}
@@ -478,7 +598,10 @@ export function DashboardEditor({
               kindOf={look.kind}
               titleOf={look.title}
               cubes={cubes}
+              charts={charts}
+              onClose={() => setVizOpen(false)}
             />
+            ) : null}
             {dataOpen ? (
               <DataPane cubes={cubes} error={metaError} chart={current} readOnly={readOnly} onChange={updateChart} onClose={() => setDataOpen(false)} />
             ) : null}
@@ -486,5 +609,6 @@ export function DashboardEditor({
         )}
       </div>
     </div>
+    </FilterProvider>
   );
 }
