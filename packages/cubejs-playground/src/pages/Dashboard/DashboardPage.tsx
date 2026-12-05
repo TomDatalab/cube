@@ -41,6 +41,12 @@ const clockLabel = (ts: any) => formatClock(Number(ts));
 // The ticks fall on whole minutes: HH:MM; in the last minute, every 15 s: HH:MM:SS.
 const minuteLabel = (ts: any) => formatClock(Number(ts)).slice(0, 5);
 const secondLabel = (ts: any) => formatClock(Number(ts));
+// Said where the requests would be drawn when there are none: the Monitor's own
+// polling is not counted, so a server nobody else uses has none.
+const NO_REQUESTS = 'No API requests in the window (the Monitor\'s own polling is not counted)';
+function Quiet() {
+  return <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:px-4 tw:text-center tw:text-sm" data-testid="no-requests">{NO_REQUESTS}</div>;
+}
 // The busiest routes drawn on their own over time; the others add up as one.
 const TOP_ROUTES = 5;
 // A series over time: each point is its sample (`ts`) and slides to where the
@@ -113,14 +119,17 @@ function Kpi({
   );
 }
 
-function ChartCard({ title, children, className }: { title: string; children: ReactNode; className?: string }) {
+/** `empty`, when given, is shown in place of the chart. */
+function ChartCard({
+  title, children, className, empty,
+}: { title: string; children: ReactNode; className?: string; empty?: ReactNode }) {
   return (
     <Card className={cn('tw:gap-2 tw:py-4', className)} data-testid="dashboard-chart">
       <CardHeader className="tw:px-4">
         <CardTitle className="tw:text-sm tw:font-medium">{title}</CardTitle>
       </CardHeader>
       <CardContent className="tw:h-56 tw:px-2 tw:text-muted-foreground">
-        <ResponsiveContainer width="100%" height="100%">{children as any}</ResponsiveContainer>
+        {empty || <ResponsiveContainer width="100%" height="100%">{children as any}</ResponsiveContainer>}
       </CardContent>
     </Card>
   );
@@ -238,7 +247,7 @@ export function DashboardPage() {
               <EmptyState className="tw:mt-6">The first samples arrive in a few seconds</EmptyState>
             ) : (
               <div className="tw:mt-4 tw:grid tw:grid-cols-1 tw:gap-4 tw:lg:grid-cols-2">
-                <ChartCard title="Requests per second, by status" className="tw:lg:col-span-2">
+                <ChartCard title="Requests per second, by status" className="tw:lg:col-span-2" empty={summary.requests === 0 ? <Quiet /> : null}>
                   <AreaChart
                     data={samples.map((s) => ({
                       ts: s.ts, '2xx': s.s2xx / secs, '3xx': s.s3xx / secs, '4xx': s.s4xx / secs, '5xx': s.s5xx / secs,
@@ -256,7 +265,7 @@ export function DashboardPage() {
                   </AreaChart>
                 </ChartCard>
 
-                <ChartCard title="Requests per second, by API (busiest 5)">
+                <ChartCard title="Requests per second, by API (busiest 5)" empty={byRoute.length === 0 ? <Quiet /> : null}>
                   <AreaChart data={perRoute}>
                     <CartesianGrid {...GRID} />
                     {timeAxis(domain, ticks, minutes)}
@@ -279,18 +288,14 @@ export function DashboardPage() {
                   </AreaChart>
                 </ChartCard>
 
-                <ChartCard title="Requests by API in the window">
-                  {byRoute.length ? (
-                    <BarChart data={byRoute.slice(0, 10)} layout="vertical" margin={{ left: 8, right: 16 }}>
-                      <CartesianGrid {...GRID} vertical horizontal={false} />
-                      <XAxis type="number" allowDecimals={false} {...AXIS} />
-                      <YAxis type="category" dataKey="route" width={170} {...AXIS} />
-                      <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: any) => [formatNumber(Number(v)), 'Requests']} />
-                      <Bar dataKey="count" fill={TEAL} radius={[0, 4, 4, 0]} {...EASE} animationMatchBy={matchByDataKey('route')} />
-                    </BarChart>
-                  ) : (
-                    <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-sm">No requests in the window</div>
-                  )}
+                <ChartCard title="Requests by API in the window" empty={byRoute.length === 0 ? <Quiet /> : null}>
+                  <BarChart data={byRoute.slice(0, 10)} layout="vertical" margin={{ left: 8, right: 16 }}>
+                    <CartesianGrid {...GRID} vertical horizontal={false} />
+                    <XAxis type="number" allowDecimals={false} {...AXIS} />
+                    <YAxis type="category" dataKey="route" width={170} {...AXIS} />
+                    <Tooltip contentStyle={TOOLTIP_STYLE} formatter={(v: any) => [formatNumber(Number(v)), 'Requests']} />
+                    <Bar dataKey="count" fill={TEAL} radius={[0, 4, 4, 0]} {...EASE} animationMatchBy={matchByDataKey('route')} />
+                  </BarChart>
                 </ChartCard>
 
                 <ChartCard title="Latency (p50, p95, p99)">

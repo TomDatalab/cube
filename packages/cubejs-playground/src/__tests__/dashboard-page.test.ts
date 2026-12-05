@@ -74,6 +74,17 @@ describe('DashboardPage', () => {
     expect(pressed).toEqual(['1 min']);
   });
 
+  it('says so where the requests would be drawn when there are none', async () => {
+    const quiet = { ...sample(1_000_000), s2xx: 0, requests: undefined };
+    apiFetch.mockReturnValue(respond(200, {
+      startedAt: 0, uptimeSeconds: 10, intervalSeconds: 1, samples: [quiet, { ...quiet, ts: 1_001_000 }], routes: [],
+    }));
+    await render();
+    const notes = [...host.querySelectorAll('[data-testid="no-requests"]')].map((n) => n.textContent);
+    expect(notes).toHaveLength(3);
+    expect(notes[0]).toContain("Monitor's own polling is not counted");
+  });
+
   it('switches the window', async () => {
     apiFetch.mockReturnValue(respond(200, { startedAt: 0, uptimeSeconds: 1, intervalSeconds: 5, samples: [sample(1)], routes: [] }));
     await render();
