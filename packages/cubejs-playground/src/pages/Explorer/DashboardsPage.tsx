@@ -3,7 +3,7 @@ import {
 } from 'react';
 import { useHistory, useParams } from 'react-router-dom';
 import {
-  Empty, Input, Layout, Spin,
+  Input, Layout, Spin,
 } from 'antd';
 import type { DataNode } from 'antd/lib/tree';
 import {
@@ -35,6 +35,7 @@ import {
   DASHBOARD_KIND, FORM_KIND, KindContext, ObjectKind,
 } from './objectKinds';
 import { FolderGlyph } from './fileIcons';
+import { ExplorerOverview } from './ExplorerOverview';
 import { FolderAccessDialog } from './FolderAccessDialog';
 import { useDashboardCharts } from './dashboardPreview';
 import { PanelItems, THUMBNAIL_VIEWS } from './PanelItems';
@@ -514,6 +515,23 @@ function ObjectsPageBody() {
   })).filter((o) => o.workspaces.length), [workspaces, term]);
   const wsById = useMemo(() => new Map((workspaces ?? []).map((w) => [w.id, w])), [workspaces]);
 
+  const overviewListings = useMemo(() => {
+    const out: Record<string, Loaded> = {};
+    Object.entries(listings).forEach(([ws, l]) => {
+      const ok = loaded(l);
+      if (ok) out[ws] = ok;
+    });
+    return out;
+  }, [listings]);
+  // The overview counts every workspace: their listings load while it shows.
+  const showsOverview = !id && !selectedWs;
+  useEffect(() => {
+    if (!showsOverview || !workspaces) return;
+    workspaces.forEach((w) => {
+      if (!listings[w.id]) loadListing(w.id);
+    });
+  }, [showsOverview, workspaces]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // Each loaded workspace's tree, and every row by its key.
   const trees = useMemo(() => {
     const out = new Map<string, TreeItem[]>();
@@ -839,6 +857,11 @@ function ObjectsPageBody() {
               // The panel opens the folder.
               setPanelFolder(key.slice(7));
               if (id) history.push(DASHBOARDS_PATH);
+            } else if (key.startsWith('org:')) {
+              // An organization brings the overview back.
+              setSelectedWs(null);
+              setPanelFolder(null);
+              if (id) history.push(DASHBOARDS_PATH);
             } else if (key.startsWith('ws:')) {
               const ws = key.slice(3);
               setSelectedWs(ws);
@@ -959,7 +982,18 @@ function ObjectsPageBody() {
               dragged={dragged}
             />
           ) : (
-            <Empty style={{ marginTop: 50 }} description={`Select a workspace to see its ${kind.plural}`} />
+            <ExplorerOverview
+              kind={kind}
+              workspaces={workspaces}
+              listings={overviewListings}
+              error={error}
+              onWorkspace={(w) => {
+                setSelectedWs(w.id);
+                setPanelFolder(null);
+                expand(`org:${w.organizationId}`, `ws:${w.id}`);
+              }}
+              onItem={(d) => history.push(`${DASHBOARDS_PATH}/${d.id}`)}
+            />
           )}
         </Content>
       )}
