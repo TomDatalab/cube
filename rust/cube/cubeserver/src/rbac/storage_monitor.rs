@@ -1,12 +1,12 @@
-//! The STORAGE's monitor: the embedded Apache Ozone sampled every few
-//! seconds (Recon's REST API and the Ozone Manager's Prometheus counters),
+//! The STORAGE's monitor: the embedded Apache Ozone sampled every
+//! second (Recon's REST API and the Ozone Manager's Prometheus counters),
 //! the last hour kept in memory for the Playground's Storage dashboard.
 //!
 //! | Variable | | |
 //! |---|---|---|
 //! | `CUBE_STORAGE_RECON_URL` | | Recon (`http://127.0.0.1:9888`); unset, no monitor |
 //! | `CUBE_STORAGE_OM_URL` | | the OM's HTTP address (`http://127.0.0.1:9874`), for the operation rates |
-//! | `CUBE_STORAGE_MONITOR_SECONDS` | `5` | how often it samples (5-300) |
+//! | `CUBE_STORAGE_MONITOR_SECONDS` | `1` | how often it samples (1-300) |
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,10 @@ use serde_json::Value;
 
 use super::storage::FileStore;
 
-pub const DEFAULT_SECONDS: u64 = 5;
+pub const DEFAULT_SECONDS: u64 = 1;
+/// The operation rates are taken over this span, so one request does not
+/// read as a spike when sampling every second.
+pub const RATE_SPAN: Duration = Duration::from_secs(10);
 /// How much history is kept.
 pub const WINDOW: Duration = Duration::from_secs(60 * 60);
 
@@ -41,7 +44,7 @@ impl MonitorConfig {
         let seconds = var("CUBE_STORAGE_MONITOR_SECONDS")
             .and_then(|v| v.parse::<u64>().ok())
             .unwrap_or(DEFAULT_SECONDS)
-            .clamp(5, 300);
+            .clamp(1, 300);
         Some(Self {
             recon: var("CUBE_STORAGE_RECON_URL")?,
             om: var("CUBE_STORAGE_OM_URL"),
@@ -169,7 +172,8 @@ struct State {
     samples: VecDeque<Sample>,
     /// Recon's datanodes, as last read.
     datanodes: Value,
-    last: Option<(Instant, Counters)>,
+    /// The OM counters of the last [`RATE_SPAN`], oldest first.
+    counters: VecDeque<(Instant, Counters)>,
 }
 
 #[derive(Debug)]
@@ -256,7 +260,12 @@ impl Monitor {
         let mut kept = self.state.lock().unwrap();
         if let Some(now) = counters {
             let taken = Instant::now();
-            if let Some((then, before)) = kept.last {
+            while kept.counters.len() > 1
+                && kept.counters.front().is_some_and(|(t, _)| taken.duration_since(*t) > RATE_SPAN)
+            {
+                kept.counters.pop_front();
+            }
+            if let Some(&(then, before)) = kept.counters.front() {
                 let seconds = taken.duration_since(then).as_secs_f64();
                 sample.writes_per_min = rate(now.writes, before.writes, seconds);
                 sample.reads_per_min = rate(now.reads, before.reads, seconds);
@@ -264,7 +273,7 @@ impl Monitor {
                 sample.lists_per_min = rate(now.lists, before.lists, seconds);
                 sample.failures_per_min = rate(now.failures, before.failures, seconds);
             }
-            kept.last = Some((taken, now));
+            kept.counters.push_back((taken, now));
         }
         if let Ok(v) = datanodes {
             kept.datanodes = v.get("datanodes").cloned().unwrap_or(Value::Null);

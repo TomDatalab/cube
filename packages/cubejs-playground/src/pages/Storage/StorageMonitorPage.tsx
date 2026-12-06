@@ -44,7 +44,7 @@ const TICK_MS = 15_000;
 const STREAM_PAD = 2;
 // `isAnimationActive` stays 'auto', so reduced motion turns it off.
 const streamOf = (refreshSeconds: number) => ({
-  animationDuration: Math.max(500, refreshSeconds * 1000 - 200),
+  animationDuration: Math.max(400, refreshSeconds * 1000 - 100),
   animationEasing: 'linear',
   animationMatchBy: matchByDataKey('ts'),
 } as const);
@@ -283,7 +283,7 @@ export function StorageMonitorPage() {
               <span className={cn('tw:relative tw:inline-flex tw:size-2 tw:rounded-full', error ? 'tw:bg-destructive' : stopped ? 'tw:bg-muted-foreground' : 'tw:bg-primary')} />
             </span>
             {paused ? 'Paused' : hidden ? 'Paused while hidden' : error ? 'Not receiving' : 'Live'}
-            {' · Apache Ozone, every '}
+            {' · object storage, every '}
             {refresh}
             {' s'}
             {updatedAt ? ` · updated ${formatClock(updatedAt)}` : ''}
@@ -332,7 +332,7 @@ export function StorageMonitorPage() {
                 alert={down}
                 label="Status"
                 value={down ? 'Down' : 'Up'}
-                hint={down ? (last.error || (last.s3Up === false ? 'S3 gateway not answering' : 'Not answering')) : 'Ozone and S3 gateway up'}
+                hint={down ? (last.error || (last.s3Up === false ? 'S3 gateway not answering' : 'Not answering')) : 'Storage and S3 gateway up'}
               />
               <Kpi
                 icon={<Server />}
@@ -398,7 +398,7 @@ export function StorageMonitorPage() {
                 </AreaChart>
               </ChartCard>
 
-              <ChartCard title="Ozone space (used, committed, capacity)">
+              <ChartCard title="Storage space (used, committed, capacity)">
                 <AreaChart data={samples}>
                   <defs>
                     {fade('sm-used', BLUE)}
