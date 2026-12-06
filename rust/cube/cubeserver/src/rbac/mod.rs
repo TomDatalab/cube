@@ -28,6 +28,7 @@ pub mod scope;
 pub mod secrets;
 pub mod slug;
 pub mod storage;
+pub mod storage_monitor;
 pub mod store;
 pub mod user_ids;
 pub mod default_roles;
@@ -81,6 +82,8 @@ pub struct Rbac {
     /// The STORAGE's object store, set by `main` when `CUBE_STORAGE_ENDPOINT`
     /// is (and by tests); unset, its file routes answer 503.
     pub storage: std::sync::OnceLock<Arc<dyn storage::FileStore>>,
+    /// The STORAGE's monitor, set by `main` with `CUBE_STORAGE_RECON_URL`.
+    pub storage_monitor: std::sync::OnceLock<Arc<storage_monitor::Monitor>>,
 }
 
 impl std::fmt::Debug for Rbac {
@@ -147,6 +150,7 @@ impl Rbac {
             refresh_retry: Default::default(),
             ownership_enabled: Default::default(),
             storage: Default::default(),
+            storage_monitor: Default::default(),
         };
         rbac.bootstrap_admins().await?;
         Ok(rbac)

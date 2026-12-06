@@ -14,6 +14,7 @@ import {
   FormOutlined,
   LayoutOutlined,
   LeftOutlined,
+  LineChartOutlined,
   NodeIndexOutlined,
   RightOutlined,
   SafetyOutlined,
@@ -22,7 +23,7 @@ import {
 } from '@ant-design/icons';
 import { ReactNode, useEffect, useState } from 'react';
 import { useMediaQuery } from 'react-responsive';
-import { Link } from 'react-router-dom';
+import { Link, useHistory } from 'react-router-dom';
 import styled, { css } from 'styled-components';
 
 import { useRbac } from '../../hooks';
@@ -89,6 +90,7 @@ export const NAV_PAGES: NavPage[] = [
     icon: <CloudServerOutlined />,
     section: 'storage',
     children: [
+      { path: '/storage', label: 'Monitor', icon: <LineChartOutlined />, admin: true },
       { path: '/storage/files', label: 'Files', icon: <FolderOpenOutlined /> },
     ],
   },
@@ -115,7 +117,10 @@ export function pageTrail(pathname: string): NavPage[] {
   if (!page) {
     return [];
   }
-  const child = page.children?.find((c) => within(pathname, c.path));
+  // The most specific child: /storage/files is Files, not the Monitor at /storage.
+  const child = page.children
+    ?.filter((c) => within(pathname, c.path))
+    .reduce<NavPage | undefined>((best, c) => (best && best.path.length >= c.path.length ? best : c), undefined);
   return child ? [page, child] : [page];
 }
 
@@ -323,6 +328,7 @@ type Props = {
 
 export function Sidebar({ pathname }: Props) {
   const { session, isAdmin, canModel } = useRbac();
+  const history = useHistory();
   // Below a laptop the sidebar stays collapsed, so the page keeps its width.
   const narrow = useMediaQuery({ query: '(max-width: 991px)' });
   const [chosen, setChosen] = useState(readCollapsed);
@@ -368,6 +374,22 @@ export function Sidebar({ pathname }: Props) {
     setOpen(next);
   }
 
+  // A group's pages this user sees: the admin ones only for platform admins.
+  const shown = (pages: NavPage[]) => pages.filter((p) => !p.admin || isAdmin);
+
+  // A section's divider opens and closes its pages; Storage's also takes a
+  // platform admin to its monitor (opening the group, never closing it there).
+  function onDivider(page: NavPage) {
+    if (page.section === 'storage' && isAdmin && pathname !== page.path) {
+      if (!open.has(page.path)) {
+        setOpen(new Set(open).add(page.path));
+      }
+      history.push(page.path);
+      return;
+    }
+    toggle(page.path);
+  }
+
   const link = (page: NavPage, depth = 0) => (
     <Item
       key={page.path}
@@ -409,7 +431,7 @@ export function Sidebar({ pathname }: Props) {
         </GroupButton>
         {isOpen ? (
           <div id={listId} role="group" aria-label={page.label}>
-            {page.children.map((child) => link(child, depth + 1))}
+            {shown(page.children).map((child) => link(child, depth + 1))}
           </div>
         ) : null}
       </div>
@@ -451,7 +473,7 @@ export function Sidebar({ pathname }: Props) {
                 aria-expanded={isOpen}
                 aria-controls={listId}
                 data-testid={listId}
-                onClick={() => toggle(page.path)}
+                onClick={() => onDivider(page)}
                 $collapsed={collapsed}
                 $current={trail[0] === page}
               >
@@ -463,7 +485,7 @@ export function Sidebar({ pathname }: Props) {
               </Divider>
               {isOpen ? (
                 <div id={listId} role="group" aria-label={SECTION_LABELS[page.section!]}>
-                  {(page.children ?? [page]).map((child) => link(child, 1))}
+                  {shown(page.children ?? [page]).map((child) => link(child, 1))}
                 </div>
               ) : null}
             </div>

@@ -399,6 +399,7 @@ export const SECTIONS: Section[] = [
         method: 'PATCH', path: '/v1/folders/:id/files/:name', summary: 'Rename a file and/or move it to another storage folder of the workspace', who: 'write_files on both folders', body: { name: 'report-2026.pdf', folderId: '<folder id>' },
       },
       { method: 'DELETE', path: '/v1/folders/:id/files/:name', summary: 'Delete a file', who: 'write_files on the folder' },
+      { method: 'GET', path: '/v1/storage/monitor', summary: 'The embedded Ozone over the last hour: health, capacity, containers, keys, operations per minute, S3 latency, datanodes (only the samples after since, given it)', who: 'platform admins', query: '?since=1796574761443' },
     ],
   },
   {

@@ -588,9 +588,19 @@ async fn start_rbac(
     if let Some(storage) = cubeserver::rbac::storage::S3Config::from_env()? {
         let endpoint = storage.endpoint.clone();
         let bucket = storage.bucket.clone();
-        let store = cubeserver::rbac::storage::S3FileStore::connect(storage).await?;
-        let _ = rbac.storage.set(Arc::new(store));
+        let store: Arc<dyn cubeserver::rbac::storage::FileStore> =
+            Arc::new(cubeserver::rbac::storage::S3FileStore::connect(storage).await?);
+        let _ = rbac.storage.set(store.clone());
         println!("🗄️  Storage on: bucket {bucket} at {endpoint}");
+        if let Some(config) = cubeserver::rbac::storage_monitor::MonitorConfig::from_env(&bucket) {
+            let monitor = Arc::new(cubeserver::rbac::storage_monitor::Monitor::new(config));
+            println!(
+                "📈 Storage monitor: sampling Ozone every {}s",
+                monitor.every().as_secs()
+            );
+            let _ = rbac.storage_monitor.set(monitor.clone());
+            tokio::spawn(monitor.run(Some(store)));
+        }
     }
     println!(
         "🔐 RBAC on (SpiceDB), {} platform admin(s) from CUBE_RBAC_ADMINS",

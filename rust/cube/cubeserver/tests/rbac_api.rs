@@ -10691,4 +10691,11 @@ db_test!(storage_folders_and_files_follow_roles_and_rules, |store| {
     assert_eq!(upload(&f.dora, &w2["private"].0, "d.txt", b"d").await, StatusCode::CREATED);
     let (status, _) = create_object(env, &f.dora, &f.w2, dashboard("No")).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The monitor is the platform admins': 403 for an organization owner,
+    // 503 while it is off.
+    let (status, _) = send(&env.router, Method::GET, "/cube/v1/storage/monitor", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&env.router, Method::GET, "/cube/v1/storage/monitor", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 });

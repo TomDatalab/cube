@@ -139,3 +139,84 @@ export function sortStorageRoots<T extends { name: string }>(roots: T[]): T[] {
   const rank = (n: string) => (n === 'public' ? 0 : n === 'private' ? 1 : 2);
   return [...roots].sort((a, b) => rank(a.name) - rank(b.name) || a.name.localeCompare(b.name));
 }
+
+// The Ozone monitor (`GET /v1/storage/monitor`, platform admins): the server
+// samples the object store every `refreshSeconds` and keeps an hour of samples;
+// the page asks for the ones after its last (`?since=`).
+
+export const MONITOR_KEEP_MS = 60 * 60 * 1000;
+export const MONITOR_DEFAULT_REFRESH_S = 15;
+
+/** One reading of the store; a number is null when its source did not answer (the first sample's rates too). */
+export type MonitorSample = {
+  at: number;
+  up: boolean;
+  error: string | null;
+  s3LatencyMs: number | null;
+  s3Up: boolean | null;
+  datanodes: number | null;
+  healthyDatanodes: number | null;
+  pipelines: number | null;
+  containers: number | null;
+  openContainers: number | null;
+  missingContainers: number | null;
+  underReplicated: number | null;
+  capacity: number | null;
+  used: number | null;
+  remaining: number | null;
+  committed: number | null;
+  filesystemCapacity: number | null;
+  filesystemUsed: number | null;
+  volumes: number | null;
+  buckets: number | null;
+  keys: number | null;
+  keysPendingDeletion: number | null;
+  openKeys: number | null;
+  bucketBytes: number | null;
+  bucketKeys: number | null;
+  writesPerMin: number | null;
+  readsPerMin: number | null;
+  deletesPerMin: number | null;
+  listsPerMin: number | null;
+  failuresPerMin: number | null;
+};
+
+export type MonitorDatanode = {
+  uuid: string;
+  hostname: string;
+  state: string | null;
+  opState: string | null;
+  lastHeartbeat: number | null;
+  storageReport: { capacity: number | null; used: number | null; remaining: number | null } | null;
+  containers: number | null;
+  openContainers: number | null;
+  version: string | null;
+};
+
+export type MonitorSnapshot = {
+  refreshSeconds: number;
+  samples: MonitorSample[];
+  datanodes: MonitorDatanode[];
+};
+
+export const monitorUrl = (basePath: string, since?: number | null) => `${base(basePath)}/v1/storage/monitor${since != null ? `?since=${since}` : ''}`;
+
+/** The monitor's answer, or a StorageError with the status (503: monitor off, 403: not a platform admin). */
+export async function fetchMonitor(basePath: string, since?: number | null): Promise<MonitorSnapshot> {
+  const r = await send(monitorUrl(basePath, since), 'GET');
+  if (r.status !== 200) throw failure(r);
+  return {
+    refreshSeconds: Number(r.body?.refreshSeconds) > 0 ? Number(r.body.refreshSeconds) : MONITOR_DEFAULT_REFRESH_S,
+    samples: Array.isArray(r.body?.samples) ? r.body.samples : [],
+    datanodes: Array.isArray(r.body?.datanodes) ? r.body.datanodes : [],
+  };
+}
+
+/** The kept samples plus the new ones (none twice), the last hour only; the datanodes and refresh come from `next`. */
+export function mergeMonitor(prev: MonitorSnapshot | null, next: MonitorSnapshot): MonitorSnapshot {
+  if (!prev) return next;
+  const last = prev.samples.length ? prev.samples[prev.samples.length - 1].at : -Infinity;
+  const all = [...prev.samples, ...next.samples.filter((s) => s.at > last)];
+  const newest = all.length ? all[all.length - 1].at : 0;
+  return { ...next, samples: all.filter((s) => s.at > newest - MONITOR_KEEP_MS) };
+}

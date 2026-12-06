@@ -47,6 +47,36 @@ pub(crate) fn failed(e: String) -> ApiError {
     ApiError::new(StatusCode::BAD_GATEWAY, "The storage did not answer; try again")
 }
 
+#[derive(Deserialize)]
+pub struct Since {
+    since: Option<u64>,
+}
+
+/// `GET /v1/storage/monitor[?since=<ms>]` → `{refreshSeconds, samples,
+/// datanodes}`: the embedded Ozone's health, capacity and load over the
+/// last hour (only the samples after `since`, given it), for platform
+/// admins. 503 while the monitor is off (`CUBE_STORAGE_RECON_URL`).
+pub async fn monitor(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Query(q): axum::extract::Query<Since>,
+) -> Result<Json<Value>, ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    rbac.require(&crate::rbac::platform(), "manage", user).await?;
+    let monitor = rbac.storage_monitor.get().ok_or_else(|| {
+        ApiError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The storage monitor is off (CUBE_STORAGE_RECON_URL)",
+        )
+    })?;
+    let (samples, datanodes) = monitor.snapshot(q.since);
+    Ok(Json(json!({
+        "refreshSeconds": monitor.every().as_secs(),
+        "samples": samples,
+        "datanodes": datanodes,
+    })))
+}
+
 fn files(rbac: &Rbac) -> Result<&dyn FileStore, ApiError> {
     rbac.storage.get().map(|s| s.as_ref()).ok_or_else(unavailable)
 }

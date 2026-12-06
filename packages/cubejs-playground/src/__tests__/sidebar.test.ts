@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
-import { MemoryRouter } from 'react-router-dom';
+import { MemoryRouter, Route } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { Rbac } from '../hooks/rbac';
@@ -22,9 +22,12 @@ describe('Sidebar', () => {
   let root: ReturnType<typeof createRoot>;
   let host: HTMLElement;
 
+  let at: string;
   function render(pathname = '/build') {
     act(() => root.render(
-      createElement(MemoryRouter, null, createElement(Sidebar, { pathname }))
+      createElement(MemoryRouter, { initialEntries: [pathname] },
+        createElement(Sidebar, { pathname }),
+        createElement(Route, { path: '*', render: ({ location }: any) => { at = location.pathname; return null; } }))
     ));
   }
 
@@ -112,6 +115,44 @@ describe('Sidebar', () => {
     expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/dashboards', '/explorer/forms']);
   });
 
+  const storage = () => host.querySelector('[data-testid="nav-group-storage"]') as HTMLButtonElement | null;
+  const storageLinks = () => [...host.querySelectorAll('#nav-group-storage a')].map((a) => a.getAttribute('href'));
+
+  it('takes a platform admin from the Storage divider to the monitor, opening the group', () => {
+    rbac = ADMIN;
+    render();
+
+    act(() => storage()!.click());
+
+    expect(at).toBe('/storage');
+    expect(storage()?.getAttribute('aria-expanded')).toBe('true');
+    expect(storageLinks()).toEqual(['/storage', '/storage/files']);
+  });
+
+  it('only opens and closes the Storage group for other users, without the monitor', () => {
+    rbac = USER;
+    render();
+
+    act(() => storage()!.click());
+
+    expect(at).toBe('/build');
+    expect(storage()?.getAttribute('aria-expanded')).toBe('true');
+    expect(storageLinks()).toEqual(['/storage/files']);
+    act(() => storage()!.click());
+    expect(storage()?.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('marks Monitor on /storage and Files under /storage/files', () => {
+    rbac = ADMIN;
+    render('/storage');
+    expect(host.querySelector('[aria-current="page"]')?.getAttribute('title')).toBe('Monitor');
+
+    act(() => root.unmount());
+    root = createRoot(host);
+    render('/storage/files/abc');
+    expect(host.querySelector('[aria-current="page"]')?.getAttribute('title')).toBe('Files');
+  });
+
   it('has no Data Explorer without RBAC', () => {
     rbac = NO_RBAC;
     render();
@@ -191,5 +232,8 @@ describe('pageFor', () => {
     expect(pageTrail('/api').map((p) => p.label)).toEqual(['API']);
     expect(pageTrail('/dashboard').map((p) => p.label)).toEqual(['Server Monitor']);
     expect(pageTrail('/explorer/dashboards/abc').map((p) => p.label)).toEqual(['Data Explorer', 'Dashboards']);
+    expect(pageTrail('/storage').map((p) => p.label)).toEqual(['Storage', 'Monitor']);
+    expect(pageTrail('/storage/files').map((p) => p.label)).toEqual(['Storage', 'Files']);
+    expect(pageTrail('/storage/files/f1').map((p) => p.label)).toEqual(['Storage', 'Files']);
   });
 });
