@@ -1,5 +1,5 @@
 //! Files kept somewhere else (a folder of the server, a URL, FTP, SFTP,
-//! Google Drive, OneDrive, SharePoint, Kaggle) read as tables, the engine
+//! Google Drive, OneDrive, SharePoint, Kaggle; ERP and CRM records) read as tables, the engine
 //! every file connector shares.
 //!
 //! A [`Remote`] only lists its files and downloads one; this engine keeps a
@@ -41,6 +41,8 @@ pub mod netsuite;
 pub mod odata;
 #[cfg(feature = "erp")]
 pub mod oracle_erp;
+#[cfg(feature = "erp")]
+pub mod salesforce;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

@@ -569,6 +569,119 @@ mod cloud {
         assert_eq!(count(&driver, "netsuite.customer").await, 2);
     }
 
+    #[test]
+    fn salesforce_settings_are_checked() {
+        use super::super::salesforce::{error_text, fields_of, SalesforceConfig};
+        let base = [
+            ("CUBEJS_DB_TYPE", "salesforce"),
+            ("CUBEJS_DB_SALESFORCE_URL", "https://acme.my.salesforce.com/"),
+            ("CUBEJS_DB_SALESFORCE_CLIENT_ID", "id"),
+            ("CUBEJS_DB_SALESFORCE_CLIENT_SECRET", "secret"),
+            ("CUBEJS_DB_SALESFORCE_OBJECTS", " Account, Invoice__c ,"),
+        ];
+        let config_of = |extra: &[(&str, &str)]| {
+            let mut pairs: Vec<(&str, &str)> = base.to_vec();
+            pairs.retain(|(k, _)| !extra.iter().any(|(e, _)| e == k));
+            pairs.extend_from_slice(extra);
+            let env = env(&pairs);
+            let cfg = DriverConfig::from_env_source(&env, None, false).unwrap();
+            SalesforceConfig::from_env_source(&cfg, &env)
+        };
+        let c = config_of(&[]).unwrap();
+        assert_eq!(c.url, "https://acme.my.salesforce.com");
+        assert_eq!(c.objects, ["Account", "Invoice__c"]);
+        assert_eq!((c.max_rows, c.refresh_minutes, c.api_version.as_str()), (100_000, 60, "v62.0"));
+        assert!(!format!("{c:?}").contains("secret"));
+        assert_eq!(config_of(&[("CUBEJS_DB_SALESFORCE_API_VERSION", "61.0")]).unwrap().api_version, "v61.0");
+        assert!(config_of(&[("CUBEJS_DB_SALESFORCE_API_VERSION", "v6x")]).is_err());
+        assert!(config_of(&[("CUBEJS_DB_SALESFORCE_OBJECTS", "Account;DROP")]).unwrap_err().to_string().contains("Account;DROP"));
+        assert!(config_of(&[("CUBEJS_DB_SALESFORCE_URL", "acme.my.salesforce.com")]).is_err());
+        assert!(config_of(&[("CUBEJS_DB_SALESFORCE_CLIENT_SECRET", "")]).unwrap_err().to_string().contains("CLIENT_SECRET"));
+        assert!(config_of(&[("CUBEJS_DB_SALESFORCE_MAX_ROWS", "0")]).is_err());
+
+        let describe = json!({"fields": [
+            {"name": "Id", "type": "id"}, {"name": "BillingAddress", "type": "address"},
+            {"name": "BillingCity", "type": "string"}, {"name": "Geo__c", "type": "location"},
+        ]});
+        assert_eq!(fields_of(&describe), ["Id", "BillingCity"]);
+        assert_eq!(error_text(r#"[{"message":"sObject type 'Foo' is not supported.","errorCode":"INVALID_TYPE"}]"#), "sObject type 'Foo' is not supported.");
+        assert_eq!(error_text(r#"{"error":"invalid_client","error_description":"invalid client credentials"}"#), "invalid client credentials");
+    }
+
+    #[tokio::test]
+    async fn salesforce_logs_in_describes_and_pages() {
+        let logins = Arc::new(AtomicUsize::new(0));
+        let seen = logins.clone();
+        let server = MockServer::start(move |r| {
+            match path_of(r) {
+                "/services/oauth2/token" => {
+                    let body = String::from_utf8_lossy(&r.body).to_string();
+                    if !body.contains("grant_type=client_credentials") || !body.contains("client_id=ck") || !body.contains("client_secret=cs") {
+                        return MockResponse::json(400, "application/json", json!({"error": "invalid_client", "error_description": "invalid client credentials"}));
+                    }
+                    // The first token is already expired: the connector logs in again.
+                    let n = seen.fetch_add(1, Ordering::SeqCst);
+                    ok_json(json!({"access_token": format!("tok{n}"), "instance_url": "", "token_type": "Bearer"}))
+                }
+                _ if !r.header("authorization").is_some_and(|a| a.starts_with("Bearer tok") && a != "Bearer tok0") => {
+                    MockResponse::json(401, "application/json", json!([{"message": "Session expired or invalid", "errorCode": "INVALID_SESSION_ID"}]))
+                }
+                "/services/data/v62.0/sobjects/Account/describe" => ok_json(json!({"fields": [
+                    {"name": "Id", "type": "id"}, {"name": "Name", "type": "string"},
+                    {"name": "BillingAddress", "type": "address"}, {"name": "AnnualRevenue", "type": "currency"},
+                ]})),
+                "/services/data/v62.0/query" => {
+                    assert_eq!(query_of(r), "q=SELECT Id,Name,AnnualRevenue FROM Account LIMIT 100000");
+                    ok_json(json!({"totalSize": 3, "done": false, "nextRecordsUrl": "/services/data/v62.0/query/01g-2000", "records": [
+                        {"attributes": {"type": "Account"}, "Id": "001A", "Name": "ACME", "AnnualRevenue": 10.5},
+                        {"attributes": {"type": "Account"}, "Id": "001B", "Name": "Globex", "AnnualRevenue": null},
+                    ]}))
+                }
+                "/services/data/v62.0/query/01g-2000" => ok_json(json!({"totalSize": 3, "done": true, "records": [
+                    {"attributes": {"type": "Account"}, "Id": "001C", "Name": "Initech", "AnnualRevenue": 7},
+                ]})),
+                "/services/data/v62.0/sobjects/Nope__c/describe" => {
+                    MockResponse::json(404, "application/json", json!([{"message": "The requested resource does not exist", "errorCode": "NOT_FOUND"}]))
+                }
+                other => MockResponse::json(404, "application/json", json!([{"message": other}])),
+            }
+        })
+        .await;
+        let cache = scratch("sf-cache");
+        let cache_dir = cache.display().to_string();
+        let settings = |objects: &'static str, secret: &'static str| {
+            env(&[
+                ("CUBEJS_DB_TYPE", "salesforce"),
+                ("CUBEJS_DB_SALESFORCE_URL", &server.endpoint),
+                ("CUBEJS_DB_SALESFORCE_CLIENT_ID", "ck"),
+                ("CUBEJS_DB_SALESFORCE_CLIENT_SECRET", secret),
+                ("CUBEJS_DB_SALESFORCE_OBJECTS", objects),
+                ("CUBEJS_API_CACHE_DIR", &cache_dir),
+            ])
+        };
+        let remote_of = |env: &HashMap<String, String>| {
+            let cfg = DriverConfig::from_env_source(env, None, false).unwrap();
+            super::super::salesforce::SalesforceRemote::new(super::super::salesforce::SalesforceConfig::from_env_source(&cfg, env).unwrap())
+        };
+        let env_ok = settings("Account", "cs");
+        let driver = build(&env_ok, "salesforce", Layout::Files, remote_of(&env_ok));
+        assert_eq!(tables(&driver, "salesforce").await, ["account"]);
+        assert_eq!(count(&driver, "salesforce.account").await, 3);
+        assert_eq!(logins.load(Ordering::SeqCst), 2);
+        let names = driver.query("SELECT Name FROM salesforce.account ORDER BY Id", &[], &QueryOptions::default()).await.unwrap();
+        assert_eq!(names.rows.iter().map(|r| r[0].as_str().unwrap_or_default().to_string()).collect::<Vec<_>>(), ["ACME", "Globex", "Initech"]);
+
+        let env_bad = settings("Account", "wrong");
+        let err = remote_of(&env_bad).list().await.unwrap_err().to_string();
+        assert!(err.contains("invalid client credentials"), "{err}");
+
+        let env_missing = settings("Nope__c", "cs");
+        let remote = remote_of(&env_missing);
+        let files = remote.list().await.unwrap();
+        let err = remote.download(&files[0]).await.unwrap_err().to_string();
+        assert!(err.contains("Nope__c") && err.contains("does not exist"), "{err}");
+    }
+
     #[tokio::test]
     async fn kaggle_lists_a_dataset_and_unzips_a_file() {
         let zipped = {

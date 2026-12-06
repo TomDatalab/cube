@@ -33,6 +33,7 @@ import logoKaggle from '../img/db/kaggle.svg';
 import logoHuggingface from '../img/db/huggingface.svg';
 import logoTeradata from '../img/db/teradata.svg';
 import logoSap from '../img/db/sap.svg';
+import logoSalesforce from '../img/db/salesforce.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
@@ -595,6 +596,26 @@ NetSuite records through SuiteQL, each table read whole, with token-based authen
       { env: 'CUBEJS_DB_NETSUITE_TABLES', title: 'Tables (customer, transaction, item…)' },
       { env: 'CUBEJS_DB_NETSUITE_MAX_ROWS', title: 'Rows per table (100000)' },
       { env: 'CUBEJS_DB_NETSUITE_REFRESH_MINUTES', title: 'Refresh every N minutes (60)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Salesforce',
+        driver: 'salesforce',
+        logo: logoSalesforce,
+        instructions: `
+Salesforce objects (Account, Contact, Opportunity, custom <code>__c</code> objects…), each a table with every field read through SOQL. Login is OAuth client credentials: a Connected App with the client credentials flow enabled and a Run As user, whose access is what is read.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_SALESFORCE_URL', title: 'My Domain URL (https://acme.my.salesforce.com)' },
+      { env: 'CUBEJS_DB_SALESFORCE_CLIENT_ID', title: 'Consumer key' },
+      { env: 'CUBEJS_DB_SALESFORCE_CLIENT_SECRET', title: 'Consumer secret' },
+      { env: 'CUBEJS_DB_SALESFORCE_OBJECTS', title: 'Objects (Account, Contact, Opportunity…)' },
+      { env: 'CUBEJS_DB_SALESFORCE_MAX_ROWS', title: 'Rows per object (100000)' },
+      { env: 'CUBEJS_DB_SALESFORCE_REFRESH_MINUTES', title: 'Refresh every N minutes (60)' },
     ],
   },
   {

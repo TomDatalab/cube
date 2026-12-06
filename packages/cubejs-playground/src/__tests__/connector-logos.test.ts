@@ -10,7 +10,7 @@ const CONNECTORS = [
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
   'threads', 'whatsapp', 'pinterest', 'microsoftads', 'sofiadb', 's3', 'ozone', 'azurestorage', 'ceph', 'criteo',
-  'excel', 'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'gdrive', 'gdrivefolders', 'gsheets', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders', 'kaggle', 'huggingface', 'hana', 'sap_s4hana', 'sap_extractors', 'oracle_erp', 'netsuite', 'sybase', 'sybaseiq', 'teradata',
+  'excel', 'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'gdrive', 'gdrivefolders', 'gsheets', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders', 'kaggle', 'huggingface', 'hana', 'sap_s4hana', 'sap_extractors', 'oracle_erp', 'netsuite', 'salesforce', 'sybase', 'sybaseiq', 'teradata',
 ];
 
 describe('connector logos', () => {
@@ -40,6 +40,8 @@ describe('connector logos', () => {
     expect(envs('sharepoint')).toContain('CUBEJS_DB_SHAREPOINT_SITE_URL');
     expect(envs('hana')).toEqual(expect.arrayContaining(['CUBEJS_DB_HOST', 'CUBEJS_DB_HANA_SCHEMA', 'CUBEJS_DB_SSL']));
     expect(envs('netsuite')).toContain('CUBEJS_DB_NETSUITE_TOKEN_SECRET');
+    expect(envs('salesforce')).toEqual(expect.arrayContaining(['CUBEJS_DB_SALESFORCE_URL', 'CUBEJS_DB_SALESFORCE_CLIENT_ID', 'CUBEJS_DB_SALESFORCE_CLIENT_SECRET', 'CUBEJS_DB_SALESFORCE_OBJECTS']));
+    expect(db('salesforce').logo).toContain('salesforce');
     expect(envs('sap_extractors')).toContain('CUBEJS_DB_SAP_URL');
     expect(envs('sybaseiq')).toEqual(envs('sybase'));
     expect(envs('teradata')).toContain('CUBEJS_DB_TERADATA_SYSTEM');

@@ -85,6 +85,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "sap_extractors",
     "oracle_erp",
     "netsuite",
+    // Salesforce objects through SOQL (`files::salesforce`).
+    "salesforce",
     // An Azure Storage Account's containers and file shares, listed only
     // (`azure_storage`).
     "azurestorage",
@@ -237,6 +239,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "oracle_erp",
     #[cfg(feature = "erp")]
     "netsuite",
+    #[cfg(feature = "erp")]
+    "salesforce",
     #[cfg(feature = "ga4")]
     "ga4",
     #[cfg(feature = "youtube")]
@@ -546,6 +550,11 @@ impl DriverFactory {
                 let remote = crate::files::netsuite::NetSuiteRemote::new(crate::files::netsuite::NetSuiteConfig::from_env_source(&config, env)?);
                 files_driver(config, remote, "netsuite", db_type, env)
             }
+            #[cfg(feature = "erp")]
+            "salesforce" => {
+                let remote = crate::files::salesforce::SalesforceRemote::new(crate::files::salesforce::SalesforceConfig::from_env_source(&config, env)?);
+                files_driver(config, remote, "salesforce", db_type, env)
+            }
             #[cfg(feature = "huggingface")]
             "huggingface" => {
                 let remote = crate::files::huggingface::HfRemote::new(crate::files::huggingface::HfConfig::from_env_source(&config, env)?);
@@ -794,6 +803,7 @@ mod tests {
         ("sap_extractors", "CUBEJS_DB_SAP_URL"),
         ("oracle_erp", "CUBEJS_DB_ORACLE_ERP_URL"),
         ("netsuite", "CUBEJS_DB_NETSUITE_ACCOUNT"),
+        ("salesforce", "CUBEJS_DB_SALESFORCE_URL"),
         ("gbp", "CUBEJS_DB_GBP_CLIENT_ID"),
         ("threads", "CUBEJS_DB_THREADS_ACCESS_TOKEN"),
         ("whatsapp", "CUBEJS_DB_WHATSAPP_ACCESS_TOKEN"),

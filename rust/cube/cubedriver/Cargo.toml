@@ -159,7 +159,7 @@ msgraph = ["files"]
 kaggle = ["files"]
 huggingface = ["files"]
 hana = ["dep:hdbconnect_async"]
-# SAP S/4HANA and extractors (OData), Oracle ERP Cloud (REST), NetSuite (SuiteQL)
+# SAP S/4HANA and extractors (OData), Oracle ERP Cloud (REST), NetSuite (SuiteQL), Salesforce (SOQL)
 erp = ["files", "dep:hmac"]
 # SAP ASE and SAP IQ (Sybase) over TDS 5.0, pure Rust
 sybase = []
