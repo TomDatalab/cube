@@ -6,7 +6,6 @@ use axum::response::IntoResponse;
 use axum::routing::{get, get_service};
 use axum::Router;
 use tower_http::cors::{Any, CorsLayer};
-use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::config::ServerConfig;
@@ -499,10 +498,41 @@ pub fn build_app(state: AppState) -> Router {
     };
 
     router
-        .layer(RequestBodyLimitLayer::new(max_request_size))
+        .layer(axum::middleware::from_fn_with_state(
+            (max_request_size, crate::rbac::storage::max_upload()),
+            body_limit,
+        ))
         .layer(axum::middleware::from_fn(handlers::metrics::record))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Caps a request's body at `max_request_size`, or at the STORAGE's upload
+/// limit for a file upload (`PUT …/v1/folders/{id}/files/{name}`): 413 when
+/// its `Content-Length` is larger, and a body read past the limit fails.
+async fn body_limit(
+    axum::extract::State((max, upload)): axum::extract::State<(usize, usize)>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let limit = if request.method() == axum::http::Method::PUT
+        && crate::rbac::storage::is_file_path(request.uri().path())
+    {
+        upload
+    } else {
+        max
+    };
+    let declared = request
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let (parts, body) = request.into_parts();
+    let body = axum::body::Body::new(http_body_util::Limited::new(body, limit));
+    next.run(Request::from_parts(parts, body)).await
 }
 
 async fn not_found(req: Request) -> ApiError {

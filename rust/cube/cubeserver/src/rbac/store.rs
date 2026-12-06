@@ -164,12 +164,17 @@ pub const DEFAULT_ROLES: [(&str, &[&str]); 3] = [
             "read_objects",
             "write_objects",
             "write_data",
+            "read_files",
+            "write_files",
             "execute",
             "manage",
         ],
     ),
-    ("editor", &["view", "query", "read_objects", "write_objects", "write_data"]),
-    ("viewer", &["view", "query", "read_objects"]),
+    (
+        "editor",
+        &["view", "query", "read_objects", "write_objects", "write_data", "read_files", "write_files"],
+    ),
+    ("viewer", &["view", "query", "read_objects", "read_files"]),
 ];
 
 /// A role with the number of rules that use it.

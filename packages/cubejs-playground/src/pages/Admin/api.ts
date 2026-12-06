@@ -54,7 +54,8 @@ export const memberName = (m: { user: string; username: string | null }) => m.us
 
 // The workspace permissions an organization's role can grant, in order.
 export const PERMISSIONS = [
-  'view', 'query', 'read_objects', 'write_objects', 'write_data', 'execute', 'manage',
+  'view', 'query', 'read_objects', 'write_objects', 'write_data', 'read_files', 'write_files',
+  'execute', 'manage',
 ] as const;
 export type Permission = typeof PERMISSIONS[number];
 
@@ -64,18 +65,22 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   read_objects: 'Read objects',
   write_objects: 'Write objects',
   write_data: 'Write data (forms)',
+  read_files: 'Read files (storage)',
+  write_files: 'Write files (storage)',
   execute: 'Execute',
   manage: 'Manage (members, rules, the workspace)',
 };
 
 // What a permission implies, as the server adds it: `manage` implies all,
-// `write_objects` implies `read_objects`, any implies `view`.
+// `write_objects` implies `read_objects`, `write_files` implies `read_files`,
+// any implies `view`.
 export function withImplied(chosen: readonly string[]): Permission[] {
   const has = (p: string) => chosen.includes(p);
   const manage = has('manage');
   return PERMISSIONS.filter((p) => {
     if (p === 'view') return chosen.length > 0;
     if (p === 'read_objects') return manage || has('read_objects') || has('write_objects');
+    if (p === 'read_files') return manage || has('read_files') || has('write_files');
     return manage || has(p);
   });
 }

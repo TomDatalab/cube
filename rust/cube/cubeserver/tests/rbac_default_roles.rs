@@ -5,7 +5,7 @@
 mod support;
 
 use cubeserver::rbac::authz::{Authz, ObjectRef, Relationship, RelationshipFilter};
-use cubeserver::rbac::default_roles::{grant_write_data, migrate_default_roles, MARKER};
+use cubeserver::rbac::default_roles::{grant_files, grant_write_data, migrate_default_roles, MARKER};
 use cubeserver::rbac::fake::FakeAuthz;
 use cubeserver::rbac::store::{NewUser, RuleRole, Store};
 use support::TestDb;
@@ -239,7 +239,7 @@ db_test!(existing_owner_and_editor_roles_gain_write_data_once, |store| {
     let editor = store.default_role(org, "editor").await.unwrap().unwrap();
     assert_eq!(
         editor.permissions,
-        ["view", "query", "read_objects", "write_objects", "write_data"]
+        ["view", "query", "read_objects", "write_objects", "write_data", "read_files", "write_files"]
     );
     let viewer = store.default_role(org, "viewer").await.unwrap().unwrap();
     assert!(!viewer.permissions.contains(&"write_data".to_string()));
@@ -249,4 +249,41 @@ db_test!(existing_owner_and_editor_roles_gain_write_data_once, |store| {
         .await
         .unwrap();
     assert_eq!(grant_write_data(&store, &authz).await.unwrap(), 0);
+});
+
+db_test!(existing_default_roles_gain_the_storage_permissions_once, |store| {
+    let authz = FakeAuthz::new();
+    let (org, ws, _) = old_rule(&store, &authz, "viewer").await;
+    migrate_default_roles(&store, &authz).await.unwrap();
+    // As an organization seeded before the STORAGE existed.
+    for key in ["owner", "editor", "viewer"] {
+        let role = store.default_role(org, key).await.unwrap().unwrap();
+        let without: Vec<String> =
+            role.permissions.iter().filter(|p| !p.ends_with("_files")).cloned().collect();
+        store
+            .update_role(role.id, &role.name, &without, &role.restrictions)
+            .await
+            .unwrap();
+        for relation in ["can_read_files", "can_write_files"] {
+            authz
+                .delete(&[Relationship {
+                    resource: ObjectRef::new("role", role.id.to_string()),
+                    relation,
+                    subject: ObjectRef::new("user", "*"),
+                }])
+                .await
+                .unwrap();
+        }
+    }
+    assert!(!can(&authz, ws, "read_files").await);
+
+    assert_eq!(grant_files(&store, &authz).await.unwrap(), 3);
+    assert!(can(&authz, ws, "read_files").await, "the viewer rule reads files");
+    assert!(!can(&authz, ws, "write_files").await, "but does not write them");
+    let viewer = store.default_role(org, "viewer").await.unwrap().unwrap();
+    assert_eq!(viewer.permissions, ["view", "query", "read_objects", "read_files"]);
+    let owner = store.default_role(org, "owner").await.unwrap().unwrap();
+    assert!(owner.permissions.contains(&"write_files".to_string()));
+    // Once.
+    assert_eq!(grant_files(&store, &authz).await.unwrap(), 0);
 });

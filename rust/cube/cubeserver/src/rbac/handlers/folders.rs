@@ -28,6 +28,7 @@ use super::workspaces::{visible_workspace, workspace_ref};
 use super::{body, caller, resource_id, resource_name, store_error};
 use crate::app::AppState;
 use crate::error::ApiError;
+use crate::rbac::storage;
 use crate::rbac::store::{Folder, StoreError, StoreTx};
 use crate::rbac::{authz_error, ObjectRef, Rbac, Relationship, RelationshipFilter, Update};
 use crate::services::RequestContext;
@@ -57,6 +58,16 @@ pub struct FolderPatch {
     restricted: Option<bool>,
 }
 
+/// The folder permission `permission` (`read`, `write`, `manage`) is for a
+/// folder of `kind`: a storage folder's are `read_files` and `write_files`.
+pub(crate) fn permission_of(kind: &str, permission: &'static str) -> &'static str {
+    match (kind == storage::KIND, permission) {
+        (true, "read") => "read_files",
+        (true, "write") => "write_files",
+        _ => permission,
+    }
+}
+
 pub(crate) fn folder_ref(id: Uuid) -> ObjectRef {
     ObjectRef::new("folder", id.to_string())
 }
@@ -83,7 +94,12 @@ pub(crate) fn placement(folder: &Folder) -> Vec<Relationship> {
         rels.push(match folder.parent_id {
             None => Relationship {
                 resource: folder_ref(folder.id),
-                relation: "inherit_workspace",
+                // A storage folder inherits the workspace's files, not its objects.
+                relation: if folder.kind == storage::KIND {
+                    "inherit_workspace_files"
+                } else {
+                    "inherit_workspace"
+                },
                 subject: workspace_ref(folder.workspace_id),
             },
             Some(parent) => Relationship {
@@ -119,16 +135,23 @@ pub(crate) fn changes(old: &[Relationship], new: &[Relationship]) -> Vec<Update>
 pub(crate) async fn visible_folder(
     rbac: &Rbac,
     id: Uuid,
-    permission: &str,
+    permission: &'static str,
     user: &str,
 ) -> Result<Folder, ApiError> {
-    rbac.require_visible(&folder_ref(id), "read", permission, user)
-        .await?;
-    rbac.store
+    let folder = rbac
+        .store
         .folder(id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?
-        .ok_or_else(not_found)
+        .ok_or_else(not_found)?;
+    rbac.require_visible(
+        &folder_ref(id),
+        permission_of(&folder.kind, "read"),
+        permission_of(&folder.kind, permission),
+        user,
+    )
+    .await?;
+    Ok(folder)
 }
 
 /// The folder a request body names (`field`) as a place in workspace `ws`:
@@ -139,7 +162,7 @@ pub(crate) async fn folder_in(
     id: &str,
     field: &str,
     ws: Uuid,
-    permission: &str,
+    permission: &'static str,
     user: &str,
 ) -> Result<Folder, ApiError> {
     let folder = visible_folder(rbac, body_folder_id(id, field)?, permission, user).await?;
@@ -172,7 +195,7 @@ fn view(folder: &Folder, can_write: bool, can_manage: bool) -> Value {
 async fn checked_view(rbac: &Rbac, folder: &Folder, user: &str) -> Result<Value, ApiError> {
     let folder_ref = folder_ref(folder.id);
     let (can_write, can_manage) = futures::try_join!(
-        rbac.authz.check(&folder_ref, "write", user),
+        rbac.authz.check(&folder_ref, permission_of(&folder.kind, "write"), user),
         rbac.authz.check(&folder_ref, "manage", user),
     )
     .map_err(authz_error)?;
@@ -192,7 +215,8 @@ async fn lookup(rbac: &Rbac, permission: &str, user: &str) -> Result<HashSet<Str
 
 /// `GET /v1/workspaces/{id}/folders[?kind=]` → `{folders: [...]}`: `view`
 /// on the workspace. Only the folders the caller reads (of `kind`, given
-/// one); one whose parent they do not read keeps its `parentId`.
+/// one; without it, all but the STORAGE's); one whose parent they do not
+/// read keeps its `parentId`.
 pub async fn list(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -206,24 +230,44 @@ pub async fn list(
         .folders_of_workspace(ws.id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
-    if let Some(kind) = params.kind.as_deref() {
-        let kind = object_type(kind)?;
-        folders.retain(|f| f.kind == kind);
+    match params.kind.as_deref() {
+        Some(kind) => {
+            let kind = object_type(kind)?;
+            folders.retain(|f| f.kind == kind);
+        }
+        // The STORAGE's folders only when asked for (`?kind=storage`).
+        None => folders.retain(|f| f.kind != storage::KIND),
     }
     if folders.is_empty() {
         return Ok(Json(json!({ "folders": [] })));
     }
-    let (read, write, manage) = futures::try_join!(
-        lookup(rbac, "read", user),
-        lookup(rbac, "write", user),
+    let files = folders.iter().any(|f| f.kind == storage::KIND);
+    let objects = folders.iter().any(|f| f.kind != storage::KIND);
+    let some = |wanted: bool, permission: &'static str| async move {
+        if wanted {
+            lookup(rbac, permission, user).await
+        } else {
+            Ok(HashSet::new())
+        }
+    };
+    let (read, write, read_files, write_files, manage) = futures::try_join!(
+        some(objects, "read"),
+        some(objects, "write"),
+        some(files, "read_files"),
+        some(files, "write_files"),
         lookup(rbac, "manage", user),
     )?;
     let folders: Vec<Value> = folders
         .iter()
-        .filter(|f| read.contains(&f.id.to_string()))
-        .map(|f| {
+        .filter_map(|f| {
             let id = f.id.to_string();
-            view(f, write.contains(&id), manage.contains(&id))
+            let (read, write) = if f.kind == storage::KIND {
+                (&read_files, &write_files)
+            } else {
+                (&read, &write)
+            };
+            read.contains(&id)
+                .then(|| view(f, write.contains(&id), manage.contains(&id)))
         })
         .collect();
     Ok(Json(json!({ "folders": folders })))
@@ -325,9 +369,19 @@ pub async fn create(
         .transpose()?;
     let over = match parent {
         Some(parent) => {
-            rbac.require_visible(&folder_ref(parent), "read", "write", user)
-                .await?;
+            rbac.require_visible(
+                &folder_ref(parent),
+                permission_of(&kind, "read"),
+                permission_of(&kind, "write"),
+                user,
+            )
+            .await?;
             folder_ref(parent)
+        }
+        None if kind == storage::KIND => {
+            return Err(ApiError::bad_request(
+                "A storage folder goes inside the workspace's public or private folder",
+            ));
         }
         None => {
             rbac.require(&workspace_ref(ws.id), "write_objects", user)
@@ -427,8 +481,15 @@ pub async fn update(
     let name = new_name.unwrap_or_else(|| folder.name.clone());
     let restricted = patch.restricted.unwrap_or(folder.restricted);
     let parent = new_parent.unwrap_or(folder.parent_id);
+    let changes_anything =
+        name != folder.name || restricted != folder.restricted || parent != folder.parent_id;
+    if storage::is_root(&folder) && changes_anything {
+        return Err(ApiError::bad_request(
+            "The workspace's public and private folders cannot be renamed, moved or restricted",
+        ));
+    }
     if name != folder.name {
-        rbac.require(&target, "write", user).await?;
+        rbac.require(&target, permission_of(&folder.kind, "write"), user).await?;
     }
     if restricted != folder.restricted {
         rbac.require(&target, "manage", user).await?;
@@ -442,8 +503,13 @@ pub async fn update(
                         "A folder cannot move into itself or a folder inside it",
                     ));
                 }
-                rbac.require_visible(&folder_ref(parent), "read", "write", user)
-                    .await?;
+                rbac.require_visible(
+                    &folder_ref(parent),
+                    permission_of(&folder.kind, "read"),
+                    permission_of(&folder.kind, "write"),
+                    user,
+                )
+                .await?;
                 let above = locked_folder(&tx, &folders, parent).await?;
                 if above.kind != folder.kind {
                     return Err(ApiError::bad_request(format!(
@@ -452,6 +518,11 @@ pub async fn update(
                     )));
                 }
                 depth(&folders, parent)
+            }
+            None if folder.kind == storage::KIND => {
+                return Err(ApiError::bad_request(
+                    "A storage folder goes inside the workspace's public or private folder",
+                ));
             }
             None => {
                 rbac.require(&workspace_ref(folder.workspace_id), "write_objects", user)
@@ -514,6 +585,19 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let folder = visible_folder(rbac, resource_id(&id, "folder")?, "manage", user).await?;
+    if storage::is_root(&folder) {
+        return Err(ApiError::bad_request(
+            "The workspace's public and private folders cannot be deleted",
+        ));
+    }
+    if folder.kind == storage::KIND {
+        // Its files are in the object store, not in a table the delete sees.
+        let files = rbac.storage.get().ok_or_else(super::storage::unavailable)?;
+        let prefix = storage::folder_prefix(folder.workspace_id, folder.id);
+        if files.any_under(&prefix).await.map_err(super::storage::failed)? {
+            return Err(ApiError::new(StatusCode::CONFLICT, "The folder is not empty"));
+        }
+    }
     let ws = rbac
         .store
         .workspace(folder.workspace_id)

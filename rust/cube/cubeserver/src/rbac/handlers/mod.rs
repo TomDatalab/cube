@@ -4,6 +4,7 @@ pub mod auth;
 pub mod connections;
 pub mod cube_models;
 pub mod folders;
+pub mod storage;
 pub mod groups;
 pub mod model;
 pub mod forms;
@@ -176,6 +177,14 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
         .route(
             &format!("{base}/v1/folders/:id"),
             patch(folders::update).delete(folders::delete),
+        )
+        .route(&format!("{base}/v1/folders/:id/files"), get(storage::list))
+        .route(
+            &format!("{base}/v1/folders/:id/files/:name"),
+            get(storage::get)
+                .put(storage::put)
+                .patch(storage::update)
+                .delete(storage::delete),
         )
         .route(
             &format!("{base}/v1/organizations/:id/model"),

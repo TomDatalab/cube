@@ -387,6 +387,21 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
+    key: 'storage',
+    title: 'Storage',
+    description: 'Files of a workspace, kept in the embedded Apache Ozone. Every workspace has a public folder (whoever views the organization reads it) and a private one (the workspace only); '
+      + 'their subfolders are folders of kind storage (the Folders endpoints, ?kind=storage), reached through the roles\' read_files and write_files and the workspace\'s or folder\'s rules.',
+    endpoints: [
+      { method: 'GET', path: '/v1/folders/:id/files', summary: 'The files of a storage folder: name, size, modified', who: 'read_files on the folder' },
+      { method: 'PUT', path: '/v1/folders/:id/files/:name', summary: 'Upload a file (the raw bytes as the body; its Content-Type is kept), replacing one of the same name', who: 'write_files on the folder' },
+      { method: 'GET', path: '/v1/folders/:id/files/:name', summary: 'Download a file', who: 'read_files on the folder' },
+      {
+        method: 'PATCH', path: '/v1/folders/:id/files/:name', summary: 'Rename a file and/or move it to another storage folder of the workspace', who: 'write_files on both folders', body: { name: 'report-2026.pdf', folderId: '<folder id>' },
+      },
+      { method: 'DELETE', path: '/v1/folders/:id/files/:name', summary: 'Delete a file', who: 'write_files on the folder' },
+    ],
+  },
+  {
     key: 'system',
     title: 'System',
     description: 'Health checks and the request context.',

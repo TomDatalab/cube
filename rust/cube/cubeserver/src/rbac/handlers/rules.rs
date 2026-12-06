@@ -325,15 +325,21 @@ pub(crate) async fn rule_listing(rbac: &Rbac, rule: Rule, ws: &Workspace) -> Res
 }
 
 /// The ids of the folders `user` reads: the folder rules they may see.
+/// Storage folders are read through `read_files`.
 pub(crate) async fn readable_folders(rbac: &Rbac, user: &str) -> Result<Vec<Uuid>, ApiError> {
-    Ok(rbac
-        .authz
-        .lookup_resources("folder", "read", user)
-        .await
-        .map_err(authz_error)?
+    let (objects, files) = futures::try_join!(
+        rbac.authz.lookup_resources("folder", "read", user),
+        rbac.authz.lookup_resources("folder", "read_files", user),
+    )
+    .map_err(authz_error)?;
+    let mut ids: Vec<Uuid> = objects
         .iter()
+        .chain(files.iter())
         .filter_map(|id| id.parse().ok())
-        .collect())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// The rule in the path and its workspace, after `permission` is checked on
@@ -343,7 +349,7 @@ pub(crate) async fn readable_folders(rbac: &Rbac, user: &str) -> Result<Vec<Uuid
 pub(crate) async fn visible_rule(
     rbac: &Rbac,
     id: &str,
-    permission: &str,
+    permission: &'static str,
     user: &str,
 ) -> Result<(Rule, Workspace), ApiError> {
     let id = resource_id(id, "rule")?;

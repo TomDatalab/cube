@@ -55,6 +55,13 @@ fn definition(kind: &str, name: &str) -> Option<Vec<Term>> {
         ("workspace", "write_objects") => vec![Arrow("rule", "write_objects"), Rel("edit")],
         ("workspace", "write_data") => vec![Arrow("rule", "write_data"), Rel("edit")],
         ("workspace", "execute") => vec![Arrow("rule", "execute"), Rel("manage")],
+        ("workspace", "read_files") => vec![
+            Rel("viewer"),
+            Arrow("viewer_rule", "members"),
+            Arrow("rule", "read_files"),
+            Rel("edit"),
+        ],
+        ("workspace", "write_files") => vec![Arrow("rule", "write_files"), Rel("edit")],
         ("rule", "members") => vec![Rel("member"), Arrow("group", "member")],
         ("rule", "view") => vec![All(vec![Rel("members"), Arrow("role", "can_view")])],
         ("rule", "query") => vec![All(vec![Rel("members"), Arrow("role", "can_query")])],
@@ -67,6 +74,10 @@ fn definition(kind: &str, name: &str) -> Option<Vec<Term>> {
         ("rule", "write_data") => vec![All(vec![Rel("members"), Arrow("role", "can_write_data")])],
         ("rule", "execute") => vec![All(vec![Rel("members"), Arrow("role", "can_execute")])],
         ("rule", "manage") => vec![All(vec![Rel("members"), Arrow("role", "can_manage")])],
+        ("rule", "read_files") => vec![All(vec![Rel("members"), Arrow("role", "can_read_files")])],
+        ("rule", "write_files") => {
+            vec![All(vec![Rel("members"), Arrow("role", "can_write_files")])]
+        }
         ("connection", "manage") => vec![Arrow("organization", "admin")],
         ("connection", "query") => vec![Arrow("workspace", "query"), Rel("manage")],
         ("folder", "manage") => vec![
@@ -85,6 +96,19 @@ fn definition(kind: &str, name: &str) -> Option<Vec<Term>> {
             Arrow("inherit_folder", "read"),
             Arrow("rule", "read_objects"),
             Rel("write"),
+        ],
+        ("folder", "write_files") => vec![
+            Arrow("inherit_workspace_files", "write_files"),
+            Arrow("inherit_folder", "write_files"),
+            Arrow("rule", "write_files"),
+            Rel("manage"),
+        ],
+        ("folder", "read_files") => vec![
+            Arrow("organization", "view"),
+            Arrow("inherit_workspace_files", "read_files"),
+            Arrow("inherit_folder", "read_files"),
+            Arrow("rule", "read_files"),
+            Rel("write_files"),
         ],
         ("object", "read") => vec![
             Arrow("workspace", "read_objects"),

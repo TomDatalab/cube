@@ -25,9 +25,20 @@ const WS_OWNER: &[&str] = &[
     "read objects",
     "write objects",
     "write data",
+    "read files",
+    "write files",
 ];
-const WS_EDITOR: &[&str] = &["edit", "view", "query", "read objects", "write objects", "write data"];
-const WS_VIEWER: &[&str] = &["view", "query", "read objects"];
+const WS_EDITOR: &[&str] = &[
+    "edit",
+    "view",
+    "query",
+    "read objects",
+    "write objects",
+    "write data",
+    "read files",
+    "write files",
+];
+const WS_VIEWER: &[&str] = &["view", "query", "read objects", "read files"];
 
 /// `(filters: orders.region = region; blocks: orders.margin)`: what a role
 /// hides, a filter reading `member = attribute`, `member != [v1, v2]` for
@@ -80,6 +91,8 @@ fn role_perms(permissions: &[String]) -> Vec<&'static str> {
             "read_objects" => Some("read objects"),
             "write_objects" => Some("write objects"),
             "write_data" => Some("write data"),
+            "read_files" => Some("read files"),
+            "write_files" => Some("write files"),
             "execute" => Some("execute"),
             _ => None,
         })
@@ -1226,7 +1239,7 @@ mod tests {
     fn a_viewer_can_view_query_and_read_objects() {
         let g = build(&input(vec![rel("workspace", W, "viewer")]));
         let id = format!("workspace:{W}");
-        assert_eq!(perms(&g, &id), ["view", "query", "read objects"]);
+        assert_eq!(perms(&g, &id), ["view", "query", "read objects", "read files"]);
         let r = &grant(&g, &id, "query").unwrap().reasons;
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].text, "viewer");
@@ -1243,7 +1256,7 @@ mod tests {
     fn an_organization_owner_manages_every_workspace_of_it() {
         let g = build(&input(vec![rel("organization", O, "owner")]));
         let id = format!("workspace:{W}");
-        assert_eq!(perms(&g, &id).len(), 8);
+        assert_eq!(perms(&g, &id).len(), 10);
         let r = &grant(&g, &id, "manage").unwrap().reasons;
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].text, "owner of Acme");
@@ -1283,7 +1296,16 @@ mod tests {
         let id = format!("workspace:{W}");
         assert_eq!(
             perms(&g, &id),
-            ["edit", "view", "query", "read objects", "write objects", "write data"]
+            [
+                "edit",
+                "view",
+                "query",
+                "read objects",
+                "write objects",
+                "write data",
+                "read files",
+                "write files"
+            ]
         );
         let r = &grant(&g, &id, "edit").unwrap().reasons;
         assert_eq!(r[0].text, "editor through the rule Analysts");
@@ -1656,7 +1678,7 @@ mod tests {
         let roles: Vec<_> = g.nodes.iter().filter(|n| n.kind == "role").collect();
         assert_eq!(roles.len(), 1);
         assert_eq!(roles[0].id, "role:builtin:viewer");
-        assert_eq!(roles[0].details, ["view", "query", "read objects"]);
+        assert_eq!(roles[0].details, ["view", "query", "read objects", "read files"]);
         assert_eq!(g.nodes.iter().filter(|n| n.kind == "rule").count(), 2);
     }
 

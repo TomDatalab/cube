@@ -3,11 +3,13 @@ import {
   ApiOutlined,
   AppstoreOutlined,
   CaretRightOutlined,
+  CloudServerOutlined,
   CodeOutlined,
   CompassOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   DownOutlined,
+  FolderOpenOutlined,
   IdcardOutlined,
   FormOutlined,
   LayoutOutlined,
@@ -32,10 +34,11 @@ const COLLAPSED = 64;
 const STORAGE_KEY = 'playground:sidebar-collapsed';
 
 // The sidebar's sections: a divider standing in for a group's own row.
-export type Section = 'explorer' | 'admin';
+export type Section = 'explorer' | 'storage' | 'admin';
 
 export const SECTION_LABELS: Record<Section, string> = {
   explorer: 'Data Explorer',
+  storage: 'Storage',
   admin: 'Administration',
 };
 
@@ -78,6 +81,15 @@ export const NAV_PAGES: NavPage[] = [
     children: [
       { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
       { path: '/explorer/forms', label: 'Forms', icon: <FormOutlined /> },
+    ],
+  },
+  {
+    path: '/storage',
+    label: 'Storage',
+    icon: <CloudServerOutlined />,
+    section: 'storage',
+    children: [
+      { path: '/storage/files', label: 'Files', icon: <FolderOpenOutlined /> },
     ],
   },
   {
@@ -258,7 +270,7 @@ const Chevron = styled(DownOutlined)<{ $open: boolean }>`
   }
 `;
 
-// The Administration divider: it opens and closes the admin pages below it.
+// A section's divider (its icon and name): it opens and closes the section's pages below it.
 const Divider = styled.button<{ $collapsed: boolean; $current: boolean }>`
   display: flex;
   width: calc(100% + 24px);
@@ -290,12 +302,17 @@ const Divider = styled.button<{ $collapsed: boolean; $current: boolean }>`
   letter-spacing: 0.3px;
   white-space: nowrap;
 
-  .anticon {
+  .divider-icon {
+    font-size: ${(props) => (props.$collapsed ? '16px' : '13px')};
+  }
+
+  .divider-chevron {
+    margin-left: auto;
     font-size: 11px;
     transition: transform 0.15s;
   }
 
-  &[aria-expanded='false'] .anticon {
+  &[aria-expanded='false'] .divider-chevron {
     transform: rotate(-90deg);
   }
 `;
@@ -330,7 +347,7 @@ export function Sidebar({ pathname }: Props) {
       // The Admin pages manage logins: there are none without RBAC.
       return session != null && isAdmin;
     }
-    if (page.section === 'explorer') {
+    if (page.section === 'explorer' || page.section === 'storage') {
       // Dashboards are workspace objects: RBAC decides who reads and writes
       // them, so they need a login.
       return session != null;
@@ -438,8 +455,11 @@ export function Sidebar({ pathname }: Props) {
                 $collapsed={collapsed}
                 $current={trail[0] === page}
               >
-                <DownOutlined />
+                <span className="divider-icon" data-testid={`${listId}-icon`}>
+                  {page.icon}
+                </span>
                 {collapsed ? null : <span>{SECTION_LABELS[page.section!]}</span>}
+                {collapsed ? null : <DownOutlined className="divider-chevron" />}
               </Divider>
               {isOpen ? (
                 <div id={listId} role="group" aria-label={SECTION_LABELS[page.section!]}>

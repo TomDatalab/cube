@@ -161,3 +161,58 @@ pub async fn grant_write_data(store: &Store, authz: &dyn Authz) -> Result<usize,
     tracing::info!("{WRITE_DATA_MARKER}: {granted} default roles granted write_data");
     Ok(granted)
 }
+
+/// The marker of [`grant_files`].
+pub const FILES_MARKER: &str = "default_roles_files";
+
+/// Once: the organizations' default roles (seeded before the STORAGE
+/// existed) gain its permissions as freshly seeded ones hold them: `owner`
+/// and `editor` both, `viewer` `read_files`. The grants are written before
+/// the rows, so a crash is repaired by the next start.
+pub async fn grant_files(store: &Store, authz: &dyn Authz) -> Result<usize, String> {
+    let db = |e| format!("{FILES_MARKER}: cannot read or write the roles: {e}");
+    if store.migration_applied(FILES_MARKER).await.map_err(db)? {
+        return Ok(0);
+    }
+    let mut granted = 0;
+    for org in store.organization_ids().await.map_err(db)? {
+        for (key, added) in [
+            ("owner", &["read_files", "write_files"][..]),
+            ("editor", &["read_files", "write_files"][..]),
+            ("viewer", &["read_files"][..]),
+        ] {
+            let Some(role) = store.default_role(org, key).await.map_err(db)? else {
+                continue;
+            };
+            let missing: Vec<String> = added
+                .iter()
+                .filter(|p| !role.permissions.iter().any(|q| q == *p))
+                .map(|p| p.to_string())
+                .collect();
+            if missing.is_empty() {
+                continue;
+            }
+            let mut permissions = role.permissions.clone();
+            permissions.extend(missing.iter().cloned());
+            let permissions: Vec<String> = super::handlers::roles::PERMISSIONS
+                .iter()
+                .filter(|p| permissions.iter().any(|q| q == *p))
+                .map(|p| p.to_string())
+                .collect();
+            authz
+                .touch(&wildcard_grants(role.id, &missing))
+                .await
+                .map_err(|e| {
+                    format!("Cannot write the STORAGE grants to SpiceDB (SPICEDB_ENDPOINT): {e}")
+                })?;
+            store
+                .update_role(role.id, &role.name, &permissions, &role.restrictions)
+                .await
+                .map_err(db)?;
+            granted += 1;
+        }
+    }
+    store.record_migration(FILES_MARKER).await.map_err(db)?;
+    tracing::info!("{FILES_MARKER}: {granted} default roles granted the STORAGE permissions");
+    Ok(granted)
+}

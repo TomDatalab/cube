@@ -166,12 +166,19 @@ pub async fn create(
         .create_workspace(org.id, &name, super::actor(&ctx)?)
         .await
         .map_err(|e| store_error(e, conflict))?;
+    // With its STORAGE's public and private folders.
+    let mut grants = vec![Relationship {
+        resource: workspace_ref(ws.id),
+        relation: "organization",
+        subject: organization_ref(org.id),
+    }];
+    grants.extend(
+        crate::rbac::storage::root_folders(&tx, ws.id, org.id)
+            .await
+            .map_err(|e| store_error(e, conflict))?,
+    );
     rbac.authz
-        .touch(&[Relationship {
-            resource: workspace_ref(ws.id),
-            relation: "organization",
-            subject: organization_ref(org.id),
-        }])
+        .touch(&grants)
         .await
         // Dropping `tx` rolls the row back.
         .map_err(authz_error)?;
@@ -372,6 +379,12 @@ pub async fn delete(
             .map_err(authz_error)?;
     }
     tx.commit().await.map_err(|e| store_error(e, "Conflict"))?;
+    // Its STORAGE files go with it (best effort: they are unreachable now).
+    if let Some(files) = rbac.storage.get() {
+        if let Err(e) = files.delete_under(&format!("{}/", ws.id)).await {
+            tracing::warn!("Cannot delete the files of deleted workspace {}: {e}", ws.id);
+        }
+    }
     // Only after the commit: a member's organization membership is dropped
     // when this workspace gave their last role in it.
     for (member, _) in &members {

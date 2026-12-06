@@ -20,12 +20,22 @@ type Props = {
   // Open while set.
   target: { folder: Folder; workspace: WorkspaceSummary } | null;
   onClose: () => void;
+  // The role permissions that apply to this kind of folder (storage folders: the files ones).
+  permissions?: string[];
+  // What an open folder gives, in the dialog's description.
+  openText?: string;
+  // Those permissions as the hint under the form names them.
+  permissionsLabel?: string;
 };
+
+const OBJECT_PERMISSIONS = ['read_objects', 'write_objects', 'manage'];
 
 // A folder's rules, and a new one: a description, a type and one of the
 // organization's roles, valid in the folder (and the open folders below it).
 // Members join the rule in Admin → Rules or Users.
-export function FolderAccessDialog({ basePath, target, onClose }: Props) {
+export function FolderAccessDialog({
+  basePath, target, onClose, permissions = OBJECT_PERMISSIONS, openText, permissionsLabel = 'Read objects, Write objects and Manage',
+}: Props) {
   const api = useMemo(() => adminApi(basePath), [basePath]);
   const [rules, setRules] = useState<Rule[] | null>(null);
   const [roles, setRoles] = useState<OrgRole[]>([]);
@@ -113,7 +123,7 @@ export function FolderAccessDialog({ basePath, target, onClose }: Props) {
     // Only these permissions apply to a folder.
     .map((r) => ({
       value: r.id,
-      label: `${r.name} — ${r.permissions.filter((p) => ['read_objects', 'write_objects', 'manage'].includes(p)).join(', ') || 'no folder access'}`,
+      label: `${r.name} — ${r.permissions.filter((p) => permissions.includes(p)).join(', ') || 'no folder access'}`,
     }));
 
   return (
@@ -122,7 +132,7 @@ export function FolderAccessDialog({ basePath, target, onClose }: Props) {
       title={target ? `Access to ${target.folder.name}` : ''}
       description={target?.folder.restricted
         ? 'Restricted: only the members of these rules (and the workspace\'s managers) see this folder.'
-        : 'Open: everyone who reads the workspace\'s dashboards reads this folder; these rules add access.'}
+        : (openText ?? 'Open: everyone who reads the workspace\'s dashboards reads this folder; these rules add access.')}
       onClose={onClose}
       onOk={() => create()}
       okText="Add rule"
@@ -196,7 +206,9 @@ export function FolderAccessDialog({ basePath, target, onClose }: Props) {
             />
           </Field>
           <p className="tw:m-0 tw:text-sm tw:text-muted-foreground">
-            Read objects, Write objects and Manage of the role apply to the folder; add members to the rule in
+            {permissionsLabel}
+            {' '}
+            of the role apply to the folder; add members to the rule in
             Admin → Rules or Users.
           </p>
           {error ? (

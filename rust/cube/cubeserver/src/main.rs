@@ -585,6 +585,13 @@ async fn start_rbac(
         .map_err(|e| format!("cannot sign login tokens (set CUBEJS_API_SECRET): {e}"))?;
 
     let rbac = cubeserver::rbac::Rbac::start(rbac_config).await?;
+    if let Some(storage) = cubeserver::rbac::storage::S3Config::from_env()? {
+        let endpoint = storage.endpoint.clone();
+        let bucket = storage.bucket.clone();
+        let store = cubeserver::rbac::storage::S3FileStore::connect(storage).await?;
+        let _ = rbac.storage.set(Arc::new(store));
+        println!("🗄️  Storage on: bucket {bucket} at {endpoint}");
+    }
     println!(
         "🔐 RBAC on (SpiceDB), {} platform admin(s) from CUBE_RBAC_ADMINS",
         rbac.config.admins.len()

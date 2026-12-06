@@ -1,0 +1,234 @@
+//! The STORAGE's files: `/v1/folders/{id}/files[/{name}]`, in the workspace's
+//! `storage` folders (see [`crate::rbac::storage`]).
+//!
+//! Reading a folder's files takes `read_files` on it, changing them
+//! `write_files`; a folder the caller cannot read answers 404, like the
+//! folder routes. The folders themselves are made, renamed, moved, restricted
+//! and deleted through `/v1/workspaces/{id}/folders?kind=storage` and
+//! `/v1/folders/{id}`; who reaches them, through the organization's roles and
+//! the rules of the workspace or of the folder.
+
+use axum::body::{Body, Bytes};
+use axum::extract::rejection::JsonRejection;
+use axum::extract::{Path, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::{Extension, Json};
+use serde::Deserialize;
+use serde_json::{json, Value};
+
+use super::folders::{body_folder_id, visible_folder};
+use super::{body, caller, resource_id};
+use crate::app::AppState;
+use crate::error::ApiError;
+use crate::rbac::storage::{self, FileStore};
+use crate::rbac::store::Folder;
+use crate::rbac::Rbac;
+use crate::services::RequestContext;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct FilePatch {
+    name: Option<String>,
+    folder_id: Option<String>,
+}
+
+/// 503 while `CUBE_STORAGE_ENDPOINT` is unset.
+pub(crate) fn unavailable() -> ApiError {
+    ApiError::new(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "Storage is not configured (CUBE_STORAGE_ENDPOINT)",
+    )
+}
+
+/// An object store failure: 502, logged with its cause.
+pub(crate) fn failed(e: String) -> ApiError {
+    tracing::error!("{e}");
+    ApiError::new(StatusCode::BAD_GATEWAY, "The storage did not answer; try again")
+}
+
+fn files(rbac: &Rbac) -> Result<&dyn FileStore, ApiError> {
+    rbac.storage.get().map(|s| s.as_ref()).ok_or_else(unavailable)
+}
+
+/// The storage folder in the path after `permission` on it.
+async fn storage_folder(
+    rbac: &Rbac,
+    id: &str,
+    permission: &'static str,
+    user: &str,
+) -> Result<Folder, ApiError> {
+    let folder = visible_folder(rbac, resource_id(id, "folder")?, permission, user).await?;
+    if folder.kind != storage::KIND {
+        return Err(ApiError::bad_request("The folder is not a storage folder"));
+    }
+    Ok(folder)
+}
+
+fn name_of(name: &str) -> Result<String, ApiError> {
+    storage::file_name(name).map_err(ApiError::bad_request)
+}
+
+fn file_not_found() -> ApiError {
+    ApiError::not_found("file not found")
+}
+
+/// `GET /v1/folders/{id}/files` → `{files: [{name, size, modified}]}`:
+/// `read_files` on the folder.
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    let folder = storage_folder(rbac, &id, "read", user).await?;
+    let entries = files(rbac)?
+        .list(&storage::folder_prefix(folder.workspace_id, folder.id))
+        .await
+        .map_err(failed)?;
+    let files: Vec<Value> = entries
+        .iter()
+        .map(|f| {
+            json!({
+                "name": f.name,
+                "size": f.size,
+                "modified": f.modified.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            })
+        })
+        .collect();
+    Ok(Json(json!({ "files": files })))
+}
+
+/// `PUT /v1/folders/{id}/files/{name}` (the bytes as the body) → 201, 200
+/// when it replaced a file: `write_files` on the folder. The body is at
+/// most `CUBE_STORAGE_MAX_UPLOAD_MB`.
+pub async fn put(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((id, name)): Path<(String, String)>,
+    headers: HeaderMap,
+    bytes: Bytes,
+) -> Result<(StatusCode, Json<Value>), ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    let folder = storage_folder(rbac, &id, "write", user).await?;
+    let name = name_of(&name)?;
+    let store = files(rbac)?;
+    let key = storage::key(folder.workspace_id, folder.id, &name);
+    let existed = store.exists(&key).await.map_err(failed)?;
+    let content_type = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .filter(|v| !v.is_empty());
+    let size = bytes.len();
+    store.put(&key, bytes, content_type).await.map_err(failed)?;
+    let status = if existed { StatusCode::OK } else { StatusCode::CREATED };
+    Ok((status, Json(json!({ "name": name, "size": size }))))
+}
+
+/// `GET /v1/folders/{id}/files/{name}` → the file, as an attachment:
+/// `read_files` on the folder.
+pub async fn get(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    let folder = storage_folder(rbac, &id, "read", user).await?;
+    let name = name_of(&name)?;
+    let file = files(rbac)?
+        .get(&storage::key(folder.workspace_id, folder.id, &name))
+        .await
+        .map_err(failed)?
+        .ok_or_else(file_not_found)?;
+    let content_type = file
+        .content_type
+        .as_deref()
+        .and_then(|t| HeaderValue::from_str(t).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
+    let ascii: String = name
+        .chars()
+        .map(|c| if c.is_ascii_graphic() && c != '"' && c != '\\' || c == ' ' { c } else { '_' })
+        .collect();
+    let encoded: String = name
+        .bytes()
+        .map(|b| {
+            if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                (b as char).to_string()
+            } else {
+                format!("%{b:02X}")
+            }
+        })
+        .collect();
+    let disposition = format!("attachment; filename=\"{ascii}\"; filename*=UTF-8''{encoded}");
+    let mut response = Body::from(file.bytes).into_response();
+    let headers = response.headers_mut();
+    headers.insert(header::CONTENT_TYPE, content_type);
+    if let Ok(value) = HeaderValue::from_str(&disposition) {
+        headers.insert(header::CONTENT_DISPOSITION, value);
+    }
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    Ok(response)
+}
+
+/// `PATCH /v1/folders/{id}/files/{name}` `{name?, folderId?}` → the file:
+/// renames it and/or moves it to another storage folder of the same
+/// workspace; `write_files` on both. 409 when the target name is taken.
+pub async fn update(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((id, name)): Path<(String, String)>,
+    request: Result<Json<FilePatch>, JsonRejection>,
+) -> Result<Json<Value>, ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    let from = storage_folder(rbac, &id, "write", user).await?;
+    let name = name_of(&name)?;
+    let patch = body(request)?;
+    let new_name = patch.name.as_deref().map(name_of).transpose()?.unwrap_or_else(|| name.clone());
+    let to = match patch.folder_id.as_deref() {
+        Some(target) => {
+            let target = body_folder_id(target, "folderId")?;
+            let to = storage_folder(rbac, &target.to_string(), "write", user).await?;
+            if to.workspace_id != from.workspace_id {
+                return Err(ApiError::bad_request("The folder belongs to another workspace"));
+            }
+            to
+        }
+        None => from.clone(),
+    };
+    let store = files(rbac)?;
+    let old_key = storage::key(from.workspace_id, from.id, &name);
+    let new_key = storage::key(to.workspace_id, to.id, &new_name);
+    if !store.exists(&old_key).await.map_err(failed)? {
+        return Err(file_not_found());
+    }
+    if new_key != old_key {
+        if store.exists(&new_key).await.map_err(failed)? {
+            return Err(ApiError::new(
+                StatusCode::CONFLICT,
+                "A file with this name already exists in the folder",
+            ));
+        }
+        store.copy(&old_key, &new_key).await.map_err(failed)?;
+        store.delete(&old_key).await.map_err(failed)?;
+    }
+    Ok(Json(json!({ "name": new_name, "folderId": to.id })))
+}
+
+/// `DELETE /v1/folders/{id}/files/{name}` → 204: `write_files` on the
+/// folder.
+pub async fn delete(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path((id, name)): Path<(String, String)>,
+) -> Result<StatusCode, ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    let folder = storage_folder(rbac, &id, "write", user).await?;
+    let name = name_of(&name)?;
+    let store = files(rbac)?;
+    let key = storage::key(folder.workspace_id, folder.id, &name);
+    if !store.exists(&key).await.map_err(failed)? {
+        return Err(file_not_found());
+    }
+    store.delete(&key).await.map_err(failed)?;
+    Ok(StatusCode::NO_CONTENT)
+}

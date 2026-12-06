@@ -8,3 +8,4 @@ export * from './Login/LoginPage';
 export * from './Admin/AdminPage';
 export * from './Dashboard/DashboardPage';
 export * from './Explorer/DashboardsPage';
+export * from './Storage/StoragePage';

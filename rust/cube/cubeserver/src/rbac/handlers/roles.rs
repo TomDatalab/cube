@@ -30,12 +30,14 @@ use crate::rbac::{authz_error, ObjectRef, Rbac, Relationship, RelationshipFilter
 use crate::services::RequestContext;
 
 /// The workspace permissions a role can grant, in display order.
-pub const PERMISSIONS: [&str; 7] = [
+pub const PERMISSIONS: [&str; 9] = [
     "view",
     "query",
     "read_objects",
     "write_objects",
     "write_data",
+    "read_files",
+    "write_files",
     "execute",
     "manage",
 ];
@@ -83,6 +85,8 @@ fn can_relation(permission: &str) -> &'static str {
         "write_data" => "can_write_data",
         "execute" => "can_execute",
         "manage" => "can_manage",
+        "read_files" => "can_read_files",
+        "write_files" => "can_write_files",
         // `normalized` lets only PERMISSIONS through: an unknown one grants nothing it could abuse.
         _ => "can_view",
     }
@@ -101,7 +105,8 @@ pub(crate) fn wildcard_grants(role: Uuid, permissions: &[String]) -> Vec<Relatio
 }
 
 /// The permissions, each known, with what they imply added (`manage`
-/// implies all; `write_objects` implies `read_objects`; any implies
+/// implies all; `write_objects` implies `read_objects`, `write_files`
+/// `read_files`; any implies
 /// `view`), in [`PERMISSIONS`] order. 400 for an unknown or empty list.
 pub(crate) fn normalize(permissions: &[String]) -> Result<Vec<String>, ApiError> {
     if let Some(unknown) = permissions
@@ -123,6 +128,7 @@ pub(crate) fn normalize(permissions: &[String]) -> Result<Vec<String>, ApiError>
     let implied = |p: &str| match p {
         "view" => true,
         "read_objects" => manage || has("read_objects") || has("write_objects"),
+        "read_files" => manage || has("read_files") || has("write_files"),
         other => manage || has(other),
     };
     Ok(PERMISSIONS

@@ -27,6 +27,7 @@ pub mod data_sources;
 pub mod scope;
 pub mod secrets;
 pub mod slug;
+pub mod storage;
 pub mod store;
 pub mod user_ids;
 pub mod default_roles;
@@ -77,6 +78,9 @@ pub struct Rbac {
     /// organizations or connections never installs a policy, so a process
     /// (a test binary) that did not ask for one keeps a model without owners.
     ownership_enabled: std::sync::atomic::AtomicBool,
+    /// The STORAGE's object store, set by `main` when `CUBE_STORAGE_ENDPOINT`
+    /// is (and by tests); unset, its file routes answer 503.
+    pub storage: std::sync::OnceLock<Arc<dyn storage::FileStore>>,
 }
 
 impl std::fmt::Debug for Rbac {
@@ -128,6 +132,8 @@ impl Rbac {
         user_ids::migrate_user_subjects(&store, authz.as_ref()).await?;
         default_roles::migrate_default_roles(&store, authz.as_ref()).await?;
         default_roles::grant_write_data(&store, authz.as_ref()).await?;
+        default_roles::grant_files(&store, authz.as_ref()).await?;
+        storage::ensure_root_folders(&store, authz.as_ref()).await?;
         identity::prepare_dummy_hash();
         let hashing = Arc::new(Semaphore::new(config.max_concurrent_hashes.max(1)));
         let rbac = Self {
@@ -140,6 +146,7 @@ impl Rbac {
             refresh_lock: Default::default(),
             refresh_retry: Default::default(),
             ownership_enabled: Default::default(),
+            storage: Default::default(),
         };
         rbac.bootstrap_admins().await?;
         Ok(rbac)

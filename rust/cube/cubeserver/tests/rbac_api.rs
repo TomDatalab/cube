@@ -5794,7 +5794,7 @@ db_test!(a_rule_created_with_a_builtin_key_uses_the_default_role, |store| {
     assert_eq!(rule["roleName"], "editor");
     assert_eq!(
         rule["permissions"],
-        json!(["view", "query", "read_objects", "write_objects", "write_data"])
+        json!(["view", "query", "read_objects", "write_objects", "write_data", "read_files", "write_files"])
     );
     let id = rule["id"].as_str().unwrap().to_string();
 
@@ -5888,7 +5888,7 @@ db_test!(the_key_still_resolves_after_the_default_role_is_renamed, |store| {
     assert_eq!(rule["role"], "viewer");
     assert_eq!(rule["roleId"], json!(viewer));
     assert_eq!(rule["roleName"], "Readers");
-    assert_eq!(rule["permissions"], json!(["view", "query", "read_objects"]));
+    assert_eq!(rule["permissions"], json!(["view", "query", "read_objects", "read_files"]));
 
     // Searching by the key still finds it.
     let (status, list) = send(
@@ -6096,7 +6096,17 @@ db_test!(roles_list_marks_default_roles, |store| {
     assert_eq!(got["builtin"], "owner");
     assert_eq!(
         got["permissions"],
-        json!(["view", "query", "read_objects", "write_objects", "write_data", "execute", "manage"])
+        json!([
+            "view",
+            "query",
+            "read_objects",
+            "write_objects",
+            "write_data",
+            "read_files",
+            "write_files",
+            "execute",
+            "manage"
+        ])
     );
 });
 
@@ -9269,7 +9279,7 @@ db_test!(the_permissions_list_what_a_user_reaches_by_kind, |store| {
     assert_eq!(ids("workspaces"), [json!(w1)], "{body}");
     assert_eq!(
         body["workspaces"][0]["permissions"],
-        json!(["view", "query", "read objects"]),
+        json!(["view", "query", "read objects", "read files"]),
         "{body}"
     );
     assert_eq!(ids("objects"), [object["id"].clone()], "{body}");
@@ -10476,4 +10486,209 @@ db_test!(dashboards_and_forms_keep_folders_of_their_own, |store| {
     assert!(status == StatusCode::NO_CONTENT || status == StatusCode::OK, "{status} {body}");
     let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{dash_id}"), Some(&d.s.ana), None).await;
     assert_eq!(status, StatusCode::CONFLICT);
+});
+
+// ---- storage ----
+
+/// `method path` with a raw body; the status, the body and its content type.
+async fn send_raw(
+    env: &Env,
+    method: Method,
+    path: &str,
+    token: &str,
+    body: Option<(&str, &'static [u8])>,
+) -> (StatusCode, Vec<u8>, Option<String>) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let request = match body {
+        Some((content_type, bytes)) => request
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(bytes)),
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let response = env.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, bytes, content_type)
+}
+
+/// The storage folders of `ws` the caller reads: name → (id, canWrite).
+async fn storage_folders(env: &Env, token: &str, ws: &str) -> std::collections::BTreeMap<String, (String, bool)> {
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/folders?kind=storage"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap().to_string(),
+                (f["id"].as_str().unwrap().to_string(), f["canWrite"].as_bool().unwrap()),
+            )
+        })
+        .collect()
+}
+
+async fn file_names(env: &Env, token: &str, folder: &str) -> (StatusCode, Vec<String>) {
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/folders/{folder}/files"),
+        Some(token),
+        None,
+    )
+    .await;
+    let names = list["files"]
+        .as_array()
+        .map(|files| files.iter().map(|f| f["name"].as_str().unwrap().to_string()).collect())
+        .unwrap_or_default();
+    (status, names)
+}
+
+db_test!(storage_folders_and_files_follow_roles_and_rules, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+
+    // Every workspace has its public and private folders; the plain listing
+    // keeps showing the objects' folders only.
+    let w1 = storage_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(w1.keys().collect::<Vec<_>>(), ["private", "public"]);
+    let (public, private) = (w1["public"].0.clone(), w1["private"].0.clone());
+    let (_, plain) = list_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(plain["folders"], json!([]));
+    assert_eq!(
+        relations_of(env, "folder", &public).await,
+        [
+            ("inherit_workspace_files", f.w1.clone()),
+            ("organization", s.org_a.clone()),
+            ("workspace", f.w1.clone())
+        ]
+    );
+
+    // Without an object store the file routes are 503.
+    let (status, _) = file_names(env, &s.ana, &public).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    env.rbac
+        .storage
+        .set(Arc::new(cubeserver::rbac::storage::MemoryFileStore::default()))
+        .unwrap();
+
+    // An editor uploads; a viewer reads but does not write.
+    let upload = |token: &str, folder: &str, name: &str, bytes: &'static [u8]| {
+        let path = format!("/cube/v1/folders/{folder}/files/{name}");
+        let token = token.to_string();
+        async move { send_raw(env, Method::PUT, &path, &token, Some(("text/csv", bytes))).await.0 }
+    };
+    assert_eq!(upload(&s.caio, &private, "a.csv", b"x,y\n1,2\n").await, StatusCode::CREATED);
+    assert_eq!(upload(&s.caio, &private, "a.csv", b"x,y\n3,4\n").await, StatusCode::OK);
+    assert_eq!(upload(&s.bia, &private, "b.csv", b"1").await, StatusCode::FORBIDDEN);
+    assert_eq!(upload(&s.caio, &private, "..", b"1").await, StatusCode::BAD_REQUEST);
+    assert_eq!(file_names(env, &s.bia, &private).await, (StatusCode::OK, vec!["a.csv".to_string()]));
+    let (status, bytes, content_type) = send_raw(
+        env,
+        Method::GET,
+        &format!("/cube/v1/folders/{private}/files/a.csv"),
+        &s.bia,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"x,y\n3,4\n");
+    assert_eq!(content_type.as_deref(), Some("text/csv"));
+    let bia_folders = storage_folders(env, &s.bia, &f.w1).await;
+    assert!(!bia_folders["private"].1, "a viewer cannot write");
+
+    // Someone of the organization but not of W1 (dora, a viewer of W2)
+    // reads W1's public folder only.
+    assert_eq!(set_role(env, &s.ana, &f.w2, "dora", "viewer").await, StatusCode::OK);
+    assert_eq!(upload(&s.caio, &public, "open.txt", b"hi").await, StatusCode::CREATED);
+    assert_eq!(file_names(env, &f.dora, &public).await, (StatusCode::OK, vec!["open.txt".to_string()]));
+    assert_eq!(file_names(env, &f.dora, &private).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(upload(&f.dora, &public, "no.txt", b"x").await, StatusCode::FORBIDDEN);
+
+    // The root folders stay as they are; subfolders go inside them.
+    let (status, _) = create_folder(env, &s.caio, &f.w1, json!({ "name": "X", "kind": "storage" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = patch_folder(env, &s.ana, &private, json!({ "name": "secret" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{public}"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reports = folder_id(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "Reports", "kind": "storage", "parentId": public }),
+    )
+    .await;
+    assert_eq!(upload(&s.caio, &reports, "r.pdf", b"%PDF").await, StatusCode::CREATED);
+    // The organization reads the public folder's subfolders too.
+    assert_eq!(file_names(env, &f.dora, &reports).await.0, StatusCode::OK);
+
+    // Rename and move a file; a taken name is 409.
+    let (status, moved) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{reports}/files/r.pdf"),
+        Some(&s.caio),
+        Some(json!({ "name": "r-2026.pdf", "folderId": private })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(file_names(env, &s.caio, &private).await.1, ["a.csv", "r-2026.pdf"]);
+    let (status, _) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{private}/files/r-2026.pdf"),
+        Some(&s.caio),
+        Some(json!({ "name": "a.csv" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // A folder with files cannot be deleted; empty, it can.
+    assert_eq!(upload(&s.caio, &reports, "keep.txt", b"k").await, StatusCode::CREATED);
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{reports}"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = send_raw(env, Method::DELETE, &format!("/cube/v1/folders/{reports}/files/keep.txt"), &s.caio, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{reports}"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // A role with write_files, through a rule of W2, lets dora write there
+    // without writing objects.
+    let (status, role) = create_role(env, &s.ana, &s.org_a, json!({ "name": "Uploader", "permissions": ["write_files"] })).await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    assert_eq!(role["permissions"], json!(["view", "read_files", "write_files"]));
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w2,
+        json!({ "description": "Uploads", "type": "storage", "roleId": role["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let dora_id = uuid_of(env, "dora").await;
+    assert_eq!(
+        rule_member(env, &s.ana, Method::PUT, rule["id"].as_str().unwrap(), &dora_id).await,
+        StatusCode::OK
+    );
+    let w2 = storage_folders(env, &f.dora, &f.w2).await;
+    assert!(w2["private"].1, "the rule's role writes files");
+    assert_eq!(upload(&f.dora, &w2["private"].0, "d.txt", b"d").await, StatusCode::CREATED);
+    let (status, _) = create_object(env, &f.dora, &f.w2, dashboard("No")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
 });
