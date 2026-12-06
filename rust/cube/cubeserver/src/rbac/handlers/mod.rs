@@ -6,6 +6,7 @@ pub mod cube_models;
 pub mod folders;
 pub mod groups;
 pub mod model;
+pub mod forms;
 pub mod objects;
 pub mod organizations;
 pub mod roles;
@@ -258,6 +259,11 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             &format!("{base}/v1/objects/:id/folder"),
             put(objects::move_to_folder),
         )
+        .route(
+            &format!("{base}/v1/workspaces/:id/connections/:name/tables"),
+            get(forms::tables),
+        )
+        .route(&format!("{base}/v1/forms/:id/run"), post(forms::run))
 }
 
 /// The largest page a listing hands out.

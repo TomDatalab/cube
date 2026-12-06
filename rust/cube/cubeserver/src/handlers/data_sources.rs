@@ -1809,3 +1809,25 @@ mod tests {
         assert!(clean(&multi).is_err());
     }
 }
+
+/// The driver of the stored connection `name` (RBAC on), with its type: what
+/// a form's actions run on. 404 for an unknown connection.
+pub(crate) async fn stored_connection_driver(
+    state: &AppState,
+    name: &str,
+) -> Result<(String, std::sync::Arc<dyn cubedriver::Driver>), ApiError> {
+    let rbac = state
+        .rbac
+        .as_deref()
+        .ok_or_else(|| ApiError::not_implemented("Forms need RBAC"))?;
+    let (variables, _) = super::data_sources_rbac::current(state, rbac, name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("No data source named {name}")))?;
+    let env: std::collections::HashMap<String, String> = variables.into_iter().collect();
+    let config = cubedriver::DriverConfig::from_env_source(&env, None, false)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let db_type = config.data_source.db_type.clone().unwrap_or_default();
+    let driver = cubedriver::DriverFactory::create_with_env(&db_type, config, &env)
+        .map_err(|e| ApiError::bad_request(format!("{name}: {e}")))?;
+    Ok((db_type, driver))
+}

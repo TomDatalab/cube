@@ -163,11 +163,12 @@ pub const DEFAULT_ROLES: [(&str, &[&str]); 3] = [
             "query",
             "read_objects",
             "write_objects",
+            "write_data",
             "execute",
             "manage",
         ],
     ),
-    ("editor", &["view", "query", "read_objects", "write_objects"]),
+    ("editor", &["view", "query", "read_objects", "write_objects", "write_data"]),
     ("viewer", &["view", "query", "read_objects"]),
 ];
 

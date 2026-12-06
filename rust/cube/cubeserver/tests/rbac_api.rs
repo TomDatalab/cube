@@ -5794,7 +5794,7 @@ db_test!(a_rule_created_with_a_builtin_key_uses_the_default_role, |store| {
     assert_eq!(rule["roleName"], "editor");
     assert_eq!(
         rule["permissions"],
-        json!(["view", "query", "read_objects", "write_objects"])
+        json!(["view", "query", "read_objects", "write_objects", "write_data"])
     );
     let id = rule["id"].as_str().unwrap().to_string();
 
@@ -6096,7 +6096,7 @@ db_test!(roles_list_marks_default_roles, |store| {
     assert_eq!(got["builtin"], "owner");
     assert_eq!(
         got["permissions"],
-        json!(["view", "query", "read_objects", "write_objects", "execute", "manage"])
+        json!(["view", "query", "read_objects", "write_objects", "write_data", "execute", "manage"])
     );
 });
 
@@ -10284,3 +10284,110 @@ db_test!(concurrent_moves_leave_one_consistent_placement, |store| {
         [("workspace", f.w1.clone())]
     );
 });
+
+db_test!(
+    forms_read_with_query_and_write_with_write_data_on_a_released_connection,
+    |store| {
+        let d = data_scenario(store).await;
+        let (env, w1) = (&d.s.env, &d.w1);
+        // The table the form writes to (a_sqlite is released to W1).
+        let answer = call(
+            &env.router,
+            Method::POST,
+            "/cube/v1/execute",
+            Some(&d.s.admin),
+            &[],
+            Some(json!({ "connection": "a_sqlite",
+                "query": "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER)" })),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+
+        let definition = |connection: &str| {
+            json!({ "schema": 1, "connection": connection, "items": [
+                { "id": "name", "kind": "text", "column": "name", "required": true },
+                { "id": "age", "kind": "number", "column": "age" },
+                { "id": "save", "kind": "button", "action": { "kind": "insert", "table": "people" } },
+                { "id": "grid", "kind": "table", "table": "people", "columns": ["id", "name", "age"],
+                  "key": ["id"], "searchColumns": ["name"], "allowDelete": true }
+            ]})
+            .to_string()
+        };
+        let form = |name: &str, connection: &str| {
+            json!({ "type": "form", "name": name, "contentType": "application/json",
+                "content": definition(connection) })
+        };
+        let (status, created) = create_object(env, &d.s.caio, w1, form("Cadastro", "a_sqlite")).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let run_path = format!("/cube/v1/forms/{}/run", created["id"].as_str().unwrap());
+        let run = |token: String, body: Value| {
+            let router = env.router.clone();
+            let path = run_path.clone();
+            async move {
+                let (status, body) = send(&router, Method::POST, &path, Some(&token), Some(body)).await;
+                (status, body)
+            }
+        };
+
+        // A viewer reads but does not write.
+        let insert = json!({ "element": "save", "values": { "name": "Ana", "age": 30 } });
+        let (status, body) = run(d.s.bia.clone(), insert.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("write_data"), "{body}");
+        // The editor writes.
+        let (status, body) = run(d.s.caio.clone(), insert).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) =
+            run(d.s.caio.clone(), json!({ "element": "save", "values": { "name": "Bruno" } })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // Required fields and unmapped columns are refused.
+        let (status, body) = run(d.s.caio.clone(), json!({ "element": "save", "values": { "age": 1 } })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, _) =
+            run(d.s.caio.clone(), json!({ "element": "save", "values": { "name": "x", "id": 99 } })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, body) = run(d.s.bia.clone(), json!({ "element": "grid", "search": "an" })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["columns"], json!(["id", "name", "age"]));
+        assert_eq!(body["rows"], json!([[1, "Ana", 30]]), "{body}");
+
+        // Deleting a row: write_data again.
+        let delete = json!({ "element": "grid", "operation": "delete", "key": { "id": 1 } });
+        let (status, _) = run(d.s.bia.clone(), delete.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = run(d.s.caio.clone(), delete).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = run(d.s.caio.clone(), json!({ "element": "grid" })).await;
+        assert_eq!(body["rows"], json!([[2, "Bruno", null]]), "{body}");
+
+        // A form on a connection not released to its workspace runs nothing.
+        let (_, other) = create_object(env, &d.s.caio, w1, form("Outro", "b_sqlite")).await;
+        let path = format!("/cube/v1/forms/{}/run", other["id"].as_str().unwrap());
+        let (status, body) =
+            send(&env.router, Method::POST, &path, Some(&d.s.caio), Some(json!({ "element": "grid" }))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // The designer's tables: released connections only.
+        let (status, body) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/connections/a_sqlite/tables"),
+            Some(&d.s.caio),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["writable"], true);
+        assert!(body.to_string().contains("\"people\""), "{body}");
+        let (status, _) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/connections/b_sqlite/tables"),
+            Some(&d.s.caio),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+);

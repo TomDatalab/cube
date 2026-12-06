@@ -109,7 +109,7 @@ describe('Sidebar', () => {
     expect(explorer()?.textContent).toBe('Data Explorer');
     expect(explorer()?.getAttribute('aria-expanded')).toBe('false');
     act(() => explorer()!.click());
-    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/dashboards']);
+    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/dashboards', '/explorer/forms']);
   });
 
   it('has no Data Explorer without RBAC', () => {

@@ -2,20 +2,21 @@
 // list, details (sortable columns), tiles or content. Every view takes the same handlers for an
 // item (open, context menu, keyboard, drag and drop), from `itemProps`.
 
-import { ReactNode } from 'react';
+import { ReactNode, useContext } from 'react';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 
 import type { ChartSpec } from './dashboards';
-import { DashboardGlyph, DashboardThumbnail, FolderGlyph } from './fileIcons';
+import { DashboardThumbnail, FolderGlyph } from './fileIcons';
+import { KindContext } from './objectKinds';
 import type { TreeItem } from './folderTree';
 import type { Sort, SortKey, ViewMode } from './panelView';
 
 const when = (iso?: string) => (iso ? new Date(iso).toLocaleString('en-GB', { dateStyle: 'short', timeStyle: 'short' }) : '');
 
 export const itemName = (it: TreeItem) => (it.kind === 'folder' ? it.folder.name : it.dashboard.name);
-const itemType = (it: TreeItem) => (it.kind === 'folder' ? 'Folder' : 'Dashboard');
+const itemType = (it: TreeItem, noun: string) => (it.kind === 'folder' ? 'Folder' : noun);
 const itemWhen = (it: TreeItem) => when(it.kind === 'folder' ? it.folder.createdAt : it.dashboard.updatedAt);
 const itemWho = (it: TreeItem) => (it.kind === 'folder' ? it.folder.createdBy : it.dashboard.updatedBy) ?? '';
 const itemCount = (it: TreeItem) => {
@@ -24,20 +25,21 @@ const itemCount = (it: TreeItem) => {
   return n === 1 ? '1 item' : `${n} items`;
 };
 /** The line under a name in tiles and content: what it is and its size or last change. */
-const itemSummary = (it: TreeItem) => {
+const itemSummary = (it: TreeItem, noun: string) => {
   if (it.kind === 'folder') return `Folder · ${itemCount(it)}`;
   const d = it.dashboard;
-  return d.updatedAt ? `Dashboard · updated ${when(d.updatedAt)}${d.updatedBy ? ` by ${d.updatedBy}` : ''}` : 'Dashboard';
+  return d.updatedAt ? `${noun} · updated ${when(d.updatedAt)}${d.updatedBy ? ` by ${d.updatedBy}` : ''}` : noun;
 };
 
 // The icon of an item at a size (px), a lock on a restricted folder.
 // A dashboard with its charts fetched shows its real thumbnail; until then, or when it cannot be
 // read, the generic sheet.
 function ItemIcon({ it, size, charts }: { it: TreeItem; size: number; charts?: ChartSpec[] | 'error' }) {
+  const { Glyph } = useContext(KindContext);
   let icon;
   if (it.kind === 'folder') icon = <FolderGlyph size={size} restricted={it.folder.restricted} />;
   else if (charts && charts !== 'error') icon = <DashboardThumbnail charts={charts} size={size} />;
-  else icon = <DashboardGlyph size={size} />;
+  else icon = <Glyph size={size} />;
   return <span className="tw:inline-flex tw:shrink-0" aria-hidden>{icon}</span>;
 }
 
@@ -83,6 +85,7 @@ export function PanelItems({
   // The charts of the dashboards whose thumbnails are fetched, by id.
   previews?: Map<string, ChartSpec[] | 'error'>;
 }) {
+  const { Noun } = useContext(KindContext);
   const key = (it: TreeItem) => (it.kind === 'folder' ? `f-${it.folder.id}` : `d-${it.dashboard.id}`);
   const button = (it: TreeItem, className: string, children: ReactNode) => {
     const { className: state, ...rest } = itemProps(it);
@@ -157,7 +160,7 @@ export function PanelItems({
                 <ItemIcon it={it} size={40} />
                 <span className="tw:flex tw:min-w-0 tw:flex-col">
                   <Name it={it} className="tw:text-sm tw:font-medium" />
-                  <span className="tw:truncate tw:text-xs tw:text-muted-foreground">{itemSummary(it)}</span>
+                  <span className="tw:truncate tw:text-xs tw:text-muted-foreground">{itemSummary(it, Noun)}</span>
                 </span>
               </>
             ))}
@@ -177,7 +180,7 @@ export function PanelItems({
                 <ItemIcon it={it} size={36} />
                 <span className="tw:flex tw:min-w-0 tw:flex-1 tw:flex-col">
                   <Name it={it} className="tw:text-sm tw:font-medium" />
-                  <span className="tw:text-xs tw:text-muted-foreground">{itemType(it)}</span>
+                  <span className="tw:text-xs tw:text-muted-foreground">{itemType(it, Noun)}</span>
                 </span>
                 <span className="tw:hidden tw:shrink-0 tw:flex-col tw:items-end tw:text-xs tw:text-muted-foreground tw:sm:flex">
                   <span>{it.kind === 'folder' ? itemCount(it) : (itemWhen(it) ? `Modified ${itemWhen(it)}` : '')}</span>

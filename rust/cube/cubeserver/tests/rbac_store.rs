@@ -1288,7 +1288,7 @@ db_test!(seeding_creates_the_three_default_roles_once, |store, _url| {
         assert!(r.restrictions.is_empty());
     }
     let owner = first.iter().find(|r| r.name == "owner").unwrap();
-    assert_eq!(owner.permissions.len(), 6);
+    assert_eq!(owner.permissions.len(), 7);
 });
 
 db_test!(

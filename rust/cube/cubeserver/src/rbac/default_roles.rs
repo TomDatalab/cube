@@ -118,3 +118,46 @@ pub async fn migrate_default_roles(store: &Store, authz: &dyn Authz) -> Result<u
     }
     Ok(moved)
 }
+
+/// The marker of [`grant_write_data`].
+pub const WRITE_DATA_MARKER: &str = "default_roles_write_data";
+
+/// Once: the organizations' default `owner` and `editor` roles (seeded before
+/// `write_data` existed) gain it, as freshly seeded ones hold it. The grant
+/// is written before the row, so a crash is repaired by the next start.
+pub async fn grant_write_data(store: &Store, authz: &dyn Authz) -> Result<usize, String> {
+    let db = |e| format!("{WRITE_DATA_MARKER}: cannot read or write the roles: {e}");
+    if store.migration_applied(WRITE_DATA_MARKER).await.map_err(db)? {
+        return Ok(0);
+    }
+    let mut granted = 0;
+    for org in store.organization_ids().await.map_err(db)? {
+        for key in ["owner", "editor"] {
+            let Some(role) = store.default_role(org, key).await.map_err(db)? else {
+                continue;
+            };
+            if role.permissions.iter().any(|p| p == "write_data") {
+                continue;
+            }
+            let mut permissions = role.permissions.clone();
+            permissions.push("write_data".into());
+            let permissions: Vec<String> = super::handlers::roles::PERMISSIONS
+                .iter()
+                .filter(|p| permissions.iter().any(|q| q == *p))
+                .map(|p| p.to_string())
+                .collect();
+            let grant = wildcard_grants(role.id, &["write_data".to_string()]);
+            authz.touch(&grant).await.map_err(|e| {
+                format!("Cannot write the write_data grant to SpiceDB (SPICEDB_ENDPOINT): {e}")
+            })?;
+            store
+                .update_role(role.id, &role.name, &permissions, &role.restrictions)
+                .await
+                .map_err(db)?;
+            granted += 1;
+        }
+    }
+    store.record_migration(WRITE_DATA_MARKER).await.map_err(db)?;
+    tracing::info!("{WRITE_DATA_MARKER}: {granted} default roles granted write_data");
+    Ok(granted)
+}

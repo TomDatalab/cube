@@ -24,8 +24,9 @@ const WS_OWNER: &[&str] = &[
     "execute",
     "read objects",
     "write objects",
+    "write data",
 ];
-const WS_EDITOR: &[&str] = &["edit", "view", "query", "read objects", "write objects"];
+const WS_EDITOR: &[&str] = &["edit", "view", "query", "read objects", "write objects", "write data"];
 const WS_VIEWER: &[&str] = &["view", "query", "read objects"];
 
 /// `(filters: orders.region = region; blocks: orders.margin)`: what a role
@@ -78,6 +79,7 @@ fn role_perms(permissions: &[String]) -> Vec<&'static str> {
             "query" => Some("query"),
             "read_objects" => Some("read objects"),
             "write_objects" => Some("write objects"),
+            "write_data" => Some("write data"),
             "execute" => Some("execute"),
             _ => None,
         })
@@ -1241,7 +1243,7 @@ mod tests {
     fn an_organization_owner_manages_every_workspace_of_it() {
         let g = build(&input(vec![rel("organization", O, "owner")]));
         let id = format!("workspace:{W}");
-        assert_eq!(perms(&g, &id).len(), 7);
+        assert_eq!(perms(&g, &id).len(), 8);
         let r = &grant(&g, &id, "manage").unwrap().reasons;
         assert_eq!(r.len(), 1);
         assert_eq!(r[0].text, "owner of Acme");
@@ -1281,7 +1283,7 @@ mod tests {
         let id = format!("workspace:{W}");
         assert_eq!(
             perms(&g, &id),
-            ["edit", "view", "query", "read objects", "write objects"]
+            ["edit", "view", "query", "read objects", "write objects", "write data"]
         );
         let r = &grant(&g, &id, "edit").unwrap().reasons;
         assert_eq!(r[0].text, "editor through the rule Analysts");

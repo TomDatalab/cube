@@ -1,5 +1,5 @@
 import {
-  DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, useEffect, useMemo, useRef, useState,
+  DragEvent as ReactDragEvent, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouseEvent, useContext, useEffect, useMemo, useRef, useState,
 } from 'react';
 import { useHistory, useParams } from 'react-router-dom';
 import {
@@ -26,13 +26,15 @@ import { PanelToggle } from '../Schema/PanelToggle';
 import { ResizeHandle } from '../Schema/ResizeHandle';
 import { useCollapsed } from '../Schema/useCollapsed';
 import { useResizable } from '../Schema/useResizable';
-import { DashboardEditor } from './DashboardEditor';
 import './grid.css';
 import {
-  createDashboard, createFolder, DashboardSummary, deleteFolder, Folder, listDashboards, listFolders, listWorkspaces,
+  createFolder, createObject, DashboardSummary, deleteFolder, Folder, listFolders, listObjects, listWorkspaces,
   moveDashboard, updateFolder, WorkspaceSummary,
 } from './dashboards';
-import { DashboardGlyph, FolderGlyph } from './fileIcons';
+import {
+  DASHBOARD_KIND, FORM_KIND, KindContext, ObjectKind,
+} from './objectKinds';
+import { FolderGlyph } from './fileIcons';
 import { FolderAccessDialog } from './FolderAccessDialog';
 import { useDashboardCharts } from './dashboardPreview';
 import { PanelItems, THUMBNAIL_VIEWS } from './PanelItems';
@@ -43,11 +45,11 @@ import {
   buildFolderTree, canDropDashboard, dashboardMenu, folderMenu, folderPaths, folderTrail, levelOf, MenuAction, MenuItem, moveTargets, TreeItem,
   workspaceMenu,
 } from './folderTree';
-import { parseDashboardXml, readTextFile } from './xml';
+import { readTextFile } from './xml';
 
 const { Content, Sider } = Layout;
 
-export const DASHBOARDS_PATH = '/explorer/dashboards';
+export { DASHBOARDS_PATH } from './objectKinds';
 // The Data Model tree's sizes.
 const TREE_WIDTH = { initial: 300, min: 220, max: 560 };
 
@@ -154,6 +156,7 @@ function DashboardList({
   dragSource: (d: DashboardSummary) => Record<string, any>;
   dragged: DashboardSummary | null;
 }) {
+  const kind = useContext(KindContext);
   const l = loaded(listing);
   const folders = l?.folders ?? [];
   const trail = useMemo(() => folderTrail(folders, folderId), [folders, folderId]);
@@ -168,7 +171,7 @@ function DashboardList({
     () => items.flatMap((it) => (it.kind === 'dashboard' ? [it.dashboard] : [])),
     [items],
   );
-  const previews = useDashboardCharts(basePath, levelDashboards, THUMBNAIL_VIEWS.includes(view));
+  const previews = useDashboardCharts(basePath, levelDashboards, kind.thumbnails && THUMBNAIL_VIEWS.includes(view));
   const changeView = (mode: ViewMode) => {
     setView(mode);
     saveView(mode);
@@ -178,7 +181,7 @@ function DashboardList({
     saveSort(next);
   };
   if (!listing || listing === 'loading') return <CubeLoader />;
-  if ('error' in listing) return <Alert type="error" message="Could not list the dashboards" description={listing.error} />;
+  if ('error' in listing) return <Alert type="error" message={`Could not list the ${kind.plural}`} description={listing.error} />;
 
   const canWriteHere = here ? here.canWrite : listing.canWrite;
   const isOver = (target: string | null) => dropZone(target)['data-drop-over'] === 'true';
@@ -228,15 +231,15 @@ function DashboardList({
   return (
     <div data-testid="dashboard-list" className="tw:flex tw:flex-col tw:gap-3">
       <div className="tw:flex tw:items-center tw:justify-between tw:gap-3">
-        <h4 className="tw:m-0 tw:mr-auto tw:text-lg tw:font-medium">{`Dashboards of ${workspace.organizationName} / ${workspace.name} (${listing.dashboards.length})`}</h4>
+        <h4 className="tw:m-0 tw:mr-auto tw:text-lg tw:font-medium">{`${kind.Plural} of ${workspace.organizationName} / ${workspace.name} (${listing.dashboards.length})`}</h4>
         <UiButton
           disabled={!canWriteHere}
-          title={canWriteHere ? undefined : 'Your role here reads dashboards only'}
+          title={canWriteHere ? undefined : `Your role here reads ${kind.plural} only`}
           onClick={() => onNew(here)}
           data-testid={`new-in-${workspace.id}`}
         >
           <Plus />
-          New dashboard
+          {`New ${kind.noun}`}
         </UiButton>
         <UiButton variant="outline" disabled={!listing.canWrite} onClick={onImport} data-testid={`import-in-${workspace.id}`}>
           <FileUp />
@@ -302,7 +305,7 @@ function DashboardList({
 
       {items.length === 0 ? (
         <EmptyState>
-          {here ? 'This folder is empty' : (listing.canWrite ? 'No dashboards yet: a dashboard lays out visuals of this workspace\'s cubes' : 'No dashboards yet.')}
+          {here ? 'This folder is empty' : (listing.canWrite ? `No ${kind.plural} yet: ${kind.emptyHint}` : `No ${kind.plural} yet.`)}
         </EmptyState>
       ) : (
         <PanelItems
@@ -311,7 +314,7 @@ function DashboardList({
           sort={sort}
           onSort={(k) => changeSort(nextSort(sort, k))}
           itemProps={itemProps}
-          label={`${folderCount} folders, ${dashboardCount} dashboards`}
+          label={`${folderCount} folders, ${dashboardCount} ${kind.plural}`}
           previews={previews}
         />
       )}
@@ -329,6 +332,7 @@ function MoveDialog({
   onClose: () => void;
 }) {
   const ROOT = '__root__';
+  const kind = useContext(KindContext);
   const [picked, setPicked] = useState<string | undefined>();
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -353,7 +357,7 @@ function MoveDialog({
       await onSubmit(picked === ROOT ? null : picked);
       onClose();
     } catch (e: any) {
-      setError(e?.message || 'Could not move the dashboard');
+      setError(e?.message || `Could not move the ${kind.noun}`);
     } finally {
       setSaving(false);
     }
@@ -416,6 +420,26 @@ type MenuState = { x: number; y: number; key: string };
 type FolderIn = { workspace: WorkspaceSummary; folder: Folder | null };
 
 export function DashboardsPage() {
+  return <ObjectsPage kind={DASHBOARD_KIND} />;
+}
+
+export function FormsPage() {
+  return <ObjectsPage kind={FORM_KIND} />;
+}
+
+/** The page of a kind of workspace object (dashboards, forms): its workspaces, folders and items. */
+export function ObjectsPage({ kind }: { kind: ObjectKind }) {
+  return (
+    <KindContext.Provider value={kind}>
+      <ObjectsPageBody />
+    </KindContext.Provider>
+  );
+}
+
+function ObjectsPageBody() {
+  const kind = useContext(KindContext);
+  const DASHBOARDS_PATH = kind.path;
+  const { Editor, Glyph } = kind;
   const { session } = useRbac();
   const context = usePlaygroundContext();
   const basePath = (context?.basePath || '').replace(/\/$/, '');
@@ -477,9 +501,9 @@ export function DashboardsPage() {
 
   const loadListing = (workspaceId: string) => {
     setListings((l) => ({ ...l, [workspaceId]: l[workspaceId] && l[workspaceId] !== 'loading' && 'dashboards' in l[workspaceId] ? l[workspaceId] : 'loading' }));
-    return Promise.all([listDashboards(basePath, workspaceId), foldersOf(basePath, workspaceId)]).then(
+    return Promise.all([listObjects(basePath, workspaceId, kind.type), foldersOf(basePath, workspaceId)]).then(
       ([r, folders]) => setListings((l) => ({ ...l, [workspaceId]: { ...r, folders } })),
-      (e) => setListings((l) => ({ ...l, [workspaceId]: { error: e?.message || 'Could not list the dashboards' } }))
+      (e) => setListings((l) => ({ ...l, [workspaceId]: { error: e?.message || `Could not list the ${kind.plural}` } }))
     );
   };
 
@@ -544,7 +568,7 @@ export function DashboardsPage() {
     const key = `dash:${it.dashboard.id}`;
     return {
       key,
-      title: <Title kind="dashboard" nodeKey={key} icon={<DashboardGlyph size={16} />} text={it.dashboard.name} dnd={dragSource(it.dashboard)} />,
+      title: <Title kind="dashboard" nodeKey={key} icon={<Glyph size={16} />} text={it.dashboard.name} dnd={dragSource(it.dashboard)} />,
       isLeaf: true,
     };
   });
@@ -710,7 +734,7 @@ export function DashboardsPage() {
   async function create(name: string) {
     if (!creatingIn) return;
     const { workspace: ws, folder } = creatingIn;
-    const d = await createDashboard(basePath, ws.id, name, undefined, folder?.id ?? null);
+    const d = await createObject(basePath, ws.id, kind.type, name, kind.emptyContent(), folder?.id ?? null);
     await loadListing(ws.id);
     expand(`org:${ws.organizationId}`, `ws:${ws.id}`, ...(folder ? [`folder:${folder.id}`] : []));
     history.push(`${DASHBOARDS_PATH}/${d.id}`);
@@ -728,11 +752,11 @@ export function DashboardsPage() {
   async function importInto(ws: WorkspaceSummary, file: File) {
     setImporting(true);
     try {
-      const parsed = parseDashboardXml(await readTextFile(file));
-      const d = await createDashboard(basePath, ws.id, parsed.name, { charts: parsed.charts, settings: parsed.settings });
+      const parsed = kind.importXml(await readTextFile(file));
+      const d = await createObject(basePath, ws.id, kind.type, parsed.name, parsed.content);
       await loadListing(ws.id);
       expand(`org:${ws.organizationId}`, `ws:${ws.id}`);
-      notify.success(`Imported "${parsed.name}" with ${parsed.charts.length} visual(s)`);
+      notify.success(`Imported "${parsed.name}" with ${parsed.summary}`);
       parsed.warnings.forEach((w) => notify.info(w));
       history.push(`${DASHBOARDS_PATH}/${d.id}`);
     } catch (e: any) {
@@ -744,12 +768,13 @@ export function DashboardsPage() {
   }
 
   if (!session) {
-    return <EmptyState>Dashboards need RBAC: sign in to build them in your workspaces.</EmptyState>;
+    return <EmptyState>{`${kind.Plural} need RBAC: sign in to build them in your workspaces.`}</EmptyState>;
   }
 
   const menuTarget = menu ? targets.get(menu.key) : undefined;
   const menuListing = menuTarget ? listings[menuTarget.workspace.id] : undefined;
-  const menuItems = menuTarget ? menuFor(menuTarget, menuListing) : [];
+  const menuItems = (menuTarget ? menuFor(menuTarget, menuListing) : [])
+    .map((item) => ({ ...item, label: item.label.replace('dashboard', kind.noun) }));
   const menuName = (t: Target) => {
     if (t.kind === 'workspace') return `${t.workspace.organizationName} / ${t.workspace.name}`;
     return t.kind === 'folder' ? t.folder.name : t.dashboard.name;
@@ -845,7 +870,7 @@ export function DashboardsPage() {
       >
         {treeCollapsed ? (
           <div style={{ display: 'flex', justifyContent: 'center', padding: 8 }}>
-            <PanelToggle collapsed onToggle={toggleTree} label="the dashboards tree" />
+            <PanelToggle collapsed onToggle={toggleTree} label={`the ${kind.plural} tree`} />
           </div>
         ) : (
           <>
@@ -868,14 +893,14 @@ export function DashboardsPage() {
                 data-testid="new-dashboard"
               >
                 <Plus />
-                New dashboard
+                {`New ${kind.noun}`}
               </UiButton>
               <UiButton
                 variant="outline"
                 size="icon"
                 disabled={!canWriteSelected || importing}
-                aria-label="Import a dashboard from XML"
-                title={selected ? 'Import a dashboard from XML' : 'Select a workspace first'}
+                aria-label={`Import a ${kind.noun} from XML`}
+                title={selected ? `Import a ${kind.noun} from XML` : 'Select a workspace first'}
                 onClick={() => {
                   importTarget.current = selected ?? null;
                   importInput.current?.click();
@@ -885,17 +910,17 @@ export function DashboardsPage() {
                 <FileUp />
               </UiButton>
 
-              <PanelToggle collapsed={false} onToggle={toggleTree} label="the dashboards tree" className="tw:ml-auto" />
+              <PanelToggle collapsed={false} onToggle={toggleTree} label={`the ${kind.plural} tree`} className="tw:ml-auto" />
             </div>
             {renderTree()}
-            <ResizeHandle width={treeWidth} min={TREE_WIDTH.min} max={TREE_WIDTH.max} label="the dashboards tree" onResize={setTreeWidth} />
+            <ResizeHandle width={treeWidth} min={TREE_WIDTH.min} max={TREE_WIDTH.max} label={`the ${kind.plural} tree`} onResize={setTreeWidth} />
           </>
         )}
       </Sider>
 
       {id ? (
         <Content style={{ minHeight: 280, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
-          <DashboardEditor
+          <Editor
             key={id}
             basePath={basePath}
             id={id}
@@ -934,7 +959,7 @@ export function DashboardsPage() {
               dragged={dragged}
             />
           ) : (
-            <Empty style={{ marginTop: 50 }} description="Select a workspace to see its dashboards" />
+            <Empty style={{ marginTop: 50 }} description={`Select a workspace to see its ${kind.plural}`} />
           )}
         </Content>
       )}
@@ -1004,7 +1029,7 @@ export function DashboardsPage() {
       />
       <NameDialog
         title={creatingIn
-          ? `New dashboard in ${creatingIn.workspace.organizationName} / ${creatingIn.workspace.name}${creatingIn.folder ? ` / ${folderPaths(loaded(listings[creatingIn.workspace.id])?.folders ?? []).get(creatingIn.folder.id) ?? creatingIn.folder.name}` : ''}`
+          ? `New ${kind.noun} in ${creatingIn.workspace.organizationName} / ${creatingIn.workspace.name}${creatingIn.folder ? ` / ${folderPaths(loaded(listings[creatingIn.workspace.id])?.folders ?? []).get(creatingIn.folder.id) ?? creatingIn.folder.name}` : ''}`
           : null}
         onSubmit={({ name }) => create(name)}
         onClose={() => setCreatingIn(null)}

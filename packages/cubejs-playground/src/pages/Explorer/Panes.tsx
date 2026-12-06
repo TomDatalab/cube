@@ -72,7 +72,7 @@ export function removeField(chart: ChartSpec, field: string, well?: WellId): Cha
   return { ...chart, wells };
 }
 
-function PaneHeader({ icon, title, onClose }: { icon: ReactNode; title: string; onClose?: () => void }) {
+export function PaneHeader({ icon, title, onClose }: { icon: ReactNode; title: string; onClose?: () => void }) {
   return (
     <div className="tw:flex tw:items-center tw:gap-2 tw:border-b tw:border-border tw:px-3 tw:py-2">
       <span className="tw:text-primary tw:[&_svg]:size-4">{icon}</span>
@@ -86,7 +86,7 @@ function PaneHeader({ icon, title, onClose }: { icon: ReactNode; title: string; 
   );
 }
 
-function Section({ title, children, defaultOpen = true }: { title: string; children: ReactNode; defaultOpen?: boolean }) {
+export function Section({ title, children, defaultOpen = true }: { title: string; children: ReactNode; defaultOpen?: boolean }) {
   const [open, setOpen] = useState(defaultOpen);
   return (
     <div className="tw:border-b tw:border-border/60">

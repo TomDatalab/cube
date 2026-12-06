@@ -201,3 +201,35 @@ function LockBadge({ small }: { small: boolean }) {
     </g>
   );
 }
+
+/** A form: a sheet with labeled fields, a checkbox and a button. */
+export function FormGlyph({ size }: { size: number }) {
+  const small = size <= 24;
+  if (small) {
+    return (
+      <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden focusable="false" data-icon="form">
+        <rect x="8" y="5" width="48" height="54" rx="7" fill={SHEET.paper} stroke={SHEET.edge} strokeWidth="3" />
+        <rect x="16" y="15" width="32" height="7" rx="2" fill={SHEET.card} stroke={SHEET.blue} strokeWidth="2.5" />
+        <rect x="16" y="28" width="32" height="7" rx="2" fill={SHEET.card} stroke={SHEET.blue} strokeWidth="2.5" />
+        <rect x="16" y="43" width="16" height="8" rx="2.5" fill={SHEET.teal} />
+      </svg>
+    );
+  }
+  return (
+    <svg width={size} height={size} viewBox="0 0 64 64" aria-hidden focusable="false" data-icon="form">
+      <rect x="8" y="4" width="48" height="56" rx="5" fill={SHEET.paper} stroke={SHEET.edge} strokeWidth="1" />
+      <path d="M8 9a5 5 0 0 1 5-5h38a5 5 0 0 1 5 5v3H8Z" fill={SHEET.header} />
+      {/* Two labeled text boxes. */}
+      <rect x="13" y="16" width="14" height="2" rx="1" fill={SHEET.sky} />
+      <rect x="13" y="20" width="38" height="6" rx="1.5" fill={SHEET.card} stroke={SHEET.grid} strokeWidth="1" />
+      <rect x="13" y="29" width="10" height="2" rx="1" fill={SHEET.sky} />
+      <rect x="13" y="33" width="38" height="6" rx="1.5" fill={SHEET.card} stroke={SHEET.grid} strokeWidth="1" />
+      {/* A checked box and its label. */}
+      <rect x="13" y="43" width="5" height="5" rx="1" fill={SHEET.blue} />
+      <polyline points="14.2,45.6 15.4,46.8 17,44.4" fill="none" stroke={SHEET.card} strokeWidth="1" strokeLinecap="round" strokeLinejoin="round" />
+      <rect x="21" y="44.5" width="16" height="2" rx="1" fill={SHEET.grid} />
+      {/* The button. */}
+      <rect x="37" y="51" width="14" height="5" rx="1.5" fill={SHEET.teal} />
+    </svg>
+  );
+}

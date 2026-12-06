@@ -5,7 +5,7 @@
 mod support;
 
 use cubeserver::rbac::authz::{Authz, ObjectRef, Relationship, RelationshipFilter};
-use cubeserver::rbac::default_roles::{migrate_default_roles, MARKER};
+use cubeserver::rbac::default_roles::{grant_write_data, migrate_default_roles, MARKER};
 use cubeserver::rbac::fake::FakeAuthz;
 use cubeserver::rbac::store::{NewUser, RuleRole, Store};
 use support::TestDb;
@@ -95,10 +95,10 @@ macro_rules! db_test {
 
 db_test!(a_builtin_rule_moves_to_the_default_role_and_keeps_its_permissions, |store| {
     // Per key: the permissions it holds among those checked below.
-    const CHECKED: [&str; 6] = ["view", "query", "read_objects", "write_objects", "execute", "manage"];
+    const CHECKED: [&str; 7] = ["view", "query", "read_objects", "write_objects", "write_data", "execute", "manage"];
     let cases: [(&str, &[&str]); 3] = [
         ("owner", &CHECKED),
-        ("editor", &["view", "query", "read_objects", "write_objects"]),
+        ("editor", &["view", "query", "read_objects", "write_objects", "write_data"]),
         ("viewer", &["view", "query", "read_objects"]),
     ];
     let authz = FakeAuthz::new();
@@ -208,4 +208,45 @@ db_test!(a_deleted_default_role_is_neither_recreated_nor_an_error, |store| {
     assert!(store.default_role(org, "viewer").await.unwrap().is_none());
     assert_eq!(store.rule(rule).await.unwrap().unwrap().role.as_deref(), Some("viewer"));
     assert!(can(&authz, ws, "query").await);
+});
+
+db_test!(existing_owner_and_editor_roles_gain_write_data_once, |store| {
+    let authz = FakeAuthz::new();
+    let (org, ws, _) = old_rule(&store, &authz, "editor").await;
+    migrate_default_roles(&store, &authz).await.unwrap();
+    // As an organization seeded before write_data existed.
+    for key in ["owner", "editor", "viewer"] {
+        let role = store.default_role(org, key).await.unwrap().unwrap();
+        let without: Vec<String> =
+            role.permissions.iter().filter(|p| *p != "write_data").cloned().collect();
+        store
+            .update_role(role.id, &role.name, &without, &role.restrictions)
+            .await
+            .unwrap();
+        authz
+            .delete(&[Relationship {
+                resource: ObjectRef::new("role", role.id.to_string()),
+                relation: "can_write_data",
+                subject: ObjectRef::new("user", "*"),
+            }])
+            .await
+            .unwrap();
+    }
+    assert!(!can(&authz, ws, "write_data").await);
+
+    assert!(grant_write_data(&store, &authz).await.unwrap() >= 2);
+    assert!(can(&authz, ws, "write_data").await, "the editor rule writes data");
+    let editor = store.default_role(org, "editor").await.unwrap().unwrap();
+    assert_eq!(
+        editor.permissions,
+        ["view", "query", "read_objects", "write_objects", "write_data"]
+    );
+    let viewer = store.default_role(org, "viewer").await.unwrap().unwrap();
+    assert!(!viewer.permissions.contains(&"write_data".to_string()));
+    // Once: a role an admin takes write_data from later keeps it off.
+    store
+        .update_role(editor.id, &editor.name, &["view".to_string()], &editor.restrictions)
+        .await
+        .unwrap();
+    assert_eq!(grant_write_data(&store, &authz).await.unwrap(), 0);
 });

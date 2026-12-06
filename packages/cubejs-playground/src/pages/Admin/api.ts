@@ -54,7 +54,7 @@ export const memberName = (m: { user: string; username: string | null }) => m.us
 
 // The workspace permissions an organization's role can grant, in order.
 export const PERMISSIONS = [
-  'view', 'query', 'read_objects', 'write_objects', 'execute', 'manage',
+  'view', 'query', 'read_objects', 'write_objects', 'write_data', 'execute', 'manage',
 ] as const;
 export type Permission = typeof PERMISSIONS[number];
 
@@ -63,6 +63,7 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   query: 'Query data',
   read_objects: 'Read objects',
   write_objects: 'Write objects',
+  write_data: 'Write data (forms)',
   execute: 'Execute',
   manage: 'Manage (members, rules, the workspace)',
 };

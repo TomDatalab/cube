@@ -358,6 +358,18 @@ export const SECTIONS: Section[] = [
     ],
   },
   {
+    key: 'forms',
+    title: 'Forms',
+    description: 'A form is a workspace object of type form (create, list, move and delete it as above). '
+      + 'Its elements run on its connection from the form as saved: the request carries values only, bound as parameters.',
+    endpoints: [
+      { method: 'GET', path: '/v1/workspaces/:id/connections/:name/tables', summary: 'A connection released to the workspace: its tables and columns, and whether forms write to it', who: 'query' },
+      {
+        method: 'POST', path: '/v1/forms/:id/run', summary: 'Run an element of a form: insert, update or delete a row (a button, a table\'s delete), read a table\'s rows (select, with search) or a field\'s options', who: 'read on the form; query (select, options) or write_data (insert, update, delete)', body: { element: 'save', values: { name: 'Ana', age: 30 } },
+      },
+    ],
+  },
+  {
     key: 'folders',
     title: 'Folders',
     description: 'Folders and subfolders of a workspace\'s objects. An open folder inherits its parent\'s access; '

@@ -30,11 +30,12 @@ use crate::rbac::{authz_error, ObjectRef, Rbac, Relationship, RelationshipFilter
 use crate::services::RequestContext;
 
 /// The workspace permissions a role can grant, in display order.
-pub const PERMISSIONS: [&str; 6] = [
+pub const PERMISSIONS: [&str; 7] = [
     "view",
     "query",
     "read_objects",
     "write_objects",
+    "write_data",
     "execute",
     "manage",
 ];
@@ -79,8 +80,11 @@ fn can_relation(permission: &str) -> &'static str {
         "query" => "can_query",
         "read_objects" => "can_read_objects",
         "write_objects" => "can_write_objects",
+        "write_data" => "can_write_data",
         "execute" => "can_execute",
-        _ => "can_manage",
+        "manage" => "can_manage",
+        // `normalized` lets only PERMISSIONS through: an unknown one grants nothing it could abuse.
+        _ => "can_view",
     }
 }
 

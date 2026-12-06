@@ -663,9 +663,9 @@ export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberK
 
 export type WorkspaceSummary = { id: string; name: string; organizationId: string; organizationName: string };
 
-const base = (basePath: string) => basePath.replace(/\/$/, '');
+export const base = (basePath: string) => basePath.replace(/\/$/, '');
 
-async function send(url: string, method: string, body?: unknown): Promise<{ status: number; body: any }> {
+export async function send(url: string, method: string, body?: unknown): Promise<{ status: number; body: any }> {
   const response = await fetch(url, {
     method,
     headers: { ...authHeaders(), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
@@ -682,9 +682,9 @@ async function send(url: string, method: string, body?: unknown): Promise<{ stat
 }
 
 // The server's message, and its status (e.g. 404 from a server without folders).
-const failure = (r: { status: number; body: any }) => Object.assign(new Error(r.body?.error || `HTTP ${r.status}`), { status: r.status });
+export const failure = (r: { status: number; body: any }) => Object.assign(new Error(r.body?.error || `HTTP ${r.status}`), { status: r.status });
 
-function summary(o: any, canWrite?: boolean): DashboardSummary {
+export function summary(o: any, canWrite?: boolean): DashboardSummary {
   return {
     id: String(o.id),
     workspaceId: String(o.workspaceId),
@@ -711,7 +711,16 @@ export async function listWorkspaces(basePath: string): Promise<WorkspaceSummary
 }
 
 export async function listDashboards(basePath: string, workspaceId: string): Promise<{ dashboards: DashboardSummary[]; canWrite: boolean }> {
-  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/objects?type=${OBJECT_TYPE}`, 'GET');
+  return listObjects(basePath, workspaceId, OBJECT_TYPE);
+}
+
+/** The objects of one type of a workspace the caller reads (as `dashboards`, the page's listing shape). */
+export async function listObjects(
+  basePath: string,
+  workspaceId: string,
+  type: string,
+): Promise<{ dashboards: DashboardSummary[]; canWrite: boolean }> {
+  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/objects?type=${encodeURIComponent(type)}`, 'GET');
   if (r.status !== 200) throw failure(r);
   const canWrite = Boolean(r.body?.canWrite);
   const dashboards = (r.body?.objects ?? []).map((o: any) => summary(o, canWrite));
@@ -739,6 +748,26 @@ export async function createDashboard(
     name: name.trim(),
     contentType: 'application/json',
     content: serialize(content.charts, content.settings),
+    ...(folderId ? { folderId } : {}),
+  });
+  if (r.status !== 201) throw failure(r);
+  return summary(r.body, true);
+}
+
+/** A new object of `type` with JSON `content`, at the workspace's root or in a folder. */
+export async function createObject(
+  basePath: string,
+  workspaceId: string,
+  type: string,
+  name: string,
+  content: string,
+  folderId: string | null = null,
+): Promise<DashboardSummary> {
+  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/objects`, 'POST', {
+    type,
+    name: name.trim(),
+    contentType: 'application/json',
+    content,
     ...(folderId ? { folderId } : {}),
   });
   if (r.status !== 201) throw failure(r);

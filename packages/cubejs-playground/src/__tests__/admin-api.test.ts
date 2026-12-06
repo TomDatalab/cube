@@ -237,7 +237,7 @@ describe('the Admin page API client', () => {
     expect(withImplied(['query'])).toEqual(['view', 'query']);
     expect(withImplied(['write_objects'])).toEqual(['view', 'read_objects', 'write_objects']);
     expect(withImplied(['manage'])).toEqual(
-      ['view', 'query', 'read_objects', 'write_objects', 'execute', 'manage']
+      ['view', 'query', 'read_objects', 'write_objects', 'write_data', 'execute', 'manage']
     );
     expect(withImplied([])).toEqual([]);
   });

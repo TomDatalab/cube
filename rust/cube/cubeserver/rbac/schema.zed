@@ -39,6 +39,8 @@ definition workspace {
     permission query = viewer + viewer_rule->members + rule->query + edit
     permission read_objects = viewer + viewer_rule->members + rule->read_objects + edit
     permission write_objects = rule->write_objects + edit
+    // Inserir, alterar e apagar linhas pelas ações de um formulário.
+    permission write_data = rule->write_data + edit
     permission execute = rule->execute + manage
 }
 
@@ -49,6 +51,7 @@ definition role {
     relation can_query: user:*
     relation can_read_objects: user:*
     relation can_write_objects: user:*
+    relation can_write_data: user:*
     relation can_execute: user:*
     relation can_manage: user:*
 }
@@ -72,6 +75,7 @@ definition rule {
     permission query = members & role->can_query
     permission read_objects = members & role->can_read_objects
     permission write_objects = members & role->can_write_objects
+    permission write_data = members & role->can_write_data
     permission execute = members & role->can_execute
     permission manage = members & role->can_manage
 }

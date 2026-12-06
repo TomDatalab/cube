@@ -9,6 +9,7 @@ import {
   DatabaseOutlined,
   DownOutlined,
   IdcardOutlined,
+  FormOutlined,
   LayoutOutlined,
   LeftOutlined,
   NodeIndexOutlined,
@@ -76,6 +77,7 @@ export const NAV_PAGES: NavPage[] = [
     section: 'explorer',
     children: [
       { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
+      { path: '/explorer/forms', label: 'Forms', icon: <FormOutlined /> },
     ],
   },
   {
