@@ -10698,4 +10698,28 @@ db_test!(storage_folders_and_files_follow_roles_and_rules, |store| {
     assert_eq!(status, StatusCode::FORBIDDEN);
     let (status, _) = send(&env.router, Method::GET, "/cube/v1/storage/monitor", Some(&s.admin), None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // The overview counts what each viewed workspace's readable folders
+    // hold, and searches their files by name.
+    let (status, overview) = send(&env.router, Method::GET, "/cube/v1/storage/overview?q=CSV", Some(&s.caio), None).await;
+    assert_eq!(status, StatusCode::OK, "{overview}");
+    let w1_stats = overview["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == json!(f.w1))
+        .cloned()
+        .expect("W1 in caio's overview");
+    assert_eq!(w1_stats["files"], json!(3), "{w1_stats}");
+    assert_eq!(w1_stats["bytes"], json!(8 + 4 + 2));
+    assert_eq!(w1_stats["rootId"], json!(public));
+    assert_eq!(
+        overview["matches"],
+        json!([{ "workspaceId": f.w1, "folderId": private, "path": "private", "name": "a.csv", "size": 8, "modified": null }])
+    );
+    // dora views W2 only: W1's public files are not in her overview.
+    let (_, overview) = send(&env.router, Method::GET, "/cube/v1/storage/overview?q=txt", Some(&f.dora), None).await;
+    let ids: Vec<&Value> = overview["workspaces"].as_array().unwrap().iter().map(|w| &w["id"]).collect();
+    assert_eq!(ids, [&json!(f.w2)]);
+    assert_eq!(overview["matches"].as_array().unwrap().iter().map(|m| m["name"].clone()).collect::<Vec<_>>(), [json!("d.txt")]);
 });

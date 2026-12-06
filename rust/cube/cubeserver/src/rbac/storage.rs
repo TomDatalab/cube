@@ -93,6 +93,9 @@ pub trait FileStore: Send + Sync + std::fmt::Debug {
     async fn any_under(&self, prefix: &str) -> Result<bool, String>;
     /// Deletes every file starting with `prefix`; how many.
     async fn delete_under(&self, prefix: &str) -> Result<usize, String>;
+    /// Every file starting with `prefix`, at any depth: its key after
+    /// `prefix`, size and time.
+    async fn walk(&self, prefix: &str) -> Result<Vec<(String, FileEntry)>, String>;
 }
 
 /// The key of a file.
@@ -261,6 +264,19 @@ impl S3FileStore {
 
 #[async_trait]
 impl FileStore for S3FileStore {
+    async fn walk(&self, prefix: &str) -> Result<Vec<(String, FileEntry)>, String> {
+        Ok(self
+            .keys_under(prefix, false)
+            .await?
+            .into_iter()
+            .filter_map(|(key, size, modified)| {
+                let rest = key.strip_prefix(prefix)?.to_string();
+                let name = rest.rsplit('/').next().unwrap_or_default().to_string();
+                (!name.is_empty()).then_some((rest, FileEntry { name, size, modified }))
+            })
+            .collect())
+    }
+
     async fn list(&self, prefix: &str) -> Result<Vec<FileEntry>, String> {
         let mut files: Vec<FileEntry> = self
             .keys_under(prefix, true)
@@ -393,6 +409,21 @@ pub struct MemoryFileStore {
 
 #[async_trait]
 impl FileStore for MemoryFileStore {
+    async fn walk(&self, prefix: &str) -> Result<Vec<(String, FileEntry)>, String> {
+        let files = self.files.lock().unwrap();
+        Ok(files
+            .iter()
+            .filter_map(|(key, body)| {
+                let rest = key.strip_prefix(prefix)?.to_string();
+                let name = rest.rsplit('/').next().unwrap_or_default().to_string();
+                (!name.is_empty()).then_some((
+                    rest,
+                    FileEntry { name, size: body.bytes.len() as u64, modified: None },
+                ))
+            })
+            .collect())
+    }
+
     async fn list(&self, prefix: &str) -> Result<Vec<FileEntry>, String> {
         let files = self.files.lock().unwrap();
         Ok(files

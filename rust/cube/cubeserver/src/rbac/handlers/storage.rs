@@ -18,12 +18,12 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::folders::{body_folder_id, visible_folder};
-use super::{body, caller, resource_id};
+use super::{body, caller, resource_id, store_error};
 use crate::app::AppState;
 use crate::error::ApiError;
 use crate::rbac::storage::{self, FileStore};
 use crate::rbac::store::Folder;
-use crate::rbac::Rbac;
+use crate::rbac::{authz_error, Rbac};
 use crate::services::RequestContext;
 
 #[derive(Deserialize)]
@@ -75,6 +75,114 @@ pub async fn monitor(
         "samples": samples,
         "datanodes": datanodes,
     })))
+}
+
+#[derive(Deserialize)]
+pub struct OverviewQuery {
+    q: Option<String>,
+}
+
+/// How many files a search returns at most.
+const MATCHES: usize = 100;
+
+/// `GET /v1/storage/overview[?q=]` → `{workspaces: [{id, folders, files,
+/// bytes, modified, rootId}], matches: [{workspaceId, folderId, path, name,
+/// size, modified}]}`: per workspace the caller views, what its storage
+/// folders they read hold (`rootId`: the folder to open it at, its public one
+/// when they read it). With `q`, the files whose name holds it (at most 100,
+/// by name), from those folders only.
+pub async fn overview(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    axum::extract::Query(query): axum::extract::Query<OverviewQuery>,
+) -> Result<Json<Value>, ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    let store = files(rbac)?;
+    let term = query.q.as_deref().map(str::trim).filter(|q| !q.is_empty()).map(str::to_lowercase);
+    let (workspaces, readable) = futures::try_join!(
+        rbac.authz.lookup_resources("workspace", "view", user),
+        rbac.authz.lookup_resources("folder", "read_files", user),
+    )
+    .map_err(authz_error)?;
+    let readable: std::collections::HashSet<String> = readable.into_iter().collect();
+    let ids: Vec<uuid::Uuid> = workspaces.iter().filter_map(|id| id.parse().ok()).collect();
+    let workspaces = rbac
+        .store
+        .workspaces_by_ids(&ids)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?;
+    let mut out = Vec::new();
+    let mut matches = Vec::new();
+    for ws in workspaces {
+        let folders: Vec<Folder> = rbac
+            .store
+            .folders_of_workspace(ws.id)
+            .await
+            .map_err(|e| store_error(e, "Conflict"))?
+            .into_iter()
+            .filter(|f| f.kind == storage::KIND && readable.contains(&f.id.to_string()))
+            .collect();
+        if folders.is_empty() {
+            continue;
+        }
+        let by_id: std::collections::HashMap<String, &Folder> =
+            folders.iter().map(|f| (f.id.to_string(), f)).collect();
+        let entries = store.walk(&format!("{}/", ws.id)).await.map_err(failed)?;
+        let (mut count, mut bytes, mut modified) = (0u64, 0u64, None);
+        for (rest, entry) in entries {
+            // `<folder>/<name>`: a file of a folder the caller reads.
+            let Some((folder_id, name)) = rest.split_once('/') else { continue };
+            let Some(folder) = by_id.get(folder_id) else { continue };
+            if name.contains('/') {
+                continue;
+            }
+            count += 1;
+            bytes += entry.size;
+            modified = modified.max(entry.modified);
+            if term.as_ref().is_some_and(|t| entry.name.to_lowercase().contains(t)) {
+                matches.push(json!({
+                    "workspaceId": ws.id,
+                    "folderId": folder.id,
+                    "path": folder_path(&folders, folder),
+                    "name": entry.name,
+                    "size": entry.size,
+                    "modified": entry.modified.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+                }));
+            }
+        }
+        let root = folders
+            .iter()
+            .find(|f| storage::is_root(f) && f.name == storage::PUBLIC)
+            .or_else(|| folders.iter().find(|f| storage::is_root(f)))
+            .or_else(|| folders.first());
+        out.push(json!({
+            "id": ws.id,
+            "folders": folders.len(),
+            "files": count,
+            "bytes": bytes,
+            "modified": modified.map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
+            "rootId": root.map(|f| f.id),
+        }));
+    }
+    matches.sort_by(|a, b| a["name"].as_str().cmp(&b["name"].as_str()));
+    matches.truncate(MATCHES);
+    Ok(Json(json!({ "workspaces": out, "matches": matches })))
+}
+
+/// `public/Reports/2026`: the folder's names from its root, among `folders`.
+fn folder_path(folders: &[Folder], folder: &Folder) -> String {
+    let mut names = vec![folder.name.clone()];
+    let mut parent = folder.parent_id;
+    while let Some(id) = parent {
+        let Some(f) = folders.iter().find(|f| f.id == id) else { break };
+        if names.len() > folders.len() {
+            break;
+        }
+        names.push(f.name.clone());
+        parent = f.parent_id;
+    }
+    names.reverse();
+    names.join("/")
 }
 
 fn files(rbac: &Rbac) -> Result<&dyn FileStore, ApiError> {

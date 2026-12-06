@@ -180,6 +180,7 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
         )
         .route(&format!("{base}/v1/folders/:id/files"), get(storage::list))
         .route(&format!("{base}/v1/storage/monitor"), get(storage::monitor))
+        .route(&format!("{base}/v1/storage/overview"), get(storage::overview))
         .route(
             &format!("{base}/v1/folders/:id/files/:name"),
             get(storage::get)

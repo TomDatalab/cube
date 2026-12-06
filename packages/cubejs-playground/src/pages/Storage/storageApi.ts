@@ -52,6 +52,56 @@ export async function listFiles(basePath: string, folderId: string): Promise<Sto
   return files.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 }
 
+// The Files overview (`GET /v1/storage/overview[?q=]`): per workspace, what the storage folders the
+// caller reads hold, and a search over their files' names.
+
+export type StorageWorkspaceStats = {
+  id: string;
+  folders: number;
+  files: number;
+  bytes: number;
+  modified: string | null;
+  // The folder a click opens: its public one, when readable.
+  rootId: string | null;
+};
+
+export type StorageMatch = {
+  workspaceId: string;
+  folderId: string;
+  // `public/Reports`.
+  path: string;
+  name: string;
+  size: number;
+  modified: string | null;
+};
+
+export type StorageOverview = { workspaces: StorageWorkspaceStats[]; matches: StorageMatch[] };
+
+export async function fetchStorageOverview(basePath: string, q?: string): Promise<StorageOverview> {
+  const query = q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+  const r = await send(`${base(basePath)}/v1/storage/overview${query}`, 'GET');
+  if (r.status !== 200) throw failure(r);
+  const str = (v: any) => (v == null ? null : String(v));
+  return {
+    workspaces: (r.body?.workspaces ?? []).map((w: any) => ({
+      id: String(w.id),
+      folders: Number(w.folders ?? 0),
+      files: Number(w.files ?? 0),
+      bytes: Number(w.bytes ?? 0),
+      modified: str(w.modified),
+      rootId: str(w.rootId),
+    })),
+    matches: (r.body?.matches ?? []).map((m: any) => ({
+      workspaceId: String(m.workspaceId),
+      folderId: String(m.folderId),
+      path: String(m.path ?? ''),
+      name: String(m.name ?? ''),
+      size: Number(m.size ?? 0),
+      modified: str(m.modified),
+    })),
+  };
+}
+
 async function errorOf(response: Response): Promise<StorageError> {
   let body: any = null;
   try {

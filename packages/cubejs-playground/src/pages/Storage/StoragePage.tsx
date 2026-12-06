@@ -34,6 +34,7 @@ import {
   createStorageFolder, deleteFile, downloadFile, formatModified, formatSize, isRootFolder, isStorageOff, listFiles,
   listStorageFolders, rootHint, sortStorageRoots, STORAGE_PATH, StorageFile, updateFile, uploadFile,
 } from './storageApi';
+import { StorageOverview } from './StorageOverview';
 
 const { Content, Sider } = Layout;
 
@@ -355,6 +356,8 @@ export function StoragePage() {
               const toggle = () => setExpandedKeys((k) => (k.includes(key) ? k.filter((x) => x !== key) : [...k, key]));
               if (key.startsWith('ws:') && !listings[key.slice(3)]) loadListing(key.slice(3)).then(toggle);
               else toggle();
+              // An organization brings the overview back.
+              if (key.startsWith('org:') && folderId) history.push(STORAGE_PATH);
             }
           }}
         />
@@ -374,7 +377,7 @@ export function StoragePage() {
         </EmptyState>
       );
     }
-    if (!folderId) return <Empty style={{ marginTop: 50 }} description="Select a folder to see its files" />;
+    if (!folderId) return <StorageOverview basePath={basePath} workspaces={workspaces} onFolder={(id) => history.push(`${STORAGE_PATH}/${id}`)} />;
     if (!located) {
       const stillLoading = Object.values(listings).some((l) => l === 'loading');
       return stillLoading || !workspaces ? <CubeLoader /> : <Empty style={{ marginTop: 50 }} description="This folder is not there, or you cannot read it" />;

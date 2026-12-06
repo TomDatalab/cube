@@ -29,9 +29,9 @@ export function since(ms: number | null, now: number): string {
 const count = (n: number | null, noun: string, plural = `${noun}s`) => (n == null ? '…' : `${n} ${n === 1 ? noun : plural}`);
 
 // A color as a soft tint behind its icon, and as the card's glow.
-const tint = (color: string): CSSProperties => ({ color, backgroundColor: `${color}1f` });
+export const tint = (color: string): CSSProperties => ({ color, backgroundColor: `${color}1f` });
 
-function StatCard({
+export function StatCard({
   icon, label, value, hint, color, testId,
 }: { icon: ReactNode; label: string; value: ReactNode; hint?: ReactNode; color: string; testId: string }) {
   return (
@@ -58,7 +58,7 @@ function StatCard({
   );
 }
 
-function Chip({ children }: { children: ReactNode }) {
+export function Chip({ children }: { children: ReactNode }) {
   return (
     <span className="tw:inline-flex tw:items-center tw:gap-1 tw:rounded-full tw:bg-muted tw:px-2 tw:py-0.5 tw:text-xs tw:text-muted-foreground tw:tabular-nums">
       {children}
