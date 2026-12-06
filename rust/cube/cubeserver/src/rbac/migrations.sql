@@ -313,3 +313,19 @@ ALTER TABLE objects ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES folders (
 ALTER TABLE rules ADD COLUMN IF NOT EXISTS folder_id uuid REFERENCES folders (id);
 CREATE INDEX IF NOT EXISTS objects_folder_idx ON objects (folder_id);
 CREATE INDEX IF NOT EXISTS rules_folder_idx ON rules (folder_id);
+
+-- Each folder holds one kind of object (its `kind`, an object type: the
+-- Dashboards and Forms pages each list their own folders). Folders made
+-- before kinds hold dashboards, but those holding forms only, and the
+-- subfolders beneath them without other objects, are form folders.
+ALTER TABLE folders ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'dashboard';
+WITH RECURSIVE tree AS (
+    SELECT f.id FROM folders f
+     WHERE f.kind = 'dashboard'
+       AND EXISTS (SELECT 1 FROM objects o WHERE o.folder_id = f.id AND o.type = 'form')
+       AND NOT EXISTS (SELECT 1 FROM objects o WHERE o.folder_id = f.id AND o.type <> 'form')
+    UNION
+    SELECT c.id FROM folders c JOIN tree t ON c.parent_id = t.id
+     WHERE NOT EXISTS (SELECT 1 FROM objects o WHERE o.folder_id = c.id AND o.type <> 'form')
+)
+UPDATE folders SET kind = 'form' WHERE id IN (SELECT id FROM tree) AND kind <> 'form';

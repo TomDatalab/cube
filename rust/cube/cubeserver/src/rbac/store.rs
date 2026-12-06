@@ -419,6 +419,8 @@ pub struct Folder {
     pub restricted: bool,
     pub created_at: DateTime<Utc>,
     pub created_by: String,
+    /// The type of the objects it holds (`dashboard`, `form`, ...).
+    pub kind: String,
 }
 
 const USER_COLS: &str = "id, name, email, password_hash, disabled, created_at, \
@@ -426,7 +428,7 @@ const USER_COLS: &str = "id, name, email, password_hash, disabled, created_at, \
 const OBJECT_COLS: &str = "id, workspace_id, type, name, content_type, content, version, \
                            created_at, created_by, updated_at, updated_by, folder_id";
 const FOLDER_COLS: &str =
-    "id, workspace_id, parent_id, name, restricted, created_at, created_by";
+    "id, workspace_id, parent_id, name, restricted, created_at, created_by, kind";
 
 fn user_from(r: &Row) -> User {
     User {
@@ -564,6 +566,7 @@ fn folder_from(r: &Row) -> Folder {
         restricted: r.get(4),
         created_at: r.get(5),
         created_by: r.get(6),
+        kind: r.get(7),
     }
 }
 
@@ -1094,10 +1097,11 @@ mod q {
         name: &str,
         restricted: bool,
         created_by: &str,
+        kind: &str,
     ) -> Result<Folder, StoreError> {
         let sql = format!(
-            "INSERT INTO folders (id, workspace_id, parent_id, name, restricted, created_by) \
-             VALUES ($1, $2, $3, $4, $5, $6) RETURNING {FOLDER_COLS}"
+            "INSERT INTO folders (id, workspace_id, parent_id, name, restricted, created_by, kind) \
+             VALUES ($1, $2, $3, $4, $5, $6, $7) RETURNING {FOLDER_COLS}"
         );
         let row = c
             .query_one(
@@ -1109,6 +1113,7 @@ mod q {
                     &name,
                     &restricted,
                     &created_by,
+                    &kind,
                 ],
             )
             .await?;
@@ -1380,10 +1385,11 @@ macro_rules! shared_creates {
             name: &str,
             restricted: bool,
             created_by: &str,
+            kind: &str,
         ) -> Result<Folder, StoreError> {
             let guard = $conn(self).await?;
             let c: &tokio_postgres::Client = &guard;
-            q::create_folder(c, workspace_id, parent_id, name, restricted, created_by).await
+            q::create_folder(c, workspace_id, parent_id, name, restricted, created_by, kind).await
         }
         /// The folder with every field replaced, `None` when it does not
         /// exist; `Conflict` when a sibling folder already has the name.

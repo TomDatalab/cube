@@ -60,9 +60,9 @@ type Listing = Loaded | { error: string } | 'loading';
 const loaded = (l: Listing | undefined): Loaded | null => (l && l !== 'loading' && 'dashboards' in l ? l : null);
 
 /** The folders of a workspace; none from a server without folders (404). */
-async function foldersOf(basePath: string, workspaceId: string): Promise<Folder[]> {
+async function foldersOf(basePath: string, workspaceId: string, kind: string): Promise<Folder[]> {
   try {
-    return await listFolders(basePath, workspaceId);
+    return await listFolders(basePath, workspaceId, kind);
   } catch (e: any) {
     if (e?.status === 404) return [];
     throw e;
@@ -501,7 +501,7 @@ function ObjectsPageBody() {
 
   const loadListing = (workspaceId: string) => {
     setListings((l) => ({ ...l, [workspaceId]: l[workspaceId] && l[workspaceId] !== 'loading' && 'dashboards' in l[workspaceId] ? l[workspaceId] : 'loading' }));
-    return Promise.all([listObjects(basePath, workspaceId, kind.type), foldersOf(basePath, workspaceId)]).then(
+    return Promise.all([listObjects(basePath, workspaceId, kind.type), foldersOf(basePath, workspaceId, kind.type)]).then(
       ([r, folders]) => setListings((l) => ({ ...l, [workspaceId]: { ...r, folders } })),
       (e) => setListings((l) => ({ ...l, [workspaceId]: { error: e?.message || `Could not list the ${kind.plural}` } }))
     );
@@ -743,7 +743,7 @@ function ObjectsPageBody() {
   async function addFolder(name: string) {
     if (!newFolderIn) return;
     const { workspace: ws, folder: parent } = newFolderIn;
-    const f = await createFolder(basePath, ws.id, { name, parentId: parent?.id ?? null });
+    const f = await createFolder(basePath, ws.id, { name, parentId: parent?.id ?? null, kind: kind.type });
     await loadListing(ws.id);
     expand(`org:${ws.organizationId}`, `ws:${ws.id}`, ...(parent ? [`folder:${parent.id}`] : []), `folder:${f.id}`);
   }

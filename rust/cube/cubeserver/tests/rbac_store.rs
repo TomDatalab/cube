@@ -1502,13 +1502,13 @@ db_test!(folders_share_names_and_delete_only_empty, |store, _url| {
     store.create_user(&user("ann")).await.unwrap();
     let o = store.create_organization("o", "o", "ann").await.unwrap();
     let w = store.create_workspace(o.id, "w", "ann").await.unwrap();
-    let a = store.create_folder(w.id, None, "A", false, "ann").await.unwrap();
+    let a = store.create_folder(w.id, None, "A", false, "ann", "dashboard").await.unwrap();
     // Siblings may share a name (a 409 would reveal hidden folders).
-    let twin = store.create_folder(w.id, None, "A", true, "ann").await.unwrap();
+    let twin = store.create_folder(w.id, None, "A", true, "ann", "dashboard").await.unwrap();
     assert_ne!(twin.id, a.id);
-    let b = store.create_folder(w.id, Some(a.id), "A", false, "ann").await.unwrap();
+    let b = store.create_folder(w.id, Some(a.id), "A", false, "ann", "dashboard").await.unwrap();
     assert_eq!(b.parent_id, Some(a.id));
-    let c = store.create_folder(w.id, None, "C", false, "ann").await.unwrap();
+    let c = store.create_folder(w.id, None, "C", false, "ann", "dashboard").await.unwrap();
     store.update_folder(c.id, Some(a.id), "A", false).await.unwrap().unwrap();
     let moved = store.update_folder(c.id, Some(a.id), "C", true).await.unwrap().unwrap();
     assert!(moved.restricted);

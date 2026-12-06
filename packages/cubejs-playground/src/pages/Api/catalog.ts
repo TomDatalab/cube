@@ -373,12 +373,12 @@ export const SECTIONS: Section[] = [
   {
     key: 'folders',
     title: 'Folders',
-    description: 'Folders and subfolders of a workspace\'s objects. An open folder inherits its parent\'s access; '
+    description: 'Folders and subfolders of a workspace\'s objects, each holding one kind (dashboards and forms keep their own). An open folder inherits its parent\'s access; '
       + 'a restricted one is seen only by its rules\' members and the workspace\'s managers.',
     endpoints: [
-      { method: 'GET', path: '/v1/workspaces/:id/folders', summary: 'The workspace\'s folders the caller reads, with canWrite and canManage', who: 'view' },
+      { method: 'GET', path: '/v1/workspaces/:id/folders', summary: 'The workspace\'s folders the caller reads (of one kind: dashboard, form...), with canWrite and canManage', who: 'view', query: '?kind=form' },
       {
-        method: 'POST', path: '/v1/workspaces/:id/folders', summary: 'Create a folder (restricted needs manage)', who: 'write_objects (root), write on the parent', body: { name: 'Sales', parentId: null, restricted: false },
+        method: 'POST', path: '/v1/workspaces/:id/folders', summary: 'Create a folder of a kind (the type of the objects it holds, dashboard by default; a subfolder has its parent\'s kind; restricted needs manage)', who: 'write_objects (root), write on the parent', body: { name: 'Sales', parentId: null, restricted: false, kind: 'dashboard' },
       },
       {
         method: 'PATCH', path: '/v1/folders/:id', summary: 'Rename, restrict or open, or move a folder (parentId, null = the root)', who: 'write (name), manage (restricted, move)', body: { name: 'Sales EU' },

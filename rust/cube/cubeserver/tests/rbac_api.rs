@@ -10421,3 +10421,59 @@ db_test!(
         assert_eq!(status, StatusCode::NOT_FOUND);
     }
 );
+
+db_test!(dashboards_and_forms_keep_folders_of_their_own, |store| {
+    let d = data_scenario(store).await;
+    let (env, w1) = (&d.s.env, &d.w1);
+    let object = |kind: &str, name: &str, folder: &str| {
+        json!({ "type": kind, "name": name, "contentType": "application/json", "content": "{}", "folderId": folder })
+    };
+    let (status, dashboards) = create_folder(env, &d.s.caio, w1, json!({ "name": "Fibras" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{dashboards}");
+    assert_eq!(dashboards["kind"], "dashboard");
+    let (status, forms) = create_folder(env, &d.s.caio, w1, json!({ "name": "Fibras", "kind": "form" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{forms}");
+    let (dash_id, form_id) = (dashboards["id"].as_str().unwrap(), forms["id"].as_str().unwrap());
+
+    // Each page lists its own folders.
+    for (kind, id) in [("dashboard", dash_id), ("form", form_id)] {
+        let (status, body) = send(&env.router, Method::GET, &format!("/cube/v1/workspaces/{w1}/folders?kind={kind}"), Some(&d.s.caio), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let ids: Vec<&str> = body["folders"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [id], "{kind}: {body}");
+    }
+
+    // An object goes only into a folder of its kind, created there or moved.
+    let (status, body) = create_object(env, &d.s.caio, w1, object("form", "F", dash_id)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, dash) = create_object(env, &d.s.caio, w1, object("dashboard", "D", dash_id)).await;
+    assert_eq!(status, StatusCode::CREATED, "{dash}");
+    let (status, body) = send(
+        &env.router,
+        Method::PUT,
+        &format!("/cube/v1/objects/{}/folder", dash["id"].as_str().unwrap()),
+        Some(&d.s.caio),
+        Some(json!({ "folderId": form_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // A subfolder has its parent's kind.
+    let (status, _) = create_folder(env, &d.s.caio, w1, json!({ "name": "Sub", "parentId": dash_id, "kind": "form" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{form_id}"),
+        Some(&d.s.ana),
+        Some(json!({ "parentId": dash_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // The forms folder is empty, whatever the dashboards folder holds.
+    let (status, body) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{form_id}"), Some(&d.s.ana), None).await;
+    assert!(status == StatusCode::NO_CONTENT || status == StatusCode::OK, "{status} {body}");
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{dash_id}"), Some(&d.s.ana), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+});

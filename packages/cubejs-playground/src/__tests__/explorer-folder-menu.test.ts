@@ -71,7 +71,7 @@ describe('DashboardsPage folders', () => {
           ],
         });
       }
-      if (url === '/cube/v1/workspaces/w1/folders') return answer(200, { folders: FOLDERS });
+      if (url === '/cube/v1/workspaces/w1/folders?kind=dashboard') return answer(200, { folders: FOLDERS });
       if (url === '/cube/v1/objects/d3' && (init.method ?? 'GET') === 'GET') {
         return answer(200, {
           id: 'd3', workspaceId: 'w1', type: 'dashboard', name: 'Overview', version: 1, folderId: null, canWrite: true, encoding: 'utf8',

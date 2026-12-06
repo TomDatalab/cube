@@ -89,6 +89,19 @@ fn placement(object: Uuid, workspace: Uuid, folder: Option<Uuid>) -> Relationshi
     }
 }
 
+/// 400 unless a folder of `kind` holds objects of `object_type`: dashboards
+/// and forms keep folders of their own.
+fn same_kind(kind: &str, object_type: &str) -> Result<(), ApiError> {
+    if kind == object_type.trim() {
+        Ok(())
+    } else {
+        Err(ApiError::bad_request(format!(
+            "The folder holds {kind} objects, not {}",
+            object_type.trim()
+        )))
+    }
+}
+
 fn not_found() -> ApiError {
     ApiError::not_found("object not found")
 }
@@ -99,7 +112,7 @@ fn store_failed(e: StoreError) -> ApiError {
 }
 
 /// The object type: a short identifier (`pipeline`, `dashboard`).
-fn object_type(value: &str) -> Result<String, ApiError> {
+pub(crate) fn object_type(value: &str) -> Result<String, ApiError> {
     let value = value.trim();
     let valid = !value.is_empty()
         && value.len() <= 64
@@ -243,6 +256,9 @@ pub async fn create(
         Some(folder) => {
             let ws = visible_workspace(rbac, &id, "view", user).await?;
             let folder = folder_in(rbac, &folder, "folderId", ws.id, "write", user).await?;
+            if let Ok(Json(r)) = &request {
+                same_kind(&folder.kind, &r.r#type)?;
+            }
             (ws, Some(folder.id))
         }
         None => (visible_workspace(rbac, &id, "write_objects", user).await?, None),
@@ -379,6 +395,7 @@ pub async fn move_to_folder(
                 "The folder belongs to another workspace",
             ));
         }
+        same_kind(&row.kind, &object.r#type)?;
     }
     if folder == object.folder_id {
         tx.rollback().await.map_err(store_failed)?;

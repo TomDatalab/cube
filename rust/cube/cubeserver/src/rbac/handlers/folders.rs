@@ -16,13 +16,14 @@
 use std::collections::HashSet;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::objects::object_type;
 use super::workspaces::{visible_workspace, workspace_ref};
 use super::{body, caller, resource_id, resource_name, store_error};
 use crate::app::AppState;
@@ -37,6 +38,13 @@ pub struct NewFolder {
     name: String,
     parent_id: Option<String>,
     restricted: Option<bool>,
+    /// The type of the objects it holds; `dashboard` when left out.
+    kind: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct ListParams {
+    kind: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -150,6 +158,7 @@ fn view(folder: &Folder, can_write: bool, can_manage: bool) -> Value {
         "parentId": folder.parent_id,
         "name": folder.name,
         "restricted": folder.restricted,
+        "kind": folder.kind,
         "canWrite": can_write,
         "canManage": can_manage,
         "createdAt": folder
@@ -181,21 +190,26 @@ async fn lookup(rbac: &Rbac, permission: &str, user: &str) -> Result<HashSet<Str
         .collect())
 }
 
-/// `GET /v1/workspaces/{id}/folders` → `{folders: [...]}`: `view` on the
-/// workspace. Only the folders the caller reads; one whose parent they do
-/// not read keeps its `parentId`.
+/// `GET /v1/workspaces/{id}/folders[?kind=]` → `{folders: [...]}`: `view`
+/// on the workspace. Only the folders the caller reads (of `kind`, given
+/// one); one whose parent they do not read keeps its `parentId`.
 pub async fn list(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
     Path(id): Path<String>,
+    Query(params): Query<ListParams>,
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let ws = visible_workspace(rbac, &id, "view", user).await?;
-    let folders = rbac
+    let mut folders = rbac
         .store
         .folders_of_workspace(ws.id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
+    if let Some(kind) = params.kind.as_deref() {
+        let kind = object_type(kind)?;
+        folders.retain(|f| f.kind == kind);
+    }
     if folders.is_empty() {
         return Ok(Json(json!({ "folders": [] })));
     }
@@ -302,6 +316,7 @@ pub async fn create(
     let ws = visible_workspace(rbac, &id, "view", user).await?;
     let request = body(request)?;
     let name = resource_name(&request.name)?;
+    let kind = object_type(request.kind.as_deref().unwrap_or("dashboard"))?;
     let restricted = request.restricted.unwrap_or(false);
     let parent = request
         .parent_id
@@ -333,13 +348,19 @@ pub async fn create(
             .folders_of_workspace(ws.id)
             .await
             .map_err(|e| store_error(e, "Conflict"))?;
-        locked_folder(&tx, &folders, parent).await?;
+        let above = locked_folder(&tx, &folders, parent).await?;
+        if above.kind != kind {
+            return Err(ApiError::bad_request(format!(
+                "A {kind} folder cannot go inside a {} folder",
+                above.kind
+            )));
+        }
         if depth(&folders, parent) + 1 > MAX_DEPTH {
             return Err(too_deep());
         }
     }
     let folder = tx
-        .create_folder(ws.id, parent, &name, restricted, super::actor(&ctx)?)
+        .create_folder(ws.id, parent, &name, restricted, super::actor(&ctx)?, &kind)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     let grants = placement(&folder);
@@ -423,7 +444,13 @@ pub async fn update(
                 }
                 rbac.require_visible(&folder_ref(parent), "read", "write", user)
                     .await?;
-                locked_folder(&tx, &folders, parent).await?;
+                let above = locked_folder(&tx, &folders, parent).await?;
+                if above.kind != folder.kind {
+                    return Err(ApiError::bad_request(format!(
+                        "A {} folder cannot go inside a {} folder",
+                        folder.kind, above.kind
+                    )));
+                }
                 depth(&folders, parent)
             }
             None => {
@@ -543,6 +570,7 @@ mod tests {
             restricted,
             created_at: chrono::Utc::now(),
             created_by: "x".into(),
+            kind: "dashboard".into(),
         }
     }
 

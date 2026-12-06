@@ -146,6 +146,9 @@ describe('folder API client', () => {
       id: 'f1', workspaceId: 'w1', parentId: null, name: 'Sales', restricted: true, canWrite: true, canManage: false, createdAt: 't', createdBy: 'ana',
     }]);
     expect(fetchMock.mock.calls[0][0]).toBe('/cube/v1/workspaces/w%201/folders');
+    await listFolders('/cube', 'w1', 'form');
+    expect(fetchMock.mock.calls[1][0]).toBe('/cube/v1/workspaces/w1/folders?kind=form');
+    fetchMock.mockClear();
     const { dashboards, canWrite } = await listDashboards('/cube', 'w1');
     expect(canWrite).toBe(false);
     expect(dashboards.map((d) => [d.id, d.folderId, d.canWrite])).toEqual([['d2', null, false], ['d1', 'f1', true]]);
@@ -161,12 +164,14 @@ describe('folder API client', () => {
     }));
     expect((await createFolder('/cube', 'w1', { name: ' EU ', parentId: 'f1' })).parentId).toBe('f1');
     await createFolder('/cube', 'w1', { name: 'Top' });
+    await createFolder('/cube', 'w1', { name: 'Forms', kind: 'form' });
     await updateFolder('/cube', 'f2', { name: ' Europe ' });
     await updateFolder('/cube', 'f2', { restricted: true });
     await deleteFolder('/cube', 'f/2');
     expect(calls).toEqual([
       ['POST', '/cube/v1/workspaces/w1/folders', { name: 'EU', parentId: 'f1' }],
       ['POST', '/cube/v1/workspaces/w1/folders', { name: 'Top' }],
+      ['POST', '/cube/v1/workspaces/w1/folders', { name: 'Forms', kind: 'form' }],
       ['PATCH', '/cube/v1/folders/f2', { name: 'Europe' }],
       ['PATCH', '/cube/v1/folders/f2', { restricted: true }],
       ['DELETE', '/cube/v1/folders/f%2F2', undefined],

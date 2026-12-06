@@ -827,9 +827,10 @@ function folder(f: any): Folder {
   };
 }
 
-/** The folders of a workspace the caller reads. */
-export async function listFolders(basePath: string, workspaceId: string): Promise<Folder[]> {
-  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/folders`, 'GET');
+/** The folders of a workspace the caller reads: those holding objects of `kind` (each page has its own), or all. */
+export async function listFolders(basePath: string, workspaceId: string, kind?: string): Promise<Folder[]> {
+  const query = kind ? `?kind=${encodeURIComponent(kind)}` : '';
+  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/folders${query}`, 'GET');
   if (r.status !== 200) throw failure(r);
   return (r.body?.folders ?? []).map(folder);
 }
@@ -837,12 +838,13 @@ export async function listFolders(basePath: string, workspaceId: string): Promis
 export async function createFolder(
   basePath: string,
   workspaceId: string,
-  f: { name: string; parentId?: string | null; restricted?: boolean },
+  f: { name: string; parentId?: string | null; restricted?: boolean; kind?: string },
 ): Promise<Folder> {
   const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/folders`, 'POST', {
     name: f.name.trim(),
     ...(f.parentId ? { parentId: f.parentId } : {}),
     ...(f.restricted !== undefined ? { restricted: f.restricted } : {}),
+    ...(f.kind ? { kind: f.kind } : {}),
   });
   if (r.status !== 201) throw failure(r);
   return folder(r.body);
