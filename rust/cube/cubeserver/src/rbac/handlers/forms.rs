@@ -1,16 +1,18 @@
 //! Forms: objects of type `form` (stored through the objects API, see
 //! [`super::objects`]) whose elements read and write a connection's tables.
 //!
-//! - `GET /v1/workspaces/{id}/connections/{name}/tables`: a released
-//!   connection's schema → table → columns, for the form designer
-//!   (`query` on the workspace).
+//! - `GET /v1/workspaces/{id}/form-connections`: the connections of the
+//!   workspace's organization (as the Data Model lists them), `view`.
+//! - `GET /v1/workspaces/{id}/connections/{name}/tables`: a connection of the
+//!   workspace's organization: its schema → table → columns, for the form
+//!   designer (`query` on the workspace).
 //! - `POST /v1/forms/{id}/run`: runs one element of the saved form. The
 //!   statement is built here from the form as stored (its connection, the
 //!   element's table, columns and key); the request carries only values,
 //!   which are bound as parameters. Reading (`select`, `options`) needs
 //!   `query` on the form's workspace, writing (`insert`, `update`, `delete`)
-//!   `write_data`; both need `read` on the form and the connection released
-//!   to the workspace.
+//!   `write_data`; both need `read` on the form and a connection of the
+//!   form's organization.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
@@ -21,12 +23,12 @@ use axum::{Extension, Json};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::connections::released_connections;
 use super::workspaces::{visible_workspace, workspace_ref};
 use super::{body, caller, resource_id};
 use crate::app::AppState;
 use crate::error::ApiError;
-use crate::handlers::data_sources::stored_connection_driver;
+use crate::handlers::data_sources::{data_source_types, stored_connection_driver};
+use crate::rbac::Rbac;
 use crate::rbac::ObjectRef;
 use crate::services::RequestContext;
 
@@ -527,8 +529,41 @@ pub fn render(
 // Handlers
 // ---------------------------------------------------------------------------
 
+/// The connections of the organization a workspace belongs to.
+async fn organization_connections(rbac: &Rbac, organization: uuid::Uuid) -> Result<BTreeSet<String>, ApiError> {
+    Ok(rbac
+        .store
+        .connections_of_organization(organization)
+        .await
+        .map_err(|e| {
+            tracing::error!("Cannot read the organization's connections: {e}");
+            ApiError::internal()
+        })?
+        .into_iter()
+        .map(|c| c.name)
+        .collect())
+}
+
+/// `GET /v1/workspaces/{id}/form-connections`: `view` on the workspace. The
+/// connections of its organization (names and types, no settings).
+pub async fn connections(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, ApiError> {
+    let (rbac, user) = caller(&state, &ctx)?;
+    let ws = visible_workspace(rbac, &id, "view", user).await?;
+    let types = data_source_types(&state).await?;
+    let connections: Vec<Value> = organization_connections(rbac, ws.organization_id)
+        .await?
+        .into_iter()
+        .map(|name| json!({ "type": types.get(&name), "name": name }))
+        .collect();
+    Ok(Json(json!({ "connections": connections })))
+}
+
 /// `GET /v1/workspaces/{id}/connections/{name}/tables`: `query` on the
-/// workspace and the connection released to it.
+/// workspace, a connection of its organization.
 pub async fn tables(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -536,12 +571,12 @@ pub async fn tables(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let ws = visible_workspace(rbac, &id, "query", user).await?;
-    if !released_connections(rbac, &ws.id.to_string())
+    if !organization_connections(rbac, ws.organization_id)
         .await?
         .contains(&name)
     {
         return Err(ApiError::not_found(format!(
-            "No connection {name} is released to this workspace"
+            "The workspace's organization has no connection {name}"
         )));
     }
     let (db_type, driver) = stored_connection_driver(&state, &name).await?;
@@ -561,7 +596,7 @@ pub async fn tables(
 }
 
 /// `POST /v1/forms/{id}/run`: `read` on the form; `query` (reading) or
-/// `write_data` (writing) on its workspace; its connection released there.
+/// `write_data` (writing) on its workspace; a connection of its organization.
 pub async fn run(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -594,12 +629,21 @@ pub async fn run(
         .as_deref()
         .filter(|c| !c.trim().is_empty())
         .ok_or_else(|| bad("The form names no connection"))?;
-    if !released_connections(rbac, &object.workspace_id.to_string())
+    let workspace = rbac
+        .store
+        .workspace(object.workspace_id)
+        .await
+        .map_err(|e| {
+            tracing::error!("Cannot read the form's workspace: {e}");
+            ApiError::internal()
+        })?
+        .ok_or_else(|| ApiError::not_found("No such form"))?;
+    if !organization_connections(rbac, workspace.organization_id)
         .await?
         .contains(connection)
     {
         return Err(ApiError::forbidden(format!(
-            "Permission denied: connection {connection} is not released to the form's workspace"
+            "Permission denied: connection {connection} is not a connection of the form's organization"
         )));
     }
 

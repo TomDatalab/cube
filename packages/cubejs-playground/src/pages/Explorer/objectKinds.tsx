@@ -71,7 +71,7 @@ export const FORM_KIND: ObjectKind = {
   Noun: 'Form',
   plural: 'forms',
   Plural: 'Forms',
-  emptyHint: 'a form captures data into a table of one of this workspace\'s connections',
+  emptyHint: 'a form captures data into a table of one of the organization\'s connections',
   thumbnails: false,
   Glyph: FormGlyph,
   Editor: FormEditor,

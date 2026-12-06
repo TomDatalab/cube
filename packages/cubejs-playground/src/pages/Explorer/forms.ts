@@ -401,9 +401,9 @@ export async function deleteForm(basePath: string, id: string): Promise<void> {
 
 export type ConnectionSummary = { name: string; type: string };
 
-/** The connections released to a workspace. */
+/** The connections of the workspace's organization, as the Data Model lists them. */
 export async function listConnections(basePath: string, workspaceId: string): Promise<ConnectionSummary[]> {
-  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/connections`, 'GET');
+  const r = await send(`${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/form-connections`, 'GET');
   if (r.status !== 200) throw failure(r);
   return (r.body?.connections ?? []).map((c: any) => ({ name: String(c.name), type: String(c.type ?? '') }));
 }
@@ -411,7 +411,7 @@ export async function listConnections(basePath: string, workspaceId: string): Pr
 export type TableColumn = { name: string; type: string; primaryKey: boolean };
 export type ConnectionTables = { connection: string; type: string; writable: boolean; tables: { name: string; columns: TableColumn[] }[] };
 
-/** A released connection's tables, `schema.table` (a schema-less database: the table alone). */
+/** A connection's tables, `schema.table` (a schema-less database: the table alone). */
 export async function connectionTables(basePath: string, workspaceId: string, connection: string): Promise<ConnectionTables> {
   const r = await send(
     `${base(basePath)}/v1/workspaces/${encodeURIComponent(workspaceId)}/connections/${encodeURIComponent(connection)}/tables`,

@@ -264,6 +264,10 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             get(forms::tables),
         )
         .route(&format!("{base}/v1/forms/:id/run"), post(forms::run))
+        .route(
+            &format!("{base}/v1/workspaces/:id/form-connections"),
+            get(forms::connections),
+        )
 }
 
 /// The largest page a listing hands out.

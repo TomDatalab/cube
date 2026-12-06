@@ -10286,7 +10286,7 @@ db_test!(concurrent_moves_leave_one_consistent_placement, |store| {
 });
 
 db_test!(
-    forms_read_with_query_and_write_with_write_data_on_a_released_connection,
+    forms_read_with_query_and_write_with_write_data_on_an_organization_connection,
     |store| {
         let d = data_scenario(store).await;
         let (env, w1) = (&d.s.env, &d.w1);
@@ -10361,14 +10361,35 @@ db_test!(
         let (_, body) = run(d.s.caio.clone(), json!({ "element": "grid" })).await;
         assert_eq!(body["rows"], json!([[2, "Bruno", null]]), "{body}");
 
-        // A form on a connection not released to its workspace runs nothing.
+        // Any connection of the organization serves, released to the workspace or not (as the
+        // Data Model lists them): b_sqlite is only released to W2, and has no table people.
         let (_, other) = create_object(env, &d.s.caio, w1, form("Outro", "b_sqlite")).await;
         let path = format!("/cube/v1/forms/{}/run", other["id"].as_str().unwrap());
         let (status, body) =
             send(&env.router, Method::POST, &path, Some(&d.s.caio), Some(json!({ "element": "grid" }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("people"), "{body}");
+        // A connection the organization does not have runs nothing.
+        let (_, foreign) = create_object(env, &d.s.caio, w1, form("Fora", "c_sqlite")).await;
+        let path = format!("/cube/v1/forms/{}/run", foreign["id"].as_str().unwrap());
+        let (status, body) =
+            send(&env.router, Method::POST, &path, Some(&d.s.caio), Some(json!({ "element": "grid" }))).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
 
-        // The designer's tables: released connections only.
+        // The designer's connections: the organization's.
+        let (status, body) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/form-connections"),
+            Some(&d.s.bia),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let names: Vec<&str> = body["connections"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["a_sqlite", "b_sqlite"], "{body}");
+
+        // The designer's tables: the organization's connections only.
         let (status, body) = send(
             &env.router,
             Method::GET,
@@ -10384,6 +10405,15 @@ db_test!(
             &env.router,
             Method::GET,
             &format!("/cube/v1/workspaces/{w1}/connections/b_sqlite/tables"),
+            Some(&d.s.caio),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/connections/c_sqlite/tables"),
             Some(&d.s.caio),
             None,
         )

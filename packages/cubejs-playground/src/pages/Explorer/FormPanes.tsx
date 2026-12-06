@@ -535,7 +535,7 @@ export function FormDataPane({
           value={connection ?? undefined}
           disabled={readOnly}
           loading={!connections}
-          placeholder={connections && !connections.length ? 'No connection is released to this workspace' : 'Choose a connection'}
+          placeholder={connections && !connections.length ? 'This organization has no connection yet' : 'Choose a connection'}
           options={(connections ?? []).map((c) => ({ value: c.name, label: `${c.name} (${c.type})` }))}
           onChange={(v) => onConnection(v ?? null)}
         />
@@ -544,7 +544,7 @@ export function FormDataPane({
       <div className="tw:min-h-0 tw:flex-1 tw:overflow-auto tw:p-1">
         {loading ? <div className="tw:flex tw:justify-center tw:p-4"><Spinner /></div> : null}
         {error ? <p className="tw:m-0 tw:p-2 tw:text-xs tw:text-destructive">{error}</p> : null}
-        {!connection && !loading ? <p className="tw:m-0 tw:p-2 tw:text-xs tw:text-muted-foreground">The form reads and writes the tables of one connection released to this workspace.</p> : null}
+        {!connection && !loading ? <p className="tw:m-0 tw:p-2 tw:text-xs tw:text-muted-foreground">The form reads and writes the tables of one of the organization's connections.</p> : null}
         {tables && !tables.writable ? <p className="tw:m-0 tw:p-2 tw:text-xs tw:text-amber-600">{`${tables.type}: forms read this connection but do not write to it.`}</p> : null}
         {shown.map((t) => {
           const expanded = open === t.name || Boolean(term);
