@@ -3,7 +3,7 @@ import {
 } from 'react';
 import { Redirect } from 'react-router-dom';
 import {
-  Area, AreaChart, CartesianGrid, ComposedChart, Legend, Line, LineChart, matchByDataKey, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Area, AreaChart, CartesianGrid, ComposedChart, Legend, Line, matchByDataKey, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
   Boxes, CircleCheck, CircleX, Files, Gauge, HardDrive, Pause, Play, Server, Trash2,
@@ -169,6 +169,16 @@ function ChartCard({ title, children, className }: { title: string; children: Re
         <ResponsiveContainer width="100%" height="100%">{children as any}</ResponsiveContainer>
       </CardContent>
     </Card>
+  );
+}
+
+/** A vertical fade of `color`, from `top` opacity down to almost nothing. */
+function fade(id: string, color: string, top = 0.45) {
+  return (
+    <linearGradient key={id} id={id} x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stopColor={color} stopOpacity={top} />
+      <stop offset="95%" stopColor={color} stopOpacity={0.02} />
+    </linearGradient>
   );
 }
 
@@ -356,57 +366,71 @@ export function StorageMonitorPage() {
 
             <div className="tw:mt-4 tw:grid tw:grid-cols-1 tw:gap-4 tw:lg:grid-cols-2">
               <ChartCard title="Operations per minute" className="tw:lg:col-span-2">
-                <LineChart data={samples}>
+                <AreaChart data={samples}>
+                  <defs>
+                    {fade('sm-writes', BLUE, 0.3)}
+                    {fade('sm-reads', TEAL, 0.3)}
+                    {fade('sm-deletes', AMBER, 0.3)}
+                    {fade('sm-lists', VIOLET, 0.3)}
+                    {fade('sm-failures', RED, 0.3)}
+                  </defs>
                   <CartesianGrid {...GRID} />
                   {timeAxis(domain)}
                   <YAxis width={40} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(1)} />
-                  <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
-                  <Line type="monotone" name="Writes" dataKey="writesPerMin" stroke={BLUE} dot={false} strokeWidth={2} {...STREAM} />
-                  <Line type="monotone" name="Reads" dataKey="readsPerMin" stroke={TEAL} dot={false} strokeWidth={2} {...STREAM} />
-                  <Line type="monotone" name="Deletes" dataKey="deletesPerMin" stroke={AMBER} dot={false} strokeWidth={2} {...STREAM} />
-                  <Line type="monotone" name="Lists" dataKey="listsPerMin" stroke={VIOLET} dot={false} strokeWidth={2} {...STREAM} />
-                  <Line type="monotone" name="Failures" dataKey="failuresPerMin" stroke={RED} dot={false} strokeWidth={2} {...STREAM} />
-                </LineChart>
+                  <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
+                  <Area type="monotone" name="Writes" dataKey="writesPerMin" stroke={BLUE} fill="url(#sm-writes)" fillOpacity={1} dot={false} strokeWidth={2} {...STREAM} />
+                  <Area type="monotone" name="Reads" dataKey="readsPerMin" stroke={TEAL} fill="url(#sm-reads)" fillOpacity={1} dot={false} strokeWidth={2} {...STREAM} />
+                  <Area type="monotone" name="Deletes" dataKey="deletesPerMin" stroke={AMBER} fill="url(#sm-deletes)" fillOpacity={1} dot={false} strokeWidth={2} {...STREAM} />
+                  <Area type="monotone" name="Lists" dataKey="listsPerMin" stroke={VIOLET} fill="url(#sm-lists)" fillOpacity={1} dot={false} strokeWidth={2} {...STREAM} />
+                  <Area type="monotone" name="Failures" dataKey="failuresPerMin" stroke={RED} fill="url(#sm-failures)" fillOpacity={1} dot={false} strokeWidth={2} {...STREAM} />
+                </AreaChart>
               </ChartCard>
 
               <ChartCard title="S3 latency">
-                <LineChart data={samples}>
+                <AreaChart data={samples}>
+                  <defs>{fade('sm-latency', SKY)}</defs>
                   <CartesianGrid {...GRID} />
                   {timeAxis(domain)}
                   <YAxis width={52} tickFormatter={(v) => formatMs(v)} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatMs(Number(v))} />
-                  <Line type="monotone" name="Latency" dataKey="s3LatencyMs" stroke={SKY} dot={false} strokeWidth={2} {...STREAM} />
-                </LineChart>
+                  <Area type="monotone" name="Latency" dataKey="s3LatencyMs" stroke={SKY} fill="url(#sm-latency)" fillOpacity={1} dot={false} strokeWidth={2} {...STREAM} />
+                </AreaChart>
               </ChartCard>
 
               <ChartCard title="Ozone space (used, committed, capacity)">
                 <AreaChart data={samples}>
+                  <defs>
+                    {fade('sm-used', BLUE)}
+                    {fade('sm-committed', AMBER, 0.3)}
+                  </defs>
                   <CartesianGrid {...GRID} />
                   {timeAxis(domain)}
                   <YAxis width={64} tickFormatter={(v) => formatBytes(v)} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatBytes(Number(v))} />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                  <Area type="monotone" name="Used" dataKey="used" stroke={BLUE} fill={BLUE} fillOpacity={0.35} {...STREAM} />
-                  <Area type="monotone" name="Committed" dataKey="committed" stroke={AMBER} fill={AMBER} fillOpacity={0.2} {...STREAM} />
+                  <Area type="monotone" name="Used" dataKey="used" stroke={BLUE} fill="url(#sm-used)" fillOpacity={1} {...STREAM} />
+                  <Area type="monotone" name="Committed" dataKey="committed" stroke={AMBER} fill="url(#sm-committed)" fillOpacity={1} {...STREAM} />
                   <Area type="monotone" name="Capacity" dataKey="capacity" stroke={SKY} fill="none" strokeDasharray="4 3" {...STREAM} />
                 </AreaChart>
               </ChartCard>
 
               <ChartCard title="Host disk">
                 <AreaChart data={samples}>
+                  <defs>{fade('sm-disk', VIOLET)}</defs>
                   <CartesianGrid {...GRID} />
                   {timeAxis(domain)}
                   <YAxis width={64} tickFormatter={(v) => formatBytes(v)} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatBytes(Number(v))} />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                  <Area type="monotone" name="Used" dataKey="filesystemUsed" stroke={VIOLET} fill={VIOLET} fillOpacity={0.3} {...STREAM} />
+                  <Area type="monotone" name="Used" dataKey="filesystemUsed" stroke={VIOLET} fill="url(#sm-disk)" fillOpacity={1} {...STREAM} />
                   <Area type="monotone" name="Capacity" dataKey="filesystemCapacity" stroke={SKY} fill="none" strokeDasharray="4 3" {...STREAM} />
                 </AreaChart>
               </ChartCard>
 
               <ChartCard title="STORAGE bucket (size and files)">
                 <ComposedChart data={samples}>
+                  <defs>{fade('sm-bucket', TEAL)}</defs>
                   <CartesianGrid {...GRID} />
                   {timeAxis(domain)}
                   <YAxis yAxisId="bytes" width={64} tickFormatter={(v) => formatBytes(v)} {...AXIS} />
@@ -417,7 +441,7 @@ export function StorageMonitorPage() {
                     formatter={(v: any, name: any) => [name === 'Size' ? formatBytes(Number(v)) : formatNumber(Number(v)), name]}
                   />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                  <Area yAxisId="bytes" type="monotone" name="Size" dataKey="bucketBytes" stroke={TEAL} fill={TEAL} fillOpacity={0.3} {...STREAM} />
+                  <Area yAxisId="bytes" type="monotone" name="Size" dataKey="bucketBytes" stroke={TEAL} fill="url(#sm-bucket)" fillOpacity={1} {...STREAM} />
                   <Line yAxisId="keys" type="stepAfter" name="Files" dataKey="bucketKeys" stroke={BLUE} dot={false} strokeWidth={2} {...STREAM} />
                 </ComposedChart>
               </ChartCard>
