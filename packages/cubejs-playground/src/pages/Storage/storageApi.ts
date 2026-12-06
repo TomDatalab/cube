@@ -145,7 +145,7 @@ export function sortStorageRoots<T extends { name: string }>(roots: T[]): T[] {
 // the page asks for the ones after its last (`?since=`).
 
 export const MONITOR_KEEP_MS = 60 * 60 * 1000;
-export const MONITOR_DEFAULT_REFRESH_S = 15;
+export const MONITOR_DEFAULT_REFRESH_S = 5;
 
 /** One reading of the store; a number is null when its source did not answer (the first sample's rates too). */
 export type MonitorSample = {

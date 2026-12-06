@@ -3,7 +3,7 @@ import {
 } from 'react';
 import { Redirect } from 'react-router-dom';
 import {
-  Area, AreaChart, CartesianGrid, ComposedChart, Legend, Line, LineChart, ResponsiveContainer, Tooltip, XAxis, YAxis,
+  Area, AreaChart, CartesianGrid, ComposedChart, Legend, Line, LineChart, matchByDataKey, ResponsiveContainer, Tooltip, XAxis, YAxis,
 } from 'recharts';
 import {
   Boxes, CircleCheck, CircleX, Files, Gauge, HardDrive, Pause, Play, Server, Trash2,
@@ -22,7 +22,7 @@ import {
   formatBytes, formatClock, formatMs, formatNumber, formatPercent,
 } from '../Dashboard/metrics';
 import {
-  fetchMonitor, mergeMonitor, MONITOR_DEFAULT_REFRESH_S, MONITOR_KEEP_MS, MonitorDatanode, MonitorSample, MonitorSnapshot,
+  fetchMonitor, mergeMonitor, MONITOR_DEFAULT_REFRESH_S, MonitorDatanode, MonitorSample, MonitorSnapshot,
   STORAGE_PATH, StorageError,
 } from './storageApi';
 
@@ -35,9 +35,20 @@ const TOOLTIP_STYLE = {
   borderRadius: 8,
   fontSize: 12,
 };
-const TICK_MS = 10 * 60_000;
+// The charts show the last minute, ticks every 15 s, and slide: each point
+// keeps its identity (its time) and moves left at a steady pace that ends as
+// the next sample arrives, so an update reads as motion rather than a redraw.
+const WINDOW_MS = 60_000;
+const TICK_MS = 15_000;
+// Older samples drawn past the left edge (clipped), so the curve enters smoothly.
+const STREAM_PAD = 2;
+// `isAnimationActive` stays 'auto', so reduced motion turns it off.
+const streamOf = (refreshSeconds: number) => ({
+  animationDuration: Math.max(500, refreshSeconds * 1000 - 200),
+  animationEasing: 'linear',
+  animationMatchBy: matchByDataKey('ts'),
+} as const);
 const clockLabel = (ts: any) => formatClock(Number(ts));
-const minuteLabel = (ts: any) => formatClock(Number(ts)).slice(0, 5);
 const known = (v: number | null | undefined): v is number => typeof v === 'number' && Number.isFinite(v);
 
 /** "12 s ago", "3 min ago"… */
@@ -165,7 +176,7 @@ function timeAxis(domain: [number, number]) {
   const ticks: number[] = [];
   for (let t = Math.ceil(domain[0] / TICK_MS) * TICK_MS; t <= domain[1]; t += TICK_MS) ticks.push(t);
   return (
-    <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow ticks={ticks} interval={0} tickFormatter={minuteLabel} {...AXIS} />
+    <XAxis dataKey="ts" type="number" scale="time" domain={domain} allowDataOverflow ticks={ticks} interval={0} tickFormatter={clockLabel} {...AXIS} />
   );
 }
 
@@ -224,9 +235,18 @@ export function StorageMonitorPage() {
 
   const last = data?.samples.length ? data.samples[data.samples.length - 1] : null;
   const now = last?.at ?? Date.now();
-  const domain = useMemo<[number, number]>(() => [now - MONITOR_KEEP_MS, now], [now]);
-  const samples = useMemo(() => (data?.samples ?? []).map((s) => ({ ...s, ts: s.at })), [data]);
   const refresh = data?.refreshSeconds ?? MONITOR_DEFAULT_REFRESH_S;
+  // One sample behind the newest, which enters from the right edge.
+  const domain = useMemo<[number, number]>(() => {
+    const end = now - refresh * 1000;
+    return [end - WINDOW_MS, end];
+  }, [now, refresh]);
+  const samples = useMemo(() => {
+    const all = (data?.samples ?? []).map((s) => ({ ...s, ts: s.at }));
+    const first = all.findIndex((s) => s.ts > domain[0]);
+    return first < 0 ? all.slice(-STREAM_PAD) : all.slice(Math.max(0, first - STREAM_PAD));
+  }, [data, domain]);
+  const STREAM = useMemo(() => streamOf(refresh), [refresh]);
   const down = last ? !last.up || last.s3Up === false : false;
   const off = !data && error?.status === 503;
   const forbidden = error?.status === 403;
@@ -342,11 +362,11 @@ export function StorageMonitorPage() {
                   <YAxis width={40} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => Number(v).toFixed(1)} />
                   <Legend iconType="plainline" wrapperStyle={{ fontSize: 12 }} />
-                  <Line type="monotone" name="Writes" dataKey="writesPerMin" stroke={BLUE} dot={false} strokeWidth={2} isAnimationActive={false} />
-                  <Line type="monotone" name="Reads" dataKey="readsPerMin" stroke={TEAL} dot={false} strokeWidth={2} isAnimationActive={false} />
-                  <Line type="monotone" name="Deletes" dataKey="deletesPerMin" stroke={AMBER} dot={false} strokeWidth={2} isAnimationActive={false} />
-                  <Line type="monotone" name="Lists" dataKey="listsPerMin" stroke={VIOLET} dot={false} strokeWidth={2} isAnimationActive={false} />
-                  <Line type="monotone" name="Failures" dataKey="failuresPerMin" stroke={RED} dot={false} strokeWidth={2} isAnimationActive={false} />
+                  <Line type="monotone" name="Writes" dataKey="writesPerMin" stroke={BLUE} dot={false} strokeWidth={2} {...STREAM} />
+                  <Line type="monotone" name="Reads" dataKey="readsPerMin" stroke={TEAL} dot={false} strokeWidth={2} {...STREAM} />
+                  <Line type="monotone" name="Deletes" dataKey="deletesPerMin" stroke={AMBER} dot={false} strokeWidth={2} {...STREAM} />
+                  <Line type="monotone" name="Lists" dataKey="listsPerMin" stroke={VIOLET} dot={false} strokeWidth={2} {...STREAM} />
+                  <Line type="monotone" name="Failures" dataKey="failuresPerMin" stroke={RED} dot={false} strokeWidth={2} {...STREAM} />
                 </LineChart>
               </ChartCard>
 
@@ -356,7 +376,7 @@ export function StorageMonitorPage() {
                   {timeAxis(domain)}
                   <YAxis width={52} tickFormatter={(v) => formatMs(v)} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatMs(Number(v))} />
-                  <Line type="monotone" name="Latency" dataKey="s3LatencyMs" stroke={SKY} dot={false} strokeWidth={2} isAnimationActive={false} />
+                  <Line type="monotone" name="Latency" dataKey="s3LatencyMs" stroke={SKY} dot={false} strokeWidth={2} {...STREAM} />
                 </LineChart>
               </ChartCard>
 
@@ -367,9 +387,9 @@ export function StorageMonitorPage() {
                   <YAxis width={64} tickFormatter={(v) => formatBytes(v)} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatBytes(Number(v))} />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                  <Area type="monotone" name="Used" dataKey="used" stroke={BLUE} fill={BLUE} fillOpacity={0.35} isAnimationActive={false} />
-                  <Area type="monotone" name="Committed" dataKey="committed" stroke={AMBER} fill={AMBER} fillOpacity={0.2} isAnimationActive={false} />
-                  <Area type="monotone" name="Capacity" dataKey="capacity" stroke={SKY} fill="none" strokeDasharray="4 3" isAnimationActive={false} />
+                  <Area type="monotone" name="Used" dataKey="used" stroke={BLUE} fill={BLUE} fillOpacity={0.35} {...STREAM} />
+                  <Area type="monotone" name="Committed" dataKey="committed" stroke={AMBER} fill={AMBER} fillOpacity={0.2} {...STREAM} />
+                  <Area type="monotone" name="Capacity" dataKey="capacity" stroke={SKY} fill="none" strokeDasharray="4 3" {...STREAM} />
                 </AreaChart>
               </ChartCard>
 
@@ -380,8 +400,8 @@ export function StorageMonitorPage() {
                   <YAxis width={64} tickFormatter={(v) => formatBytes(v)} {...AXIS} />
                   <Tooltip contentStyle={TOOLTIP_STYLE} labelFormatter={clockLabel} formatter={(v: any) => formatBytes(Number(v))} />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                  <Area type="monotone" name="Used" dataKey="filesystemUsed" stroke={VIOLET} fill={VIOLET} fillOpacity={0.3} isAnimationActive={false} />
-                  <Area type="monotone" name="Capacity" dataKey="filesystemCapacity" stroke={SKY} fill="none" strokeDasharray="4 3" isAnimationActive={false} />
+                  <Area type="monotone" name="Used" dataKey="filesystemUsed" stroke={VIOLET} fill={VIOLET} fillOpacity={0.3} {...STREAM} />
+                  <Area type="monotone" name="Capacity" dataKey="filesystemCapacity" stroke={SKY} fill="none" strokeDasharray="4 3" {...STREAM} />
                 </AreaChart>
               </ChartCard>
 
@@ -397,8 +417,8 @@ export function StorageMonitorPage() {
                     formatter={(v: any, name: any) => [name === 'Size' ? formatBytes(Number(v)) : formatNumber(Number(v)), name]}
                   />
                   <Legend iconType="circle" wrapperStyle={{ fontSize: 12 }} />
-                  <Area yAxisId="bytes" type="monotone" name="Size" dataKey="bucketBytes" stroke={TEAL} fill={TEAL} fillOpacity={0.3} isAnimationActive={false} />
-                  <Line yAxisId="keys" type="stepAfter" name="Files" dataKey="bucketKeys" stroke={BLUE} dot={false} strokeWidth={2} isAnimationActive={false} />
+                  <Area yAxisId="bytes" type="monotone" name="Size" dataKey="bucketBytes" stroke={TEAL} fill={TEAL} fillOpacity={0.3} {...STREAM} />
+                  <Line yAxisId="keys" type="stepAfter" name="Files" dataKey="bucketKeys" stroke={BLUE} dot={false} strokeWidth={2} {...STREAM} />
                 </ComposedChart>
               </ChartCard>
             </div>

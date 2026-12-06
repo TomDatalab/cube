@@ -6,7 +6,7 @@
 //! |---|---|---|
 //! | `CUBE_STORAGE_RECON_URL` | | Recon (`http://127.0.0.1:9888`); unset, no monitor |
 //! | `CUBE_STORAGE_OM_URL` | | the OM's HTTP address (`http://127.0.0.1:9874`), for the operation rates |
-//! | `CUBE_STORAGE_MONITOR_SECONDS` | `15` | how often it samples (5-300) |
+//! | `CUBE_STORAGE_MONITOR_SECONDS` | `5` | how often it samples (5-300) |
 
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
@@ -17,7 +17,7 @@ use serde_json::Value;
 
 use super::storage::FileStore;
 
-pub const DEFAULT_SECONDS: u64 = 15;
+pub const DEFAULT_SECONDS: u64 = 5;
 /// How much history is kept.
 pub const WINDOW: Duration = Duration::from_secs(60 * 60);
 
