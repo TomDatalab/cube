@@ -50,7 +50,7 @@ describe('form editor', () => {
     vi.unstubAllGlobals();
   });
 
-  it('opens in Preview, with the brand logo, even for someone who can edit it', async () => {
+  it('opens in Preview, even for someone who can edit it', async () => {
     await act(async () => {
       root.render(createElement(MemoryRouter, null, createElement(FormEditor, { basePath: '/cube', id: 'f1' })));
     });
@@ -60,10 +60,10 @@ describe('form editor', () => {
     const q = (sel: string) => host.querySelector(sel) as HTMLElement | null;
     expect(q('[data-testid="mode-preview"]')?.getAttribute('aria-selected')).toBe('true');
     expect(q('[data-testid="form-runner"]')).not.toBeNull();
-    const logos = [...host.querySelectorAll('[data-testid="form-logo"] img')].map((i) => i.getAttribute('src'));
-    expect(logos).toEqual(['./form-logo-light-bg.svg', './cube-core-logo-adapted_for_dark_bg.svg']);
+    // No fixed logo: a brand is an image item of the form.
+    expect(host.querySelector('img')).toBeNull();
 
     await act(async () => q('[data-testid="mode-design"]')!.click());
-    expect(q('[data-testid="form-logo"]')).toBeNull();
+    expect(q('[data-testid="mode-design"]')?.getAttribute('aria-selected')).toBe('true');
   });
 });
