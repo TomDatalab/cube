@@ -105,6 +105,17 @@ function DesignPreview({ item }: { item: FormItem }) {
   return <DisplayItem item={item} />;
 }
 
+// The brand at the top of a filled-in form: the sidebar's logo on a dark card, its light-background
+// version otherwise. Both are files of the build, so a publication can put its own brand in place.
+function FormLogo() {
+  return (
+    <div data-testid="form-logo" className="tw:mb-5 tw:flex">
+      <img src="./form-logo-light-bg.svg" alt="" className="tw:h-7 tw:w-auto tw:dark:hidden" />
+      <img src="./cube-core-logo-adapted_for_dark_bg.svg" alt="" className="tw:hidden tw:h-7 tw:w-auto tw:dark:block" />
+    </div>
+  );
+}
+
 export function FormEditor({
   basePath, id, onDeleted, onSaved,
 }: EditorProps) {
@@ -117,7 +128,8 @@ export function FormEditor({
   const [saving, setSaving] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
-  const [mode, setMode] = useState<'design' | 'preview'>('design');
+  // A form opens as it is filled in; Design is a click away for whoever can edit it.
+  const [mode, setMode] = useState<'design' | 'preview'>('preview');
   const [componentsOpen, setComponentsOpen] = useState(true);
   const [dataOpen, setDataOpen] = useState(true);
   const [connections, setConnections] = useState<ConnectionSummary[] | null>(null);
@@ -143,7 +155,7 @@ export function FormEditor({
         setWarning(w ?? null);
         setDirty(false);
         setConflict(false);
-        setMode(f.canWrite ? 'design' : 'preview');
+        setMode('preview');
       },
       (e) => live && setLoadError(e?.message || 'Could not open the form'),
     );
@@ -464,6 +476,7 @@ export function FormEditor({
               ) : null}
               {items.length ? (
                 <div className="tw:mx-auto tw:rounded-xl tw:border tw:border-border tw:bg-card tw:p-6 tw:shadow-sm" style={{ maxWidth: content.settings.maxWidth ? content.settings.maxWidth + 48 : undefined }}>
+                  <FormLogo />
                   <FormRunner basePath={basePath} formId={form.id} content={content} stale={dirty} />
                 </div>
               ) : <EmptyState>This form has no items yet.</EmptyState>}
