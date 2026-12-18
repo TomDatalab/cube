@@ -74,7 +74,7 @@ function block(css: string, selector: string): string {
   return css.slice(start, css.indexOf('}', start));
 }
 
-const BG = parseColor('#171b2c');
+const BG = parseColor('#1c1c1c');
 
 describe('dark tokens', () => {
   it('covers every ui-kit color with a dark value and rgb triple', () => {
@@ -90,10 +90,10 @@ describe('dark tokens', () => {
     }
   });
 
-  it('defines the palette C playground variables', () => {
-    expect(DARK_CSS).toContain('--pg-bg: #171b2c;');
-    expect(DARK_CSS).toContain('--pg-accent: #8fb4e6;');
-    expect(DARK_CSS).toContain('--pg-text: #e8eaf3;');
+  it('defines the SofiaDB dark playground variables', () => {
+    expect(DARK_CSS).toContain('--pg-bg: #1c1c1c;');
+    expect(DARK_CSS).toContain('--pg-accent: #7bb1f4;');
+    expect(DARK_CSS).toContain('--pg-text: #eaeaea;');
   });
 
   it('defines every playground variable in both themes', () => {
@@ -112,8 +112,8 @@ describe('dark tokens', () => {
       expect(dark).toContain(`${name}: ${PG_DARK[name]};`);
     }
 
-    // the light page keeps the muted link color index.html had inline
-    expect(PG_LIGHT['--playground-muted']).toBe('#a9a9b6');
+    // the light page's muted link color, the one index.html has inline
+    expect(PG_LIGHT['--playground-muted']).toBe('#a3a3a3');
   });
 
   it('gives every query builder token a dark value', () => {
@@ -272,3 +272,15 @@ function specificity(selector: string): number[] {
 function compareSpecificity(a: number[], b: number[]): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
+
+describe('developer tokens', () => {
+  it('draws Cobalt2 over the dark theme, at a higher specificity', async () => {
+    const { DEVELOPER_CSS, PG_DEVELOPER } = await import('../theme/developer-tokens');
+
+    expect(DEVELOPER_CSS).toContain(':root[data-theme="dark"][data-variant="developer"] {');
+    expect(PG_DEVELOPER['--pg-bg']).toBe('#193549'); // editor.background
+    expect(PG_DEVELOPER['--pg-nav']).toBe('#15232d'); // sideBar.background
+    expect(PG_DEVELOPER['--primary']).toBe('#0088ff'); // button.background
+    expect(PG_DEVELOPER['--pg-accent']).toBe('#ffc600'); // list.highlightForeground
+  });
+});

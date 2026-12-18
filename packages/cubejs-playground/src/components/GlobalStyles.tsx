@@ -175,17 +175,17 @@ const GlobalStyles = createGlobalStyle`
     overflow: auto;
     background: transparent;
     /* The text is the colored copy's; the caret keeps the text color. */
-    color: var(--pg-text, #141446);
+    color: var(--pg-text, #3b3838);
     -webkit-text-fill-color: transparent;
-    caret-color: var(--pg-text, #141446);
+    caret-color: var(--pg-text, #3b3838);
   }
 
   .numbered-code-editor textarea::selection {
-    background: color-mix(in srgb, var(--pg-accent, #2f5597) 25%, transparent);
+    background: color-mix(in srgb, var(--pg-accent, #2a72e7) 25%, transparent);
   }
 
   .numbered-code-editor:focus-within {
-    border-color: var(--pg-accent, #2f5597);
+    border-color: var(--pg-accent, #2a72e7);
   }
 
   .numbered-code-editor textarea:disabled {

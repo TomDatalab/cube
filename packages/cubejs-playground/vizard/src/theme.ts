@@ -20,6 +20,12 @@ export function readPreference(): ThemePreference {
   try {
     const value = window.localStorage.getItem(THEME_STORAGE_KEY);
 
+    // the Playground's developer theme is its dark one in Cobalt2's colors:
+    // the vizard shows it as dark
+    if (value === 'developer') {
+      return 'dark';
+    }
+
     return value === 'light' || value === 'dark' ? value : 'system';
   } catch {
     return 'system';

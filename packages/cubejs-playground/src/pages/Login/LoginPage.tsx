@@ -58,7 +58,7 @@ export function LoginPage({ basePath, onLogin }: Props) {
   return (
     <div
       className="tw:relative tw:flex tw:min-h-screen tw:items-center tw:justify-center tw:p-4"
-      style={{ backgroundColor: 'var(--pg-bar, #21263f)', color: 'var(--pg-bar-text, #fff)' }}
+      style={{ backgroundColor: 'var(--pg-bar, #f8f8f8)', color: 'var(--pg-bar-text, #3b3838)' }}
     >
       <div className="tw:absolute tw:top-4 tw:right-4">
         <ThemeSwitcher />
@@ -66,7 +66,9 @@ export function LoginPage({ basePath, onLogin }: Props) {
 
       <Card className="tw:w-full tw:max-w-[360px] tw:gap-4 tw:py-5">
         <CardHeader className="tw:border-b tw:px-6 tw:pb-4">
-          <img src="./cube-logo-bossa.svg" className="tw:h-7 tw:w-auto tw:self-start" alt="Cube" />
+          {/* The card is light in the light theme: the logo with dark lettering there. */}
+          <img src="./cube-logo-bossa-light-bg.svg" className="tw:h-7 tw:w-auto tw:self-start tw:dark:hidden" alt="Cube" />
+          <img src="./cube-logo-bossa.svg" className="tw:hidden tw:h-7 tw:w-auto tw:self-start tw:dark:block" alt="Cube" />
         </CardHeader>
         <CardContent className="tw:px-6">
           <form className="tw:flex tw:flex-col tw:gap-4" onSubmit={submit} noValidate>

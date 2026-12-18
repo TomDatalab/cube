@@ -4,7 +4,7 @@
   font-weight: 400;
 
   color-scheme: light dark;
-  color: rgb(33, 38, 63);
+  color: rgb(59, 56, 56);
   background-color: white;
 
   font-synthesis: none;
@@ -61,62 +61,62 @@ iframe {
   }
 }
 
-/* Light theme: the bossa-arq-dashboard blues and navy in place of the ui-kit
+/* Light theme: the SofiaDB blue and neutral greys in place of the ui-kit
    purple, as in the Playground's src/theme/dark-tokens.ts. The dark block
    below wins at (1,2,0). */
 :root,
 :root #cube-ui-kit-root {
-  --purple-color: rgba(47, 85, 151, 1);
-  --purple-color-rgb: 47, 85, 151;
-  --purple-text-color: rgba(31, 58, 115, 1);
-  --purple-text-color-rgb: 31, 58, 115;
-  --purple-01-color: rgba(47, 85, 151, 1);
-  --purple-01-color-rgb: 47, 85, 151;
-  --purple-02-color: rgba(61, 115, 201, 1);
-  --purple-02-color-rgb: 61, 115, 201;
-  --purple-03-color: rgba(118, 156, 214, 1);
-  --purple-03-color-rgb: 118, 156, 214;
-  --purple-04-color: rgba(159, 182, 221, 1);
-  --purple-04-color-rgb: 159, 182, 221;
-  --text-color: rgba(65, 69, 88, 1);
-  --text-color-rgb: 65, 69, 88;
-  --dark-color: rgba(33, 38, 63, 1);
-  --dark-color-rgb: 33, 38, 63;
-  --dark-01-color: rgba(33, 38, 63, 1);
-  --dark-01-color-rgb: 33, 38, 63;
-  --dark-02-color: rgba(65, 69, 88, 1);
-  --dark-02-color-rgb: 65, 69, 88;
-  --dark-03-color: rgba(108, 115, 147, 1);
-  --dark-03-color-rgb: 108, 115, 147;
-  --dark-04-color: rgba(169, 173, 194, 1);
-  --dark-04-color-rgb: 169, 173, 194;
-  --dark-05-color: rgba(227, 228, 238, 1);
-  --dark-05-color-rgb: 227, 228, 238;
-  --light-color: rgba(246, 247, 251, 1);
-  --light-color-rgb: 246, 247, 251;
-  --primary-color: rgba(47, 85, 151, 1);
-  --primary-color-rgb: 47, 85, 151;
-  --primary-1: rgba(47, 85, 151, 0.9);
-  --primary-2: rgba(47, 85, 151, 0.8);
-  --primary-3: rgba(47, 85, 151, 0.7);
-  --primary-4: rgba(47, 85, 151, 0.6);
-  --primary-5: rgba(47, 85, 151, 0.5);
-  --primary-6: rgba(47, 85, 151, 0.4);
-  --primary-7: rgba(47, 85, 151, 0.3);
-  --primary-8: rgba(47, 85, 151, 0.2);
-  --primary-9: rgba(47, 85, 151, 0.1);
-  --primary-10: rgba(47, 85, 151, 0);
+  --purple-color: rgba(42, 114, 231, 1);
+  --purple-color-rgb: 42, 114, 231;
+  --purple-text-color: rgba(25, 84, 194, 1);
+  --purple-text-color-rgb: 25, 84, 194;
+  --purple-01-color: rgba(42, 114, 231, 1);
+  --purple-01-color-rgb: 42, 114, 231;
+  --purple-02-color: rgba(83, 151, 245, 1);
+  --purple-02-color-rgb: 83, 151, 245;
+  --purple-03-color: rgba(128, 185, 255, 1);
+  --purple-03-color-rgb: 128, 185, 255;
+  --purple-04-color: rgba(168, 210, 255, 1);
+  --purple-04-color-rgb: 168, 210, 255;
+  --text-color: rgba(82, 82, 82, 1);
+  --text-color-rgb: 82, 82, 82;
+  --dark-color: rgba(59, 56, 56, 1);
+  --dark-color-rgb: 59, 56, 56;
+  --dark-01-color: rgba(59, 56, 56, 1);
+  --dark-01-color-rgb: 59, 56, 56;
+  --dark-02-color: rgba(82, 82, 82, 1);
+  --dark-02-color-rgb: 82, 82, 82;
+  --dark-03-color: rgba(115, 115, 115, 1);
+  --dark-03-color-rgb: 115, 115, 115;
+  --dark-04-color: rgba(163, 163, 163, 1);
+  --dark-04-color-rgb: 163, 163, 163;
+  --dark-05-color: rgba(229, 229, 229, 1);
+  --dark-05-color-rgb: 229, 229, 229;
+  --light-color: rgba(245, 245, 245, 1);
+  --light-color-rgb: 245, 245, 245;
+  --primary-color: rgba(42, 114, 231, 1);
+  --primary-color-rgb: 42, 114, 231;
+  --primary-1: rgba(42, 114, 231, 0.9);
+  --primary-2: rgba(42, 114, 231, 0.8);
+  --primary-3: rgba(42, 114, 231, 0.7);
+  --primary-4: rgba(42, 114, 231, 0.6);
+  --primary-5: rgba(42, 114, 231, 0.5);
+  --primary-6: rgba(42, 114, 231, 0.4);
+  --primary-7: rgba(42, 114, 231, 0.3);
+  --primary-8: rgba(42, 114, 231, 0.2);
+  --primary-9: rgba(42, 114, 231, 0.1);
+  --primary-10: rgba(42, 114, 231, 0);
 }
 
-/* Dark theme, the navy palette (see src/theme/dark-tokens.ts in the Playground).
+/* Dark theme, the SofiaDB dark palette (see src/theme/dark-tokens.ts in the Playground).
    ui-kit's Root re-declares its tokens on #cube-ui-kit-root with a doubled
    class, (0,2,0), so the dark values need the id to win. */
 :root[data-theme="dark"] {
   color-scheme: dark;
-  color: #e8eaf3;
-  background-color: #171b2c;
-  --vizard-border-color: #333a57;
-  --vizard-tab-bg-color: #2a3150;
+  color: #eaeaea;
+  background-color: #1c1c1c;
+  --vizard-border-color: #3a3a3a;
+  --vizard-tab-bg-color: #223451;
 }
 
 :root[data-theme="dark"],
@@ -126,103 +126,103 @@ iframe {
   --pink-color-rgb: 255, 125, 160;
   --pink-02-color: rgba(255, 150, 185, 1);
   --pink-02-color-rgb: 255, 150, 185;
-  --purple-color: rgba(143, 180, 230, 1);
-  --purple-color-rgb: 143, 180, 230;
-  --purple-text-color: rgba(159, 190, 235, 1);
-  --purple-text-color-rgb: 159, 190, 235;
-  --purple-01-color: rgba(143, 180, 230, 1);
-  --purple-01-color-rgb: 143, 180, 230;
-  --purple-02-color: rgba(118, 156, 214, 1);
-  --purple-02-color-rgb: 118, 156, 214;
-  --purple-03-color: rgba(86, 120, 180, 1);
-  --purple-03-color-rgb: 86, 120, 180;
-  --purple-04-color: rgba(58, 84, 130, 1);
-  --purple-04-color-rgb: 58, 84, 130;
-  --text-color: rgba(203, 206, 222, 1);
-  --text-color-rgb: 203, 206, 222;
-  --dark-color: rgba(232, 234, 243, 1);
-  --dark-color-rgb: 232, 234, 243;
-  --dark-01-color: rgba(232, 234, 243, 1);
-  --dark-01-color-rgb: 232, 234, 243;
-  --dark-02-color: rgba(203, 206, 222, 1);
-  --dark-02-color-rgb: 203, 206, 222;
-  --dark-03-color: rgba(163, 168, 195, 1);
-  --dark-03-color-rgb: 163, 168, 195;
-  --dark-04-color: rgba(111, 117, 148, 1);
-  --dark-04-color-rgb: 111, 117, 148;
-  --dark-05-color: rgba(51, 58, 87, 1);
-  --dark-05-color-rgb: 51, 58, 87;
-  --grey-light-color: rgba(30, 35, 55, 1);
-  --grey-light-color-rgb: 30, 35, 55;
-  --light-color: rgba(38, 44, 67, 1);
-  --light-color-rgb: 38, 44, 67;
-  --white-color: rgba(30, 35, 55, 1);
-  --white-color-rgb: 30, 35, 55;
+  --purple-color: rgba(123, 177, 244, 1);
+  --purple-color-rgb: 123, 177, 244;
+  --purple-text-color: rgba(164, 205, 248, 1);
+  --purple-text-color-rgb: 164, 205, 248;
+  --purple-01-color: rgba(123, 177, 244, 1);
+  --purple-01-color-rgb: 123, 177, 244;
+  --purple-02-color: rgba(78, 139, 223, 1);
+  --purple-02-color-rgb: 78, 139, 223;
+  --purple-03-color: rgba(40, 101, 201, 1);
+  --purple-03-color-rgb: 40, 101, 201;
+  --purple-04-color: rgba(37, 84, 160, 1);
+  --purple-04-color-rgb: 37, 84, 160;
+  --text-color: rgba(212, 212, 212, 1);
+  --text-color-rgb: 212, 212, 212;
+  --dark-color: rgba(234, 234, 234, 1);
+  --dark-color-rgb: 234, 234, 234;
+  --dark-01-color: rgba(234, 234, 234, 1);
+  --dark-01-color-rgb: 234, 234, 234;
+  --dark-02-color: rgba(212, 212, 212, 1);
+  --dark-02-color-rgb: 212, 212, 212;
+  --dark-03-color: rgba(163, 163, 163, 1);
+  --dark-03-color-rgb: 163, 163, 163;
+  --dark-04-color: rgba(115, 115, 115, 1);
+  --dark-04-color-rgb: 115, 115, 115;
+  --dark-05-color: rgba(58, 58, 58, 1);
+  --dark-05-color-rgb: 58, 58, 58;
+  --grey-light-color: rgba(38, 38, 38, 1);
+  --grey-light-color-rgb: 38, 38, 38;
+  --light-color: rgba(46, 46, 46, 1);
+  --light-color-rgb: 46, 46, 46;
+  --white-color: rgba(38, 38, 38, 1);
+  --white-color-rgb: 38, 38, 38;
   --black-color: rgba(0, 0, 0, 1);
   --black-color-rgb: 0, 0, 0;
-  --danger-text-color: rgba(235, 77, 106, 1);
-  --danger-text-color-rgb: 235, 77, 106;
-  --danger-color: rgba(255, 55, 73, 1);
-  --danger-color-rgb: 255, 55, 73;
-  --light-grey-color: rgba(30, 35, 55, 1);
-  --light-grey-color-rgb: 30, 35, 55;
-  --success-color: rgba(63, 191, 127, 1);
-  --success-color-rgb: 63, 191, 127;
-  --success-text-color: rgba(63, 191, 127, 1);
-  --success-text-color-rgb: 63, 191, 127;
+  --danger-text-color: rgba(253, 76, 76, 1);
+  --danger-text-color-rgb: 253, 76, 76;
+  --danger-color: rgba(253, 76, 76, 1);
+  --danger-color-rgb: 253, 76, 76;
+  --light-grey-color: rgba(38, 38, 38, 1);
+  --light-grey-color-rgb: 38, 38, 38;
+  --success-color: rgba(81, 192, 122, 1);
+  --success-color-rgb: 81, 192, 122;
+  --success-text-color: rgba(81, 192, 122, 1);
+  --success-text-color-rgb: 81, 192, 122;
   --note-color: rgba(251, 188, 5, 1);
   --note-color-rgb: 251, 188, 5;
   --warning-color: rgba(226, 94, 54, 1);
   --warning-color-rgb: 226, 94, 54;
-  --border-color: rgba(51, 58, 87, 1);
-  --border-color-rgb: 51, 58, 87;
+  --border-color: rgba(58, 58, 58, 1);
+  --border-color-rgb: 58, 58, 58;
   --shadow-color: rgba(0, 0, 0, 0.4);
   --shadow-color-rgb: 0, 0, 0;
-  --draft-color: rgba(232, 234, 243, 0.2);
-  --draft-color-rgb: 232, 234, 243;
-  --minor-color: rgba(232, 234, 243, 0.65);
-  --minor-color-rgb: 232, 234, 243;
-  --success-bg-color: rgba(63, 191, 127, 0.12);
-  --success-bg-color-rgb: 63, 191, 127;
+  --draft-color: rgba(234, 234, 234, 0.2);
+  --draft-color-rgb: 234, 234, 234;
+  --minor-color: rgba(234, 234, 234, 0.65);
+  --minor-color-rgb: 234, 234, 234;
+  --success-bg-color: rgba(81, 192, 122, 0.12);
+  --success-bg-color-rgb: 81, 192, 122;
   --note-bg-color: rgba(251, 188, 5, 0.12);
   --note-bg-color-rgb: 251, 188, 5;
   --note-text-color: rgba(251, 188, 5, 1);
   --note-text-color-rgb: 251, 188, 5;
-  --danger-bg-color: rgba(255, 55, 73, 0.1);
-  --danger-bg-color-rgb: 255, 55, 73;
-  --danger-bg-hover-color: rgba(255, 55, 73, 0.16);
-  --danger-bg-hover-color-rgb: 255, 55, 73;
-  --dark-75-color: rgba(232, 234, 243, 0.75);
-  --dark-75-color-rgb: 232, 234, 243;
-  --primary-color: rgba(143, 180, 230, 1);
-  --primary-color-rgb: 143, 180, 230;
+  --danger-bg-color: rgba(253, 76, 76, 0.1);
+  --danger-bg-color-rgb: 253, 76, 76;
+  --danger-bg-hover-color: rgba(253, 76, 76, 0.16);
+  --danger-bg-hover-color-rgb: 253, 76, 76;
+  --dark-75-color: rgba(234, 234, 234, 0.75);
+  --dark-75-color-rgb: 234, 234, 234;
+  --primary-color: rgba(123, 177, 244, 1);
+  --primary-color-rgb: 123, 177, 244;
   --pink-8-color: rgba(255, 125, 160, 0.2);
   --pink-8-color-rgb: 255, 125, 160;
   --pink-9-color: rgba(255, 125, 160, 0.1);
   --pink-9-color-rgb: 255, 125, 160;
-  --disabled-color: rgba(232, 234, 243, 0.25);
-  --disabled-color-rgb: 232, 234, 243;
-  --disabled-text-color: rgba(232, 234, 243, 0.25);
-  --disabled-text-color-rgb: 232, 234, 243;
-  --disabled-bg: rgba(51, 58, 87, 0.4);
-  --disabled-bg-color: rgba(51, 58, 87, 0.4);
-  --disabled-bg-color-rgb: 51, 58, 87;
-  --primary-1: rgba(143, 180, 230, 0.9);
-  --primary-2: rgba(143, 180, 230, 0.8);
-  --primary-3: rgba(143, 180, 230, 0.7);
-  --primary-4: rgba(143, 180, 230, 0.6);
-  --primary-5: rgba(143, 180, 230, 0.5);
-  --primary-6: rgba(143, 180, 230, 0.4);
-  --primary-7: rgba(143, 180, 230, 0.3);
-  --primary-8: rgba(143, 180, 230, 0.2);
-  --primary-9: rgba(143, 180, 230, 0.1);
-  --primary-10: rgba(143, 180, 230, 0);
+  --disabled-color: rgba(234, 234, 234, 0.25);
+  --disabled-color-rgb: 234, 234, 234;
+  --disabled-text-color: rgba(234, 234, 234, 0.25);
+  --disabled-text-color-rgb: 234, 234, 234;
+  --disabled-bg: rgba(58, 58, 58, 0.4);
+  --disabled-bg-color: rgba(58, 58, 58, 0.4);
+  --disabled-bg-color-rgb: 58, 58, 58;
+  --primary-1: rgba(123, 177, 244, 0.9);
+  --primary-2: rgba(123, 177, 244, 0.8);
+  --primary-3: rgba(123, 177, 244, 0.7);
+  --primary-4: rgba(123, 177, 244, 0.6);
+  --primary-5: rgba(123, 177, 244, 0.5);
+  --primary-6: rgba(123, 177, 244, 0.4);
+  --primary-7: rgba(123, 177, 244, 0.3);
+  --primary-8: rgba(123, 177, 244, 0.2);
+  --primary-9: rgba(123, 177, 244, 0.1);
+  --primary-10: rgba(123, 177, 244, 0);
 }
 
 /* ui-kit's GlobalStyles paint the body white with !important */
 :root[data-theme="dark"] body {
-  background-color: #171b2c !important;
-  color: rgba(232, 234, 243, 0.75);
+  background-color: #1c1c1c !important;
+  color: rgba(234, 234, 234, 0.75);
 }
 
 :root[data-theme="dark"] .monaco-editor.monaco-editor .scroll-decoration {

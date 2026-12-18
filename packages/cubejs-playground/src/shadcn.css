@@ -58,23 +58,24 @@
    * html[data-theme="dark"]), so shadcn screens match the antd ones.
    */
   --background: var(--pg-surface, #ffffff);
-  --foreground: var(--pg-text, #21263f);
+  --foreground: var(--pg-text, #3b3838);
   --card: var(--pg-surface, #ffffff);
-  --card-foreground: var(--pg-text, #21263f);
+  --card-foreground: var(--pg-text, #3b3838);
   --popover: var(--pg-raised, #ffffff);
-  --popover-foreground: var(--pg-text, #21263f);
-  --primary: var(--pg-accent, #2f5597);
-  --primary-foreground: var(--pg-bar-text, #ffffff);
-  --secondary: var(--pg-subtle, #f6f7fb);
-  --secondary-foreground: var(--pg-text, #21263f);
-  --muted: var(--pg-subtle, #f6f7fb);
-  --muted-foreground: var(--pg-muted, #6c7393);
-  --accent: var(--pg-hover, #edf3fb);
-  --accent-foreground: var(--pg-text, #21263f);
+  --popover-foreground: var(--pg-text, #3b3838);
+  --primary: var(--pg-accent, #2a72e7);
+  /* White on the light theme's blue, dark on the dark theme's light blue. */
+  --primary-foreground: var(--pg-on-accent, #ffffff);
+  --secondary: var(--pg-subtle, #f5f5f5);
+  --secondary-foreground: var(--pg-text, #3b3838);
+  --muted: var(--pg-subtle, #f5f5f5);
+  --muted-foreground: var(--pg-muted, #737373);
+  --accent: var(--pg-hover, #d2d7e0);
+  --accent-foreground: var(--pg-text, #3b3838);
   --destructive: var(--pg-negative, #c2371b);
-  --border: var(--pg-line, #e3e4ee);
-  --input: var(--pg-line, #e3e4ee);
-  --ring: var(--pg-accent, #2f5597);
+  --border: var(--pg-line, #e5e5e5);
+  --input: var(--pg-line, #e5e5e5);
+  --ring: var(--pg-accent, #2a72e7);
   /* The Models canvas' table colors (TABLE_COLORS in models/modelGraph.ts). */
   --model-slate: var(--pg-model-slate, #64748b);
   --model-blue: var(--pg-model-blue, #3b82f6);
@@ -91,10 +92,6 @@
   --model-ink: var(--pg-model-ink, #111827);
 }
 
-/* The dark accent is light: text on it is the dark page color. */
-:root[data-theme="dark"] {
-  --primary-foreground: var(--pg-bg, #171b2c);
-}
 
 /* What preflight would give shadcn's elements, and only them. */
 @layer base {
@@ -142,13 +139,13 @@
 }
 th:hover > .pg-col-resize::after,
 [data-qa="ResultsColumnHeader"]:hover > .pg-col-resize::after {
-  background: var(--pg-line, #e3e4ee);
+  background: var(--pg-line, #e5e5e5);
 }
 .pg-col-resize:hover::after,
 .pg-col-resize.active::after {
   top: 0;
   bottom: 0;
-  background: var(--pg-accent, #2f5597);
+  background: var(--pg-accent, #2a72e7);
 }
 body.pg-col-resizing,
 body.pg-col-resizing * {

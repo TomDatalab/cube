@@ -157,6 +157,7 @@ const Aside = styled.aside<{ $collapsed: boolean }>`
   padding: 0 12px;
   background: var(--pg-nav);
   color: var(--pg-nav-text);
+  border-right: 1px solid var(--pg-nav-border);
   z-index: 10;
 `;
 
@@ -188,6 +189,20 @@ const Logo = styled.span<{ $collapsed: boolean }>`
     width: auto;
     max-width: none;
   }
+
+  /* The sidebar is light in the light theme and dark in the dark one: the
+     logo whose lettering shows on it. */
+  img.pg-logo-on-dark {
+    display: none;
+  }
+
+  :root[data-theme='dark'] & img.pg-logo-on-light {
+    display: none;
+  }
+
+  :root[data-theme='dark'] & img.pg-logo-on-dark {
+    display: block;
+  }
 `;
 
 const CollapseButton = styled.button`
@@ -211,9 +226,9 @@ const CollapseButton = styled.button`
 `;
 
 type RowProps = {
-  // The current page: deep navy with teal text.
+  // The current page: the primary at 25% with blue text.
   $active: boolean;
-  // A group holding the current page: teal text only.
+  // A group holding the current page: blue text only.
   $current?: boolean;
   $collapsed: boolean;
   // How far the row sits in: 1 inside a group or under the divider.
@@ -442,7 +457,8 @@ export function Sidebar({ pathname }: Props) {
     <Aside $collapsed={collapsed} data-testid="sidebar">
       <Brand $collapsed={collapsed}>
         <Logo $collapsed={collapsed}>
-          <img src="./cube-core-logo-adapted_for_dark_bg.svg" alt="Cube" />
+          <img className="pg-logo-on-light" src="./cube-core-logo-adapted_for_light_bg.svg" alt="Cube" />
+          <img className="pg-logo-on-dark" src="./cube-core-logo-adapted_for_dark_bg.svg" alt="Cube" />
         </Logo>
         {narrow ? null : (
           <CollapseButton

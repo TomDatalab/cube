@@ -1,18 +1,18 @@
 const colors = {
   pink: '255, 100, 146',
-  purple: '47, 85, 151', // bossa-arq blue #2f5597
-  'purple-03': '118, 156, 214',
-  'purple-04': '159, 182, 221',
-  text: '65, 69, 88',
-  'dark-01': '33, 38, 63', // bossa-arq navy
-  'dark-02': '65, 69, 88',
-  'dark-03': '108, 115, 147',
-  'dark-04': '169, 173, 194',
-  'dark-05': '227, 228, 238',
-  light: '241, 242, 248',
-  green: '65, 181, 111',
+  purple: '42, 114, 231', // the SofiaDB blue #2a72e7
+  'purple-03': '128, 185, 255',
+  'purple-04': '168, 210, 255',
+  text: '82, 82, 82',
+  'dark-01': '59, 56, 56', // the SofiaDB foreground #3b3838
+  'dark-02': '82, 82, 82',
+  'dark-03': '115, 115, 115',
+  'dark-04': '163, 163, 163',
+  'dark-05': '229, 229, 229',
+  light: '245, 245, 245',
+  green: '81, 192, 122',
   yellow: '251, 188, 5',
-  gray: '251, 251, 254',
+  gray: '248, 248, 248',
 };
 
 function color(name, opacity = 1) {
@@ -48,8 +48,8 @@ const VARIABLES = {
   'heading-color': color('dark', 0.65),
   'link-color': color('purple'),
   'info-color': color('purple'),
-  'layout-body-background': '#fbfbfe',
-  'layout-header-background': '#fbfbfe',
+  'layout-body-background': '#f8f8f8',
+  'layout-header-background': '#f8f8f8',
   'menu-highlight-color': color('dark-01'),
   'item-hover-bg': color('light'),
   'layout-header-height': '48px',

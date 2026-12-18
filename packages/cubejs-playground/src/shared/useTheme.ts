@@ -5,6 +5,7 @@ import {
   readPreference,
   resolveTheme,
   THEME_STORAGE_KEY,
+  variantOf,
   writePreference,
 } from './theme';
 import type { ThemePreference, Theme } from './theme';
@@ -57,10 +58,11 @@ export function useTheme(): {
   }, []);
 
   const theme = resolveTheme(preference, systemDark);
+  const variant = variantOf(preference);
 
   useEffect(() => {
-    applyTheme(theme);
-  }, [theme]);
+    applyTheme(theme, document, variant);
+  }, [theme, variant]);
 
   const setPreference = useCallback((pref: ThemePreference) => {
     writePreference(pref);

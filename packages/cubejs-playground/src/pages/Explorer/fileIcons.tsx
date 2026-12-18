@@ -20,10 +20,10 @@ const SHEET = {
   paper: '#f1f4f9',
   card: '#ffffff',
   edge: '#c4ccd8',
-  header: '#2f5597',
-  blue: '#2f5597',
+  header: '#2a72e7',
+  blue: '#2a72e7',
   teal: '#19bfad',
-  sky: '#8fb4e6',
+  sky: '#7bb1f4',
   amber: '#f59e0b',
   grid: '#e2e8f0',
 };

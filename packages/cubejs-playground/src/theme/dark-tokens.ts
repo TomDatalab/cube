@@ -5,46 +5,48 @@
 // block here, with the colors the Playground already uses for those roles.
 
 // ui-kit palette (`@cube-dev/ui-kit/es/tokens.js`, `colors`): text colors turn
-// light, background colors turn into palette C surfaces, danger and warning are
-// lightened just enough for AA contrast on the dark background
+// light, background colors turn into the SofiaDB dark surfaces (its `.dark`
+// block in FrontEnd/src/style.css), danger and warning are lightened just
+// enough for AA contrast on the dark background
 const UI_KIT_COLORS: Record<string, string> = {
   pink: '255, 125, 160',
   'pink-02': '255, 150, 185',
-  // the accent: bossa-arq-dashboard's light blue, #8fb4e6
-  purple: '143, 180, 230',
-  'purple-text': '159, 190, 235',
-  'purple-01': '143, 180, 230',
-  'purple-02': '118, 156, 214',
-  'purple-03': '86, 120, 180',
-  'purple-04': '58, 84, 130',
-  text: '203, 206, 222',
-  dark: '232, 234, 243',
-  'dark-01': '232, 234, 243',
-  'dark-02': '203, 206, 222',
-  'dark-03': '163, 168, 195',
-  'dark-04': '111, 117, 148',
-  'dark-05': '51, 58, 87',
-  'grey-light': '30, 35, 55',
-  light: '38, 44, 67',
-  white: '30, 35, 55',
+  // the accent: the SofiaDB blue (#2a72e7) as antd's dark palette lightens it,
+  // #7bb1f4, so it reads as text on the dark surfaces
+  purple: '123, 177, 244',
+  'purple-text': '164, 205, 248', // #a4cdf8
+  'purple-01': '123, 177, 244',
+  'purple-02': '78, 139, 223', // #4e8bdf
+  'purple-03': '40, 101, 201', // #2865c9
+  'purple-04': '37, 84, 160', // #2554a0
+  text: '212, 212, 212', // #d4d4d4
+  dark: '234, 234, 234', // #eaeaea, the SofiaDB foreground
+  'dark-01': '234, 234, 234',
+  'dark-02': '212, 212, 212',
+  'dark-03': '163, 163, 163', // #a3a3a3, the SofiaDB muted foreground
+  'dark-04': '115, 115, 115',
+  'dark-05': '58, 58, 58', // #3a3a3a, the border
+  'grey-light': '38, 38, 38',
+  light: '46, 46, 46',
+  white: '38, 38, 38', // #262626, the SofiaDB card
   black: '0, 0, 0',
-  'danger-text': '235, 77, 106',
-  danger: '255, 55, 73',
-  'light-grey': '30, 35, 55',
-  success: '63, 191, 127',
-  'success-text': '63, 191, 127',
+  'danger-text': '253, 76, 76',
+  danger: '253, 76, 76', // #fd4c4c, the SofiaDB destructive
+  'light-grey': '38, 38, 38',
+  success: '81, 192, 122', // #51c07a, the SofiaDB success
+  'success-text': '81, 192, 122',
   note: '251, 188, 5',
   warning: '226, 94, 54',
 };
 
 // colors only src/variables.ts defines, on body
 const PLAYGROUND_COLORS: Record<string, string> = {
-  green: '63, 191, 127',
+  green: '81, 192, 122',
   yellow: '255, 200, 60',
-  gray: '30, 35, 55',
+  gray: '38, 38, 38',
 };
 
-function rgba(triple: string, opacity: number | string = 1) {
+export function rgba(triple: string, opacity: number | string = 1) {
   return `rgba(${triple}, ${opacity})`;
 }
 
@@ -52,8 +54,8 @@ const c = (name: string, opacity?: number) => rgba(UI_KIT_COLORS[name], opacity)
 
 // ui-kit tokens that are colors but not part of the palette
 const UI_KIT_DERIVED: Record<string, string> = {
-  'border-color': 'rgba(51, 58, 87, 1)',
-  'border-opaque-color': 'rgba(51, 58, 87, 1)',
+  'border-color': 'rgba(58, 58, 58, 1)',
+  'border-opaque-color': 'rgba(58, 58, 58, 1)',
   'shadow-color': c('black', 0.4),
   'draft-color': c('dark', 0.2),
   'minor-color': c('dark', 0.65),
@@ -94,8 +96,8 @@ const PLAYGROUND_DERIVED: Record<string, string> = {
   'heading-color': c('dark'),
   'link-color': c('purple'),
   'info-color': c('purple'),
-  'layout-body-background': '#171b2c',
-  'layout-header-background': '#141726',
+  'layout-body-background': '#1c1c1c',
+  'layout-header-background': '#171717',
   'menu-highlight-color': c('dark-01'),
   'item-hover-bg': c('light'),
   'menu-item-active-bg': c('light'),
@@ -106,7 +108,7 @@ function rgbOf(value: string) {
 }
 
 // tasty emits `--<name>-color` and `--<name>-color-rgb` for every `-color` token
-function withRgb(tokens: Record<string, string>) {
+export function withRgb(tokens: Record<string, string>) {
   return Object.entries(tokens).reduce<Record<string, string>>((map, [name, value]) => {
     map[`--${name}`] = value;
     if (name.endsWith('-color')) {
@@ -116,7 +118,7 @@ function withRgb(tokens: Record<string, string>) {
   }, {});
 }
 
-function palette(colors: Record<string, string>) {
+export function palette(colors: Record<string, string>) {
   return Object.entries(colors).reduce<Record<string, string>>((map, [name, triple]) => {
     map[`--${name}-color`] = rgba(triple);
     map[`--${name}-color-rgb`] = triple;
@@ -187,23 +189,24 @@ const QUERY_BUILDER_COLORS: Record<string, Record<string, string>> = {
   },
 };
 
-// The light theme's ui-kit palette: the bossa-arq-dashboard blues and navy
-// in place of the ui-kit purple and its purple-tinted greys.
+// The light theme's ui-kit palette: the SofiaDB blue and its neutral greys
+// (the `:root` block of FrontEnd/src/style.css) in place of the ui-kit purple
+// and its purple-tinted greys. The lighter blues are antd's palette of #2a72e7.
 const UI_KIT_LIGHT_COLORS: Record<string, string> = {
-  purple: '47, 85, 151', // #2f5597
-  'purple-text': '31, 58, 115', // #1f3a73
-  'purple-01': '47, 85, 151',
-  'purple-02': '61, 115, 201', // #3d73c9
-  'purple-03': '118, 156, 214', // #769cd6
-  'purple-04': '159, 182, 221', // #9fb6dd
-  text: '65, 69, 88', // #414558
-  dark: '33, 38, 63', // #21263f
-  'dark-01': '33, 38, 63',
-  'dark-02': '65, 69, 88',
-  'dark-03': '108, 115, 147', // #6c7393
-  'dark-04': '169, 173, 194', // #a9adc2
-  'dark-05': '227, 228, 238', // #e3e4ee
-  light: '246, 247, 251', // #f6f7fb
+  purple: '42, 114, 231', // #2a72e7, the SofiaDB primary
+  'purple-text': '25, 84, 194', // #1954c2
+  'purple-01': '42, 114, 231',
+  'purple-02': '83, 151, 245', // #5397f5
+  'purple-03': '128, 185, 255', // #80b9ff
+  'purple-04': '168, 210, 255', // #a8d2ff
+  text: '82, 82, 82', // #525252
+  dark: '59, 56, 56', // #3b3838, the SofiaDB foreground
+  'dark-01': '59, 56, 56',
+  'dark-02': '82, 82, 82',
+  'dark-03': '115, 115, 115', // #737373, the SofiaDB muted foreground
+  'dark-04': '163, 163, 163', // #a3a3a3
+  'dark-05': '229, 229, 229', // #e5e5e5, the SofiaDB border
+  light: '245, 245, 245', // #f5f5f5, the SofiaDB muted
 };
 
 const lc = (name: string, opacity?: number) => rgba(UI_KIT_LIGHT_COLORS[name], opacity);
@@ -238,54 +241,60 @@ export const QUERY_BUILDER_DARK: Record<string, string> = Object.entries(
   return map;
 }, {});
 
-// playground roles; light = the bossa-arq-dashboard palette
+// playground roles; light = the SofiaDB palette (FrontEnd/src/style.css, :root)
 export const PG_LIGHT: Record<string, string> = {
-  '--pg-bar': '#21263f', // login page band, the sidebar navy
-  '--pg-bar-text': '#fff', // the bar is dark in both themes
-  // sidebar, the bossa-arq-dashboard's; navy in both themes
-  '--pg-nav': '#21263f',
-  '--pg-nav-deep': '#191c2e', // active item
-  '--pg-nav-text': '#fbfbfe',
-  '--pg-nav-accent': '#2eefd9', // active item text
-  '--pg-nav-hover': 'rgba(255, 255, 255, 0.06)',
-  '--pg-nav-line': '#383d57', // section divider
-  '--pg-bg': '#fbfbfe', // @layout-body-background
+  // the login page, SofiaDB's: the page background, its text
+  '--pg-bar': '#f8f8f8',
+  '--pg-bar-text': '#3b3838',
+  // text on an accent fill (buttons): white on the SofiaDB blue
+  '--pg-on-accent': '#ffffff',
+  // sidebar, SofiaDB's (its --sidebar-* tokens): light in the light theme;
+  // the active item is the primary at 25% with the ink, as SofiaDB draws it
+  '--pg-nav': '#fafafa',
+  '--pg-nav-deep': '#c6d8f5', // active item: #2a72e7 at 25% on #fafafa
+  '--pg-nav-text': '#3b3838',
+  '--pg-nav-accent': '#1954c2', // active item text, AA on the active item
+  '--pg-nav-hover': '#d2d7e0', // the SofiaDB sidebar accent
+  '--pg-nav-line': '#e5e5e5', // section divider
+  '--pg-nav-border': '#e5e5e5', // the sidebar's edge against the page
+  '--pg-bg': '#f8f8f8', // @layout-body-background, the SofiaDB background
   '--pg-surface': '#ffffff',
   '--pg-raised': '#ffffff', // antd popovers and menus
-  '--pg-line': '#e3e4ee', // sidebar and panel borders
-  '--pg-text': '#21263f', // navy ink
-  '--pg-muted': '#6c7393',
-  '--pg-accent': '#2f5597', // blue
-  '--pg-accent-soft': 'rgba(47, 85, 151, 0.1)', // @primary-bg
-  '--pg-success': '#41b56f', // variables.ts green
-  '--playground-muted': '#a9a9b6', // index.html menu links
+  '--pg-line': '#e5e5e5', // sidebar and panel borders
+  '--pg-text': '#3b3838', // the SofiaDB foreground
+  '--pg-muted': '#737373',
+  '--pg-accent': '#2a72e7', // the SofiaDB primary
+  '--pg-accent-soft': 'rgba(42, 114, 231, 0.1)', // @primary-bg
+  '--pg-success': '#51c07a', // the SofiaDB success
+  '--playground-muted': '#a3a3a3', // index.html menu links
   // surfaces and lines the components used to hardcode
-  '--pg-hover': '#edf3fb', // active dropdown item
-  '--pg-code-bg': '#f2f4f5', // inline code
-  '--pg-menu-text': '#414558',
-  '--pg-subtle': '#f6f7fb', // database cards
+  '--pg-hover': '#d2d7e0', // active dropdown item, the SofiaDB accent
+  '--pg-code-bg': '#f5f5f5', // inline code
+  '--pg-menu-text': '#525252',
+  '--pg-subtle': '#f5f5f5', // database cards, the SofiaDB muted
   '--pg-hairline': 'rgba(0, 0, 0, 0.06)',
-  '--pg-line-soft': '#e3e4ee', // card headers
-  '--pg-tab-line': '#e3e4ee',
-  '--pg-tab-bg': '#edf3fb',
+  '--pg-shadow': '#000000', // the dashboard cards' shadow
+  '--pg-line-soft': '#e5e5e5', // card headers
+  '--pg-tab-line': '#e5e5e5',
+  '--pg-tab-bg': '#e8f0fc', // the primary at 10% on white
   '--pg-orange': '#D26E0B', // view tag
   '--pg-positive': '#52c41a',
   '--pg-negative': '#c2371b',
   // charts
   '--pg-grid': '#f5f5f5',
-  '--pg-axis': '#666666', // recharts default tick color
-  '--pg-chart-border': '#cccccc', // recharts default tooltip border
+  '--pg-axis': '#737373',
+  '--pg-chart-border': '#e5e5e5',
   // access graph
-  '--pg-graph-accent-bg': '#edf3fb',
-  '--pg-graph-line': '#dddee9',
-  '--pg-graph-muted': '#6c7393',
-  '--pg-graph-fg': '#21263f',
-  '--pg-graph-derived': '#a9adc2',
-  '--pg-graph-panel': '#f6f7fb',
+  '--pg-graph-accent-bg': '#e8f0fc',
+  '--pg-graph-line': '#e5e5e5',
+  '--pg-graph-muted': '#737373',
+  '--pg-graph-fg': '#3b3838',
+  '--pg-graph-derived': '#a3a3a3',
+  '--pg-graph-panel': '#f5f5f5',
   '--pg-graph-node': '#ffffff',
-  '--pg-graph-user': '#21263f',
+  '--pg-graph-user': '#3b3838',
   '--pg-graph-organization': '#2f7d6d',
-  '--pg-graph-workspace': '#2f5597',
+  '--pg-graph-workspace': '#2a72e7',
   '--pg-graph-connection': '#b8641e',
   '--pg-graph-group': '#5a8f29',
   '--pg-graph-rule': '#8a5cc2',
@@ -324,51 +333,57 @@ export const PG_LIGHT: Record<string, string> = {
   '--pg-ansi-darkgrey': 'darkgrey',
 };
 
-// palette C
+// the SofiaDB dark palette (the `.dark` block of FrontEnd/src/style.css);
+// the accent is its blue lightened (#7bb1f4) so it reads as text and fills
+// with dark text on them
 export const PG_DARK: Record<string, string> = {
-  '--pg-bar': '#141726',
-  '--pg-bar-text': '#fff',
-  // sidebar, same as the light theme
-  '--pg-nav': '#21263f',
-  '--pg-nav-deep': '#191c2e', // active item
-  '--pg-nav-text': '#fbfbfe',
-  '--pg-nav-accent': '#2eefd9', // active item text
-  '--pg-nav-hover': 'rgba(255, 255, 255, 0.06)',
-  '--pg-nav-line': '#383d57', // section divider
-  '--pg-bg': '#171b2c',
-  '--pg-surface': '#1e2337',
-  '--pg-raised': '#262c43',
-  '--pg-line': '#333a57',
-  '--pg-text': '#e8eaf3',
-  '--pg-muted': '#a3a8c3',
-  '--pg-accent': '#8fb4e6',
-  '--pg-accent-soft': 'rgba(143, 180, 230, 0.17)',
-  '--pg-success': '#3fbf7f',
-  '--playground-muted': '#a3a8c3',
-  '--pg-hover': '#262c43',
-  '--pg-code-bg': '#262c43',
-  '--pg-menu-text': '#cbcede',
-  '--pg-subtle': '#1b2032',
+  '--pg-bar': '#1c1c1c',
+  '--pg-bar-text': '#eaeaea',
+  // the dark accent is light: text on it is the dark page color
+  '--pg-on-accent': '#1c1c1c',
+  // sidebar, SofiaDB's dark one
+  '--pg-nav': '#171717',
+  '--pg-nav-deep': '#1c2e4b', // active item: #2a72e7 at 25% on #171717
+  '--pg-nav-text': '#eaeaea',
+  '--pg-nav-accent': '#7bb1f4', // active item text
+  '--pg-nav-hover': '#223451', // the SofiaDB dark sidebar accent
+  '--pg-nav-line': '#2e2e2e', // section divider
+  '--pg-nav-border': '#2e2e2e',
+  '--pg-bg': '#1c1c1c',
+  '--pg-surface': '#262626',
+  '--pg-raised': '#2e2e2e',
+  '--pg-line': '#3a3a3a',
+  '--pg-text': '#eaeaea',
+  '--pg-muted': '#a3a3a3',
+  '--pg-accent': '#7bb1f4',
+  '--pg-accent-soft': 'rgba(123, 177, 244, 0.17)',
+  '--pg-success': '#51c07a',
+  '--playground-muted': '#a3a3a3',
+  '--pg-hover': '#223451', // the SofiaDB dark accent
+  '--pg-code-bg': '#2e2e2e',
+  '--pg-menu-text': '#d4d4d4',
+  '--pg-subtle': '#212121', // the SofiaDB dark muted
   '--pg-hairline': 'rgba(255, 255, 255, 0.08)',
-  '--pg-line-soft': '#333a5788',
-  '--pg-tab-line': '#333a57',
-  '--pg-tab-bg': '#2a3150',
+  '--pg-shadow': '#000000',
+  '--pg-line-soft': '#3a3a3a88',
+  '--pg-tab-line': '#3a3a3a',
+  '--pg-tab-bg': '#223451',
   '--pg-orange': '#f0993f',
-  '--pg-positive': '#3fbf7f',
+  '--pg-positive': '#51c07a',
   '--pg-negative': '#ff7a65',
-  '--pg-grid': '#262c43',
-  '--pg-axis': '#a3a8c3',
-  '--pg-chart-border': '#333a57',
-  '--pg-graph-accent-bg': '#24365a',
-  '--pg-graph-line': '#39405e',
-  '--pg-graph-muted': '#a9aecb',
-  '--pg-graph-fg': '#e8eaf3',
-  '--pg-graph-derived': '#6f7594',
-  '--pg-graph-panel': '#1c2134',
-  '--pg-graph-node': '#262c43',
-  '--pg-graph-user': '#e8eaf3',
+  '--pg-grid': '#2e2e2e',
+  '--pg-axis': '#a3a3a3',
+  '--pg-chart-border': '#3a3a3a',
+  '--pg-graph-accent-bg': '#223451',
+  '--pg-graph-line': '#3d3d3d',
+  '--pg-graph-muted': '#a3a3a3',
+  '--pg-graph-fg': '#eaeaea',
+  '--pg-graph-derived': '#737373',
+  '--pg-graph-panel': '#212121',
+  '--pg-graph-node': '#2e2e2e',
+  '--pg-graph-user': '#eaeaea',
   '--pg-graph-organization': '#4fc3a8',
-  '--pg-graph-workspace': '#8fb4e6',
+  '--pg-graph-workspace': '#7bb1f4',
   '--pg-graph-connection': '#f0993f',
   '--pg-graph-group': '#8cc265',
   '--pg-graph-rule': '#b88ae8',
@@ -396,15 +411,15 @@ export const PG_DARK: Record<string, string> = {
   '--pg-alert-info-bg': 'rgba(64, 169, 255, 0.12)',
   '--pg-alert-success-border': 'rgba(63, 191, 127, 0.45)',
   '--pg-alert-success-bg': 'rgba(63, 191, 127, 0.12)',
-  '--pg-ansi-black': '#e8eaf3',
+  '--pg-ansi-black': '#eaeaea',
   '--pg-ansi-red': '#ff7a65',
-  '--pg-ansi-green': '#3fbf7f',
-  '--pg-ansi-blue': '#8fb4e6',
-  '--pg-ansi-gray': '#a3a8c3',
-  '--pg-ansi-darkgrey': '#a3a8c3',
+  '--pg-ansi-green': '#51c07a',
+  '--pg-ansi-blue': '#7bb1f4',
+  '--pg-ansi-gray': '#a3a3a3',
+  '--pg-ansi-darkgrey': '#a3a3a3',
 };
 
-function declarations(map: Record<string, string>) {
+export function declarations(map: Record<string, string>) {
   return Object.entries(map)
     .map(([name, value]) => `  ${name}: ${value};`)
     .join('\n');
@@ -422,11 +437,11 @@ ${declarations(UI_KIT_LIGHT)}
 }
 
 :root body {
-  color: rgba(33, 38, 63, 0.75);
+  color: rgba(59, 56, 56, 0.75);
 }
 `;
 
-const DARK = ':root[data-theme="dark"]';
+export const DARK = ':root[data-theme="dark"]';
 
 // @ant-design/compatible/assets/index.css paints these fields white; same
 // selectors under the dark theme, so they always win on specificity
@@ -469,7 +484,7 @@ ${declarations(QUERY_BUILDER_DARK)}
 
 ${DARK} body {
   background-color: var(--pg-bg) !important;
-  color: rgba(232, 234, 243, 0.75);
+  color: rgba(234, 234, 234, 0.75);
 }
 
 ${DARK} kbd {

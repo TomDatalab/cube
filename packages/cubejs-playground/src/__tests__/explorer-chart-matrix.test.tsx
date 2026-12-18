@@ -138,7 +138,7 @@ const CHARTS = VISUALS.map((v) => v.id).filter((v) => v !== 'text' && v !== 'ima
 // Every visual paints with its palette (the table its header and rows).
 const NO_PALETTE = new Set<VisualId>([]);
 
-const SURFACES = [['light', '#ffffff'], ['dark', '#1e2337']] as const;
+const SURFACES = [['light', '#ffffff'], ['dark', '#262626']] as const;
 // The maps draw with WebGL (MapLibre), which jsdom has not: explorer-maps.test.ts checks their
 // shapes and a browser check their drawing; here they keep only the query checks.
 const MAPS = new Set<VisualId>(['filledMap', 'pointMap']);
