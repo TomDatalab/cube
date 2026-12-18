@@ -348,7 +348,7 @@ export function StorageMonitorPage() {
                 hint={`${formatBytes(last.used)} of ${formatBytes(last.capacity)}`}
               />
               <Kpi icon={<Files />} label="Files in STORAGE" value={formatNumber(last.bucketKeys)} hint={formatBytes(last.bucketBytes)} />
-              <Kpi icon={<Gauge />} label="S3 latency" value={formatMs(last.s3LatencyMs)} />
+              <Kpi icon={<Gauge />} label="Latency" value={formatMs(last.s3LatencyMs)} />
               <Kpi
                 icon={<Boxes />}
                 alert={(last.missingContainers ?? 0) > 0 || (last.underReplicated ?? 0) > 0}
@@ -387,7 +387,7 @@ export function StorageMonitorPage() {
                 </AreaChart>
               </ChartCard>
 
-              <ChartCard title="S3 latency">
+              <ChartCard title="Latency">
                 <AreaChart data={samples}>
                   <defs>{fade('sm-latency', SKY)}</defs>
                   <CartesianGrid {...GRID} />
