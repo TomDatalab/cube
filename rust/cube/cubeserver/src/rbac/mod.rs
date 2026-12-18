@@ -27,6 +27,7 @@ pub mod data_sources;
 pub mod scope;
 pub mod secrets;
 pub mod slug;
+pub mod sql_runner;
 pub mod storage;
 pub mod storage_monitor;
 pub mod store;

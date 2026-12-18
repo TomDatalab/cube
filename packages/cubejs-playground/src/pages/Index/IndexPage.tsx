@@ -3,6 +3,7 @@ import { useHistory } from 'react-router-dom';
 
 import { useIsMounted, usePlaygroundContext, useRbac } from '../../hooks';
 import { playgroundFetch } from '../../shared/helpers';
+import { PLAYGROUND_PATH } from '../../shared/paths';
 
 export function IndexPage() {
   const { push } = useHistory();
@@ -16,7 +17,7 @@ export function IndexPage() {
 
   useEffect(() => {
     if (!isAdmin) {
-      push('/build');
+      push(PLAYGROUND_PATH);
       return;
     }
 
@@ -48,7 +49,7 @@ export function IndexPage() {
       ) {
         push('/schema');
       } else {
-        push('/build');
+        push(PLAYGROUND_PATH);
       }
     }
   }, [context, files]);

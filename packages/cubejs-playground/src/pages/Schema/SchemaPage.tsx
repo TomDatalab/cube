@@ -52,6 +52,7 @@ import {
   parseKey,
   tablesFromSameOrg,
 } from './tree';
+import { PLAYGROUND_PATH } from '../../shared/paths';
 
 const { Content, Sider } = Layout;
 
@@ -594,7 +595,7 @@ export function SchemaPage({ history }: RouterProps) {
       cancelText: 'Close',
       okCancel: true,
       onOk() {
-        history.push('/build');
+        history.push(PLAYGROUND_PATH);
       },
     });
   };

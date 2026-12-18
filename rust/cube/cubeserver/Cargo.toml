@@ -18,6 +18,8 @@ all-drivers = ["cubedriver/default", "federation"]
 federation = ["cubedriver/federation"]
 
 [dependencies]
+# The SQL runner of the connections parses and rewrites statements with it.
+sqlparser = { version = "0.62", features = ["visitor"] }
 argon2 = { version = "0.5", features = ["std"] }
 aes-gcm = "0.11"
 async-trait = "0.1.36"

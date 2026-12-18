@@ -22,6 +22,9 @@ import { SecurityContextProvider } from './components/SecurityContext/SecurityCo
 import { AppContextProvider } from './components/AppContext';
 import { AdminOnly } from './components/AdminOnly/AdminOnly';
 import { OwnerOrAdmin } from './components/AdminOnly/OwnerOrAdmin';
+import { PLAYGROUND_PATH } from './shared/paths';
+import { SQL_RUNNER_PATH } from './pages/Explorer/sqlRunner';
+import { SqlRunnerPage } from './pages/Explorer/SqlRunnerPage';
 
 const history = createHashHistory();
 history.listen((location) => {
@@ -63,9 +66,18 @@ ReactDOM.render(
     >
       <App>
         <Route key="index" exact path="/" component={IndexPage} />
+        {/* The Playground lives in the Data Explorer; /build is its old address, in saved links. */}
         <Route
           key="build"
           path="/build"
+          render={({ location }) => (
+            <Redirect to={{ pathname: PLAYGROUND_PATH, search: location.search, hash: location.hash }} />
+          )}
+        />
+        <Route
+          key="playground"
+          exact
+          path={PLAYGROUND_PATH}
           component={(props) => (
             <SecurityContextProvider
               onTokenPayloadChange={onTokenPayloadChange}
@@ -74,6 +86,7 @@ ReactDOM.render(
             </SecurityContextProvider>
           )}
         />
+        <Route key="sql-runner" path={`${SQL_RUNNER_PATH}/:connection`} component={SqlRunnerPage} />
         <Route key="explorer-dashboards" path="/explorer/dashboards/:id?" component={DashboardsPage} />
         <Route key="explorer-forms" path="/explorer/forms/:id?" component={FormsPage} />
         <Route key="storage-files" path="/storage/files/:folderId?" component={StoragePage} />

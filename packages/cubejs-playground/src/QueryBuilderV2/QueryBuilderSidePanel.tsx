@@ -34,10 +34,13 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { Select } from 'antd';
+import { Link } from 'react-router-dom';
+import styled from 'styled-components';
 
 import { useRbac } from '../hooks/rbac';
 import { useWorkspace } from '../hooks/workspace';
 import { chooseOrganizationScope } from '../shared/auth';
+import { sqlRunnerPath } from '../pages/Explorer/sqlRunner';
 import {
   filterSectionsOf, otherScopeSections, rememberCubeToOpen, ScopeSection, sectionsOf, takeCubeToOpen, worthGrouping,
 } from '../shared/meta-groups';
@@ -102,6 +105,23 @@ const DataSourceLabel = tasty(Text, {
     padding: '.5x 1x .25x 2x',
   },
 });
+
+// Beside a data source: its SQL runner, in the Data Explorer.
+const SqlLink = styled(Link)`
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px solid currentColor;
+  border-radius: 4px;
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--pg-accent);
+  opacity: 0.85;
+
+  &:hover {
+    opacity: 1;
+    color: var(--pg-accent);
+  }
+`;
 
 // A cube or view of an organization whose model is not the current one.
 const OtherScopeButton = tasty(Button, {
@@ -629,6 +649,13 @@ export function QueryBuilderSidePanel({
                 {ds.name ? (
                   <DataSourceLabel title={`Data source ${ds.name}`}>
                     <DatabaseOutlined /> {ds.name} · {ds.items.length}
+                    <SqlLink
+                      to={sqlRunnerPath(ds.name)}
+                      data-qa="DataSourceSql"
+                      title={`Run SQL on ${ds.name}, with your access rules`}
+                    >
+                      SQL
+                    </SqlLink>
                   </DataSourceLabel>
                 ) : null}
                 {ds.items.map(renderCube)}

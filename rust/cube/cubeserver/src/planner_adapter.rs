@@ -159,8 +159,11 @@ impl PlannerPool {
         let by_data_source = Arc::new(by_data_source);
         // Fail fast on a broken model instead of inside every worker.
         Model::from_dir_with_context(&model_path, &context)?;
-        let data_sources =
-            Arc::new(DataSources::load(&model_path, &context).map_err(PlannerError::model)?);
+        let data_sources = Arc::new(
+            DataSources::load(&model_path, &context)
+                .map_err(PlannerError::model)?
+                .with_dialects(dialect, &by_data_source),
+        );
 
         let workers = workers.max(1);
         let (jobs, receiver) = mpsc::channel::<Job>();
@@ -467,6 +470,58 @@ pub struct DataSources {
     /// Federated cubes whose source list is missing, empty or not all
     /// strings: they cannot be placed, so access to them is refused.
     unplaceable: BTreeSet<String>,
+    /// The cubes read straight from one table (`sql_table`), for the SQL
+    /// runner of the connections ([`crate::rbac::sql_runner`]).
+    tables: Vec<ModeledTable>,
+    /// The dialect each data source is planned in, and the one of those
+    /// that declare none.
+    dialects: HashMap<String, Dialect>,
+    default_dialect: Dialect,
+}
+
+/// A cube over one table (`sql_table`, no `sql`), with the SQL of its
+/// dimensions and measures as the model writes it.
+#[derive(Debug, Clone)]
+pub struct ModeledTable {
+    pub cube: String,
+    pub data_source: String,
+    pub sql_table: String,
+    /// The cube's own `sql` when it reads `sql_table` through it
+    /// (`SELECT * FROM t FINAL`): the rows are read through it, unchanged.
+    pub source: Option<String>,
+    /// `cube.member` → its `sql`, `None` when it has none (a `count`).
+    pub dimensions: Vec<(String, Option<String>)>,
+    pub measures: Vec<(String, Option<String>)>,
+}
+
+/// The table a cube's `sql` reads whole: `SELECT * FROM <table>`, with
+/// ClickHouse's `FINAL` or not, and nothing else (no filter, join or
+/// template). The cube's rows are then the table's.
+pub fn whole_table_of(sql: &str) -> Option<String> {
+    let sql = sql.trim().trim_end_matches(';').trim();
+    if sql.contains('{') || sql.contains('$') {
+        return None;
+    }
+    let words: Vec<&str> = sql.split_whitespace().collect();
+    let table = match words.as_slice() {
+        [select, star, from, table] | [select, star, from, table, _]
+            if select.eq_ignore_ascii_case("select")
+                && *star == "*"
+                && from.eq_ignore_ascii_case("from") =>
+        {
+            *table
+        }
+        _ => return None,
+    };
+    if let [.., last] = words.as_slice() {
+        if words.len() == 5 && !last.eq_ignore_ascii_case("final") {
+            return None;
+        }
+    }
+    let plain = table
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '`' | '"'));
+    (plain && !table.starts_with('.') && !table.ends_with('.')).then(|| table.to_string())
 }
 
 impl DataSources {
@@ -520,13 +575,81 @@ impl DataSources {
             }
         }
 
+        let tables = model
+            .cube_list()
+            .into_iter()
+            .filter(|cube| !cube.is_view)
+            .filter_map(|cube| {
+                let (sql_table, source) = match (&cube.sql, &cube.sql_table) {
+                    (None, Some(table)) => (table.clone(), None),
+                    (Some(sql), _) => (whole_table_of(sql)?, Some(sql.trim().to_string())),
+                    (None, None) => return None,
+                };
+                let data_source = cube
+                    .data_source
+                    .clone()
+                    .unwrap_or_else(|| cubesqlbridge::DEFAULT_DATA_SOURCE.to_string());
+                let named = |name: &String| format!("{}.{name}", cube.name);
+                Some(ModeledTable {
+                    cube: cube.name.clone(),
+                    data_source,
+                    sql_table,
+                    source,
+                    dimensions: cube
+                        .dimensions
+                        .iter()
+                        .map(|(name, d)| (named(name), d.sql.clone()))
+                        .collect(),
+                    measures: cube
+                        .measures
+                        .iter()
+                        .map(|(name, m)| (named(name), m.sql.clone()))
+                        .collect(),
+                })
+            })
+            .collect();
+
         Ok(Self {
             members: cubesqlbridge::member_to_data_source(&model),
             cubes,
             graph: MemberGraph::build(&model),
             federated,
             unplaceable,
+            tables,
+            dialects: HashMap::new(),
+            default_dialect: Dialect::default(),
         })
+    }
+
+    /// The same snapshot with the dialect of each data source.
+    pub fn with_dialects(mut self, default: Dialect, by_data_source: &HashMap<String, Dialect>) -> Self {
+        self.default_dialect = default;
+        self.dialects = by_data_source.clone();
+        self
+    }
+
+    /// The dialect the model declares for `data_source`, if it does.
+    pub fn known_dialect(&self, data_source: &str) -> Option<Dialect> {
+        self.dialects.get(data_source).copied()
+    }
+
+    /// The dialect `data_source` is planned in.
+    pub fn dialect_of(&self, data_source: &str) -> Dialect {
+        self.dialects
+            .get(data_source)
+            .copied()
+            .unwrap_or(self.default_dialect)
+    }
+
+    /// The cubes read straight from a table of `data_source`. A federated
+    /// cube never is: it reads other connections.
+    pub fn tables_of(&self, data_source: &str) -> Vec<&ModeledTable> {
+        self.tables
+            .iter()
+            .filter(|table| table.data_source == data_source)
+            .filter(|table| !self.federated.contains_key(&table.cube))
+            .filter(|table| !self.unplaceable.contains(&table.cube))
+            .collect()
     }
 
     /// The connections a federated cube reads (its `meta.federatedSources`);

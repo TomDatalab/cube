@@ -1,4 +1,5 @@
 import type { DataNode } from 'antd/lib/tree';
+import { PLAYGROUND_PATH } from '../../shared/paths';
 
 export type TreeMember = {
   name: string;
@@ -251,7 +252,7 @@ export function buildQueryUrl(cube: {
     const dim = dimensions.find((d) => !d.primaryKey) || dimensions[0];
     query = { dimensions: [dim.name] };
   }
-  return `/build?query=${encodeURIComponent(JSON.stringify(query))}`;
+  return `${PLAYGROUND_PATH}?query=${encodeURIComponent(JSON.stringify(query))}`;
 }
 
 export function tablesFromSameOrg(checked: NodeKey[]): string | null {

@@ -13,4 +13,5 @@ pub mod tree;
 pub mod query;
 pub mod scaffold;
 pub mod sql_convert;
+pub mod sql_runner;
 pub mod system;

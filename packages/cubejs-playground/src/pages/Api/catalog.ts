@@ -171,6 +171,10 @@ export const SECTIONS: Section[] = [
       {
         method: 'POST', path: '/v1/execute', summary: 'Run a statement on a connection (DDL, tables, views...)', who: 'execute scope, workspace owner', body: { connection: 'default', query: 'SELECT 1' },
       },
+      {
+        method: 'POST', path: '/v1/connections/:name/sql', summary: 'Run one SELECT on a connection with your RBAC: each table it reads is narrowed to the columns and rows your rules allow (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace, the connection released to it', body: { sql: 'SELECT * FROM public.orders', limit: 100 },
+      },
+      { method: 'GET', path: '/v1/connections/:name/sql-tables', summary: 'The modeled tables of a connection and the columns you may read of each (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace' },
     ],
   },
   {

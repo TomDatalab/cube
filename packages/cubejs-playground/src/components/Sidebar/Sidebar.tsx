@@ -70,7 +70,6 @@ const ADMIN_ICONS: Record<AdminSection, ReactNode> = {
 
 export const NAV_PAGES: NavPage[] = [
   { path: '/dashboard', label: 'Server Monitor', icon: <DashboardOutlined />, admin: true },
-  { path: '/build', label: 'Playground', icon: <CaretRightOutlined /> },
   { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
   { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
   { path: '/api', label: 'API', icon: <CodeOutlined /> },
@@ -80,6 +79,8 @@ export const NAV_PAGES: NavPage[] = [
     icon: <CompassOutlined />,
     section: 'explorer',
     children: [
+      // the cubes and, beside each connection, its SQL runner
+      { path: '/explorer/playground', label: 'Playground', icon: <CaretRightOutlined /> },
       { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
       { path: '/explorer/forms', label: 'Forms', icon: <FormOutlined /> },
     ],
@@ -111,7 +112,7 @@ export const NAV_PAGES: NavPage[] = [
 const within = (pathname: string, path: string) => pathname === path || pathname.startsWith(`${path}/`);
 
 // The pages a path is in, outermost first: /admin/users gives Admin, Users;
-// /build?query=... and /schema/x count as /build and /schema.
+// /explorer/playground?query=... and /schema/x count as the Playground and /schema.
 export function pageTrail(pathname: string): NavPage[] {
   const page = NAV_PAGES.find((p) => within(pathname, p.path));
   if (!page) {

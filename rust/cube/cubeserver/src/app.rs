@@ -302,6 +302,15 @@ pub fn build_app(state: AppState) -> Router {
             &format!("{base}/v1/execute"),
             axum::routing::post(handlers::data_sources::v1_execute),
         )
+        // A SELECT on a connection with the caller's RBAC on its rows and columns.
+        .route(
+            &format!("{base}/v1/connections/:name/sql"),
+            axum::routing::post(handlers::sql_runner::run),
+        )
+        .route(
+            &format!("{base}/v1/connections/:name/sql-tables"),
+            get(handlers::sql_runner::tables),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             handlers::auth::auth_middleware,

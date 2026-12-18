@@ -213,6 +213,24 @@ async fn restrictions_of(
     ))
 }
 
+/// What the SQL runner of the connections may read for a request: `None`
+/// for a platform admin (everything, unrestricted); otherwise, after
+/// `workspace#query` is checked, the connections released to the workspace
+/// and the user's restrictions in it, exactly as a query sees them.
+pub(crate) async fn sql_runner_access(
+    rbac: &Rbac,
+    ctx: &RequestContext,
+) -> Result<Option<(BTreeSet<String>, Effective)>, ApiError> {
+    let user = user_of(ctx)?;
+    match query_access(rbac, ctx).await? {
+        (Access::All, _) => Ok(None),
+        (Access::Only(allowed), workspace) => {
+            let effective = restrictions_of(rbac, user, workspace).await?;
+            Ok(Some((allowed, effective)))
+        }
+    }
+}
+
 /// The workspace relations that place a rule.
 const RULE_PLACEMENTS: [&str; 4] = ["rule", "owner_rule", "editor_rule", "viewer_rule"];
 

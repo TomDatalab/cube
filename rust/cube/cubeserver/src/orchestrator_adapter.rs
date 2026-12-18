@@ -455,6 +455,37 @@ impl QueryService for OrchestratedQueryService {
         ))
     }
 
+    /// One statement on `data_source` through the orchestrator, so it shares
+    /// the queue, the connection pools and the cache with `/v1/load`. Its rows
+    /// come back as they are, under the `data` key.
+    async fn execute_sql(
+        &self,
+        ctx: &RequestContext,
+        data_source: &str,
+        sql: String,
+    ) -> Result<Value, ApiError> {
+        let body = QueryBody {
+            query: Some(sql),
+            values: Some(Vec::new()),
+            data_source: Some(data_source.to_string()),
+            request_id: Some(ctx.request_id.clone()),
+            ..QueryBody::default()
+        };
+        // The orchestrator answers "continue wait" after its timeout; the
+        // runner has no polling contract, so it asks again a few times.
+        for _ in 0..6 {
+            match self.load.api().execute_query(&body).await.map_err(orch_error)? {
+                LoadOutcome::Result(fetched) => return Ok(json!({ "data": fetched.data })),
+                LoadOutcome::ContinueWait { .. } => continue,
+                _ => return Err(ApiError::internal()),
+            }
+        }
+        Err(ApiError::new(
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            "The query is still running, try again",
+        ))
+    }
+
     /// `load` plans through [`PlannerQueryService::plan_query`]; `sql` and
     /// `dry_run` are the planner's.
     fn checks_joins(&self) -> bool {

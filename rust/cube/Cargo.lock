@@ -2519,6 +2519,7 @@ dependencies = [
  "serde_json",
  "serde_yaml",
  "sha2 0.10.9",
+ "sqlparser 0.62.0 (registry+https://github.com/rust-lang/crates.io-index)",
  "temp-env",
  "tempfile",
  "thiserror 1.0.69",
@@ -8014,6 +8015,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "13c6d1b651dc4edf07eead2a0c6c78016ce971bc2c10da5266861b13f25e7cec"
 dependencies = [
  "log",
+ "recursive",
  "sqlparser_derive 0.5.0 (registry+https://github.com/rust-lang/crates.io-index)",
 ]
 

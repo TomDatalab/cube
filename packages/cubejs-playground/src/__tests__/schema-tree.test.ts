@@ -112,10 +112,10 @@ describe('organization tree helpers', () => {
   it('buildQueryUrl uses all measures or the first non-primary dimension', () => {
     expect(buildQueryUrl({
       name: 'c', measures: [{ name: 'c.a' }, { name: 'c.b' }], dimensions: [],
-    })).toBe(`/build?query=${encodeURIComponent(JSON.stringify({ measures: ['c.a', 'c.b'] }))}`);
+    })).toBe(`/explorer/playground?query=${encodeURIComponent(JSON.stringify({ measures: ['c.a', 'c.b'] }))}`);
     expect(buildQueryUrl({
       name: 'c', measures: [], dimensions: [{ name: 'c.id', primaryKey: true }, { name: 'c.x' }],
-    })).toBe(`/build?query=${encodeURIComponent(JSON.stringify({ dimensions: ['c.x'] }))}`);
+    })).toBe(`/explorer/playground?query=${encodeURIComponent(JSON.stringify({ dimensions: ['c.x'] }))}`);
   });
 
   it('buildQueryUrl skips hidden members', () => {

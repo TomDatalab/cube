@@ -2891,6 +2891,8 @@ views:
 #[derive(Debug)]
 struct RecordingQuery {
     seen: std::sync::Mutex<Vec<Value>>,
+    /// The statements the SQL runner sent, with their connection.
+    statements: std::sync::Mutex<Vec<(String, String)>>,
     sources: Arc<DataSources>,
 }
 
@@ -2898,6 +2900,7 @@ impl RecordingQuery {
     fn new(model: &std::path::Path) -> Self {
         Self {
             seen: Default::default(),
+            statements: Default::default(),
             sources: Arc::new(
                 DataSources::load(model, &cubemodel::TemplateContext::default()).unwrap(),
             ),
@@ -2951,6 +2954,19 @@ impl QueryService for RecordingQuery {
     ) -> Result<Value, ApiError> {
         self.record(&request);
         Ok(json!({ "queryType": "regularQuery" }))
+    }
+
+    async fn execute_sql(
+        &self,
+        _: &RequestContext,
+        data_source: &str,
+        sql: String,
+    ) -> Result<Value, ApiError> {
+        self.statements
+            .lock()
+            .unwrap()
+            .push((data_source.to_string(), sql));
+        Ok(json!({ "data": [{ "id": 1, "region": "Sul" }, { "id": 2, "region": null }] }))
     }
 }
 
@@ -10723,3 +10739,118 @@ db_test!(storage_folders_and_files_follow_roles_and_rules, |store| {
     assert_eq!(ids, [&json!(f.w2)]);
     assert_eq!(overview["matches"].as_array().unwrap().iter().map(|m| m["name"].clone()).collect::<Vec<_>>(), [json!("d.txt")]);
 });
+
+// ---- the SQL runner ----
+
+/// `POST /v1/connections/:name/sql` in `workspace`.
+async fn run_sql(env: &Env, token: &str, workspace: &str, connection: &str, sql: &str) -> Answer {
+    call(
+        &env.router,
+        Method::POST,
+        &format!("/cube/v1/connections/{connection}/sql"),
+        Some(token),
+        &[("x-cube-workspace", workspace)],
+        Some(json!({ "sql": sql })),
+    )
+    .await
+}
+
+db_test!(
+    the_sql_runner_reads_a_table_through_the_rules_of_the_user,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        restricted_rule(&d, &d.w1, "bia", by_region()).await;
+        let (status, _) = set_attributes(
+            env,
+            &d.s.admin,
+            "bia",
+            json!({ "attributes": { "region": ["Sul"] } }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // the tables: margin is blocked, and margin_pct reads it
+        let answer = call(
+            &env.router,
+            Method::GET,
+            "/cube/v1/connections/a_sqlite/sql-tables",
+            Some(&d.s.bia),
+            &[("x-cube-workspace", &d.w1)],
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let tables = answer.json();
+        assert_eq!(tables["restricted"], json!(true));
+        assert_eq!(
+            tables["tables"],
+            json!([{
+                "table": "orders",
+                "cubes": ["a_orders"],
+                "columns": ["id", "status", "region"],
+                "rowFiltered": true,
+            }])
+        );
+
+        // the rows: only her region reaches the database, and no margin
+        let answer = run_sql(env, &d.s.bia, &d.w1, "a_sqlite", "SELECT * FROM orders").await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let body = answer.json();
+        assert_eq!(body["columns"], json!(["id", "region"]));
+        assert_eq!(body["rows"], json!([[1, "Sul"], [2, null]]));
+        assert_eq!(body["restricted"], json!(true));
+        assert_eq!(body["sql"], Value::Null, "the rewritten statement stays on the server");
+        let (connection, sql) = d.queries.statements.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(connection, "a_sqlite");
+        assert_eq!(
+            sql,
+            "SELECT * FROM (SELECT id, status, region FROM orders AS __cube_rbac_t \
+             WHERE region IN ('Sul')) AS orders LIMIT 1000"
+        );
+
+        // a blocked column, a table outside the model, a write: refused
+        let before = d.queries.statements.lock().unwrap().len();
+        for (sql, status) in [
+            ("SELECT margin FROM orders", StatusCode::BAD_REQUEST),
+            ("SELECT * FROM customers", StatusCode::FORBIDDEN),
+            ("DELETE FROM orders", StatusCode::BAD_REQUEST),
+            ("SELECT * FROM orders; SELECT 1", StatusCode::BAD_REQUEST),
+        ] {
+            let answer = run_sql(env, &d.s.bia, &d.w1, "a_sqlite", sql).await;
+            assert_eq!(answer.status, status, "{sql}: {}", answer.json());
+        }
+        assert_eq!(d.queries.statements.lock().unwrap().len(), before, "nothing ran");
+
+        // a connection not released to the workspace, a workspace not hers
+        let answer = run_sql(env, &d.s.bia, &d.w1, "b_sqlite", "SELECT * FROM orders").await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.json());
+        let answer = run_sql(env, &d.s.bia, &d.w2, "b_sqlite", "SELECT * FROM orders").await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+
+        // without her attribute, the table is closed to her
+        let (status, _) =
+            set_attributes(env, &d.s.admin, "bia", json!({ "attributes": {} })).await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = run_sql(env, &d.s.bia, &d.w1, "a_sqlite", "SELECT id FROM orders").await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+        assert_eq!(d.queries.statements.lock().unwrap().len(), before, "nothing ran");
+    }
+);
+
+db_test!(
+    a_platform_admin_runs_the_statement_as_written_but_only_a_select,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        let answer = run_sql(env, &d.s.admin, &d.w1, "a_sqlite", "SELECT margin FROM orders").await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["restricted"], json!(false));
+        assert_eq!(
+            answer.json()["sql"],
+            json!("SELECT margin FROM orders LIMIT 1000")
+        );
+        let answer = run_sql(env, &d.s.admin, &d.w1, "a_sqlite", "DROP TABLE orders").await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.json());
+    }
+);

@@ -29,7 +29,7 @@ describe('OwnerOrAdmin', () => {
   function render() {
     act(() => root.render(createElement(MemoryRouter, { initialEntries: ['/schema'] }, [
       createElement(Route, { key: 's', path: '/schema', render: () => createElement(OwnerOrAdmin, null, 'model page') }),
-      createElement(Route, { key: 'b', path: '/build', render: () => 'builder' }),
+      createElement(Route, { key: 'b', path: '/explorer/playground', render: () => 'builder' }),
     ])));
     return host.textContent;
   }

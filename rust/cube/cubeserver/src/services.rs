@@ -156,6 +156,21 @@ pub trait QueryService: Send + Sync + Debug {
         false
     }
 
+    /// Runs one statement as written on `data_source` and answers its rows.
+    /// Only the SQL runner of the connections calls it, after rewriting the
+    /// statement for the caller's RBAC ([`crate::rbac::sql_runner`]); nothing
+    /// else may, as nothing here checks access.
+    async fn execute_sql(
+        &self,
+        _ctx: &RequestContext,
+        _data_source: &str,
+        _sql: String,
+    ) -> Result<Value, ApiError> {
+        Err(ApiError::not_implemented(
+            "Running SQL on a connection is not available on this server",
+        ))
+    }
+
     /// `DELETE /v1/running-query/:requestId` — cancels the running query of a
     /// request and reports whether anything was cancelled.
     async fn cancel_query(

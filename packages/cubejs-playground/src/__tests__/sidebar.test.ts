@@ -23,7 +23,7 @@ describe('Sidebar', () => {
   let host: HTMLElement;
 
   let at: string;
-  function render(pathname = '/build') {
+  function render(pathname = '/api') {
     act(() => root.render(
       createElement(MemoryRouter, { initialEntries: [pathname] },
         createElement(Sidebar, { pathname }),
@@ -69,7 +69,7 @@ describe('Sidebar', () => {
     rbac = ADMIN;
     render();
 
-    expect(labels()).toEqual(['Server Monitor', 'Playground', 'Data Model', 'Data Source', 'API']);
+    expect(labels()).toEqual(['Server Monitor', 'Data Model', 'Data Source', 'API']);
     expect(host.textContent).toContain('Administration');
     expect(group()?.getAttribute('aria-expanded')).toBe('false');
   });
@@ -81,12 +81,12 @@ describe('Sidebar', () => {
     act(() => group()!.click());
 
     expect(group()?.getAttribute('aria-expanded')).toBe('true');
-    expect(labels().slice(5)).toEqual(['Organizations', 'Workspaces', 'Roles', 'Rules', 'Groups', 'Users']);
+    expect(labels().slice(4)).toEqual(['Organizations', 'Workspaces', 'Roles', 'Rules', 'Groups', 'Users']);
     expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href')))
       .toEqual(['/admin/organizations', '/admin/workspaces', '/admin/roles', '/admin/rules', '/admin/groups', '/admin/users']);
 
     act(() => group()!.click());
-    expect(labels()).toHaveLength(5);
+    expect(labels()).toHaveLength(4);
   });
 
   it('puts the admin pages right under the Administration divider, closed, with no Admin row', () => {
@@ -100,7 +100,7 @@ describe('Sidebar', () => {
     act(() => group()!.click());
     const pad = (el: Element | null) => getComputedStyle(el as Element).paddingLeft;
     expect(pad(host.querySelector('[role="group"] a'))).toBe('23px');
-    expect(pad(host.querySelector('nav a[title="Playground"]'))).toBe('5px');
+    expect(pad(host.querySelector('nav a[title="API"]'))).toBe('5px');
   });
 
   const explorer = () => host.querySelector('[data-testid="nav-group-explorer"]') as HTMLButtonElement | null;
@@ -112,7 +112,7 @@ describe('Sidebar', () => {
     expect(explorer()?.textContent).toBe('Data Explorer');
     expect(explorer()?.getAttribute('aria-expanded')).toBe('false');
     act(() => explorer()!.click());
-    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/dashboards', '/explorer/forms']);
+    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/playground', '/explorer/dashboards', '/explorer/forms']);
   });
 
   const storage = () => host.querySelector('[data-testid="nav-group-storage"]') as HTMLButtonElement | null;
@@ -135,7 +135,7 @@ describe('Sidebar', () => {
 
     act(() => storage()!.click());
 
-    expect(at).toBe('/build');
+    expect(at).toBe('/api');
     expect(storage()?.getAttribute('aria-expanded')).toBe('true');
     expect(storageLinks()).toEqual(['/storage/files']);
     act(() => storage()!.click());
@@ -178,7 +178,7 @@ describe('Sidebar', () => {
     rbac = USER;
     render();
 
-    expect(labels()).toEqual(['Playground', 'API']);
+    expect(labels()).toEqual(['API']);
     expect(host.textContent).not.toContain('Administration');
     expect(group()).toBeNull();
   });
@@ -187,7 +187,7 @@ describe('Sidebar', () => {
     rbac = NO_RBAC;
     render();
 
-    expect(labels()).toEqual(['Server Monitor', 'Playground', 'Data Model', 'Data Source', 'API']);
+    expect(labels()).toEqual(['Server Monitor', 'Data Model', 'Data Source', 'API']);
     expect(group()).toBeNull();
   });
 
@@ -218,7 +218,8 @@ describe('Sidebar', () => {
 
 describe('pageFor', () => {
   it('matches a page and its subpaths, nothing else', () => {
-    expect(pageFor('/build')?.label).toBe('Playground');
+    expect(pageFor('/explorer/playground')?.label).toBe('Playground');
+    expect(pageFor('/explorer/playground/sql/default')?.label).toBe('Playground');
     expect(pageFor('/schema/x')?.label).toBe('Data Model');
     expect(pageFor('/buildings')).toBeUndefined();
     expect(pageFor('/')).toBeUndefined();
@@ -228,7 +229,8 @@ describe('pageFor', () => {
   it('gives the group and the page inside it', () => {
     expect(pageTrail('/admin/users').map((p) => p.label)).toEqual(['Admin', 'Users']);
     expect(pageTrail('/admin').map((p) => p.label)).toEqual(['Admin']);
-    expect(pageTrail('/build').map((p) => p.label)).toEqual(['Playground']);
+    expect(pageTrail('/explorer/playground').map((p) => p.label)).toEqual(['Data Explorer', 'Playground']);
+    expect(pageTrail('/explorer/playground/sql/sofiadb').map((p) => p.label)).toEqual(['Data Explorer', 'Playground']);
     expect(pageTrail('/api').map((p) => p.label)).toEqual(['API']);
     expect(pageTrail('/dashboard').map((p) => p.label)).toEqual(['Server Monitor']);
     expect(pageTrail('/explorer/dashboards/abc').map((p) => p.label)).toEqual(['Data Explorer', 'Dashboards']);
