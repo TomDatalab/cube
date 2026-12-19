@@ -236,6 +236,33 @@ fn make_driver(env: Arc<dyn EnvSource>, data_source: &str) -> Result<Arc<dyn Dri
         return Ok(federated_driver(env, data_source, config));
     }
 
+    // An Azure Storage account runs its statements on another connection
+    // (`CUBEJS_DS_<NAME>_AZURE_QUERY_CONNECTION`), made here as any other.
+    #[cfg(feature = "all-drivers")]
+    if db_type == "azurestorage" {
+        use cubedriver::azure_storage::{AzureStorageConfig, AzureStorageDriver, EngineFactory};
+        let azure = AzureStorageConfig::from_env_source(config, env.as_ref())
+            .map_err(|e| OrchError::Driver(e.to_string()))?;
+        let own = data_source.to_string();
+        let engine: EngineFactory = Arc::new(move |connection: String| {
+            let env = env.clone();
+            let own = own.clone();
+            Box::pin(async move {
+                if connection == own {
+                    return Err(cubedriver::DriverError::Config(
+                        "An Azure Storage connection cannot run its statements on itself".to_string(),
+                    ));
+                }
+                make_driver(env, &connection)
+                    .map_err(|e| cubedriver::DriverError::Config(e.to_string()))
+            })
+        });
+        let driver = AzureStorageDriver::new(azure)
+            .map_err(|e| OrchError::Driver(e.to_string()))?
+            .with_engine(engine);
+        return Ok(Arc::new(driver));
+    }
+
     let driver: Arc<dyn Driver> = DriverBuilder::create(&db_type, config)
         .map_err(|e| OrchError::Driver(e.to_string()))?;
 

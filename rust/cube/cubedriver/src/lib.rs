@@ -74,6 +74,10 @@ pub mod minio;
 pub use minio::{MinioConfig, MinioDriver, StoreFlavor};
 #[cfg(feature = "azurestorage")]
 pub mod azure_storage;
+#[cfg(feature = "azurestorage")]
+pub mod azure_cli;
+#[cfg(feature = "azurestorage")]
+pub mod azure_sql;
 #[cfg(feature = "files")]
 pub mod files;
 #[cfg(feature = "hana")]

@@ -689,15 +689,22 @@ Teradata Vantage through the Teradata Query Service (REST, port <code>1443</code
         logo: logoAzureStorage,
         instructions: `
 Lists the account's Blob containers and Azure Files shares, and what is at their top, as schemas and
-tables; it runs no queries. Give an access key, or a SAS token in its place.
+tables. Give an access key, a SAS token in its place, or "cli" as the authentication to use the
+Azure CLI login of the server's machine (Blob only, nothing stored).
+With a query connection (a ClickHouse one, such as SofiaDB) it also runs SELECTs on the account's
+files: azureBlobStorage('<container>', 'folder/*.parquet', 'Parquet') reads them with the
+connection's credential, and h5_ls('<container>', 'path/file.h5') lists what an HDF5 file holds
+(groups, datasets, shapes, types and attributes), read from its header only.
     `,
       },
     ],
     settings: [
       { env: 'CUBEJS_DB_USER', title: 'Storage account name' },
+      { env: 'CUBEJS_DB_AZURE_AUTH', title: 'Authentication: key, sas or cli' },
       { env: 'CUBEJS_DB_PASS', title: 'Access key' },
       { env: 'CUBEJS_DB_AZURE_SAS_TOKEN', title: 'SAS token (instead of the key)' },
       { env: 'CUBEJS_DB_NAME', title: 'Container or share (empty for all)' },
+      { env: 'CUBEJS_DB_AZURE_QUERY_CONNECTION', title: 'Query connection (ClickHouse, e.g. SofiaDB)' },
     ],
   },
   {

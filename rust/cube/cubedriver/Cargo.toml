@@ -135,7 +135,8 @@ sqlite = ["dep:rusqlite"]
 duckdb = ["dep:duckdb"]
 minio = ["duckdb", "dep:aws-sdk-s3", "dep:hdf5-reader"]
 # Lists an Azure Storage Account's containers and file shares (no queries).
-azurestorage = ["dep:hmac"]
+# Reads HDF5 headers with the MinIO driver's catalog readers.
+azurestorage = ["dep:hmac", "minio"]
 # Platform APIs (Google, ...) materialized to local Parquet read by DuckDB
 # (`src/api`, internal); reqwest and jsonwebtoken are always built (BigQuery).
 api = ["duckdb"]

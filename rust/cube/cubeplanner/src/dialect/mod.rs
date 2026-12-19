@@ -190,7 +190,8 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 73] = [
     ("netsuite", Dialect::DuckDb),
     ("salesforce", Dialect::DuckDb),
     // An Azure Storage Account is only listed; it runs no queries.
-    ("azurestorage", Dialect::DuckDb),
+    // Its statements run on a ClickHouse connection (SofiaDB).
+    ("azurestorage", Dialect::ClickHouse),
     // Google Analytics 4 reports, as Parquet read by DuckDB.
     ("ga4", Dialect::DuckDb),
     // YouTube Data and Analytics, as Parquet read by DuckDB.
@@ -397,7 +398,7 @@ impl FromStr for Dialect {
             "postgres" | "postgresql" | "pg" | "federated" => Ok(Self::Postgres),
             "cubestore" => Ok(Self::CubeStore),
             "mysql" => Ok(Self::MySql),
-            "clickhouse" | "sofiadb" => Ok(Self::ClickHouse),
+            "clickhouse" | "sofiadb" | "azurestorage" => Ok(Self::ClickHouse),
             "bigquery" => Ok(Self::BigQuery),
             "snowflake" => Ok(Self::Snowflake),
             "databricks" => Ok(Self::Databricks),
@@ -417,7 +418,7 @@ impl FromStr for Dialect {
             "ksql" => Ok(Self::Ksql),
             "questdb" => Ok(Self::QuestDb),
             "pinot" => Ok(Self::Pinot),
-            "duckdb" | "minio" | "s3" | "ozone" | "ceph" | "azurestorage" => Ok(Self::DuckDb),
+            "duckdb" | "minio" | "s3" | "ozone" | "ceph" => Ok(Self::DuckDb),
             "hana" => Ok(Self::Hana),
             "sybase" | "sybaseiq" => Ok(Self::Sybase),
             "teradata" => Ok(Self::Teradata),

@@ -11,6 +11,7 @@ use crate::error::{ConfigError, Origin, Result};
 /// `packages/cubejs-server-core/src/core/types.ts` (`DatabaseType`).
 pub const KNOWN_DB_TYPES: &[&str] = &[
     "athena",
+    "azurestorage",
     "bigquery",
     "clickhouse",
     "crate",

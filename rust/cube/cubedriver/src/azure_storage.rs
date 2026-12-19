@@ -1,5 +1,13 @@
 //! Azure Storage Account: connects to an account and lists what it holds,
-//! its Blob containers and its Azure Files shares. It runs no queries.
+//! its Blob containers and its Azure Files shares. With a query connection
+//! (a ClickHouse one, such as SofiaDB) it also runs statements over the
+//! account's files there ([`crate::azure_sql`]):
+//!
+//! * `azureBlobStorage('<container>', '<path or glob>', '<format>')` reads
+//!   files (Parquet, CSV…) with the account's credential, added here;
+//! * `h5_ls('<container>', '<path.h5>')` lists what an HDF5 file holds (a row
+//!   per group and dataset: path, kind, shape, dtype, attributes), read from
+//!   its header with Range requests, never the whole file.
 //!
 //! The listing becomes the schema tree the Playground already shows:
 //!
@@ -16,6 +24,8 @@
 //! | `CUBEJS_DB_AZURE_ACCOUNT` | `CUBEJS_DB_USER` | the storage account's name |
 //! | `CUBEJS_DB_AZURE_KEY` | `CUBEJS_DB_PASS` | an access key of the account (Shared Key) |
 //! | `CUBEJS_DB_AZURE_SAS_TOKEN` | | a SAS token, in place of the key |
+//! | `CUBEJS_DB_AZURE_AUTH` | `key` (or `sas`) | `cli`: the Azure CLI login of the server's machine ([`crate::azure_cli`]), no key or SAS; Blob only |
+//! | `CUBEJS_DB_AZURE_QUERY_CONNECTION` | | the ClickHouse connection statements run on |
 //! | `CUBEJS_DB_AZURE_CONTAINER` | `CUBEJS_DB_NAME` | the only container or share listed; every one without |
 //! | `CUBEJS_DB_AZURE_ENDPOINT_SUFFIX` | `core.windows.net` | another Azure cloud |
 //! | `CUBEJS_DB_AZURE_BLOB_ENDPOINT`, `CUBEJS_DB_AZURE_FILE_ENDPOINT` | `https://<account>.blob\|file.<suffix>` | e.g. Azurite |
@@ -54,6 +64,10 @@ pub struct AzureStorageConfig {
     pub sas: Option<String>,
     /// The only container or share listed.
     pub only: Option<String>,
+    /// The Azure CLI login authenticates (no key, no SAS).
+    pub cli: bool,
+    /// The connection statements run on.
+    pub query_connection: Option<String>,
     pub blob_endpoint: String,
     pub file_endpoint: String,
 }
@@ -65,6 +79,8 @@ impl std::fmt::Debug for AzureStorageConfig {
             .field("key", &self.key.as_ref().map(|_| "***"))
             .field("sas", &self.sas.as_ref().map(|_| "***"))
             .field("only", &self.only)
+            .field("cli", &self.cli)
+            .field("query_connection", &self.query_connection)
             .field("blob_endpoint", &self.blob_endpoint)
             .field("file_endpoint", &self.file_endpoint)
             .finish()
@@ -89,11 +105,26 @@ impl AzureStorageConfig {
                         .to_string(),
                 )
             })?;
-        let sas = read("CUBEJS_DB_AZURE_SAS_TOKEN")?.map(|s| s.trim_start_matches('?').to_string());
-        let key = read("CUBEJS_DB_AZURE_KEY")?.or_else(|| source.password.clone().filter(|p| !p.is_empty()));
-        if sas.is_none() && key.is_none() {
+        let cli = match read("CUBEJS_DB_AZURE_AUTH")?.map(|a| a.to_ascii_lowercase()).as_deref() {
+            None | Some("key") | Some("sas") => false,
+            Some("cli") => true,
+            Some(other) => {
+                return Err(DriverError::Config(format!(
+                    "CUBEJS_DB_AZURE_AUTH is key, sas or cli, not {other}"
+                )))
+            }
+        };
+        let (sas, key) = if cli {
+            (None, None)
+        } else {
+            (
+                read("CUBEJS_DB_AZURE_SAS_TOKEN")?.map(|s| s.trim_start_matches('?').to_string()),
+                read("CUBEJS_DB_AZURE_KEY")?.or_else(|| source.password.clone().filter(|p| !p.is_empty())),
+            )
+        };
+        if !cli && sas.is_none() && key.is_none() {
             return Err(DriverError::Config(
-                "Azure Storage needs an access key (CUBEJS_DB_AZURE_KEY or CUBEJS_DB_PASS) or a SAS token (CUBEJS_DB_AZURE_SAS_TOKEN)"
+                "Azure Storage needs an access key (CUBEJS_DB_AZURE_KEY or CUBEJS_DB_PASS), a SAS token (CUBEJS_DB_AZURE_SAS_TOKEN) or CUBEJS_DB_AZURE_AUTH=cli"
                     .to_string(),
             ));
         }
@@ -118,6 +149,8 @@ impl AzureStorageConfig {
                 .or_else(|| source.database.clone())
                 .map(|c| c.trim().trim_matches('/').to_string())
                 .filter(|c| !c.is_empty()),
+            query_connection: read("CUBEJS_DB_AZURE_QUERY_CONNECTION")?,
+            cli,
             account,
             key,
             sas,
@@ -140,7 +173,19 @@ pub struct Entry {
     pub size: Option<u64>,
 }
 
+/// Makes the query connection's driver from its name (the server's factory).
+pub type EngineFactory = std::sync::Arc<
+    dyn Fn(String) -> futures::future::BoxFuture<'static, Result<std::sync::Arc<dyn Driver>>> + Send + Sync,
+>;
+
 pub struct AzureStorageDriver {
+    api: Api,
+    engine: Option<EngineFactory>,
+}
+
+/// The account's REST API with its credential.
+#[derive(Clone)]
+struct Api {
     config: AzureStorageConfig,
     http: reqwest::Client,
 }
@@ -151,15 +196,44 @@ impl AzureStorageDriver {
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| DriverError::Config(e.to_string()))?;
-        Ok(Self { config, http })
+        Ok(Self { api: Api { config, http }, engine: None })
     }
 
+    /// Statements run on the query connection, made by `engine`.
+    pub fn with_engine(mut self, engine: EngineFactory) -> Self {
+        self.engine = Some(engine);
+        self
+    }
+
+    fn connection_error(&self, message: String) -> DriverError {
+        self.api.connection_error(message)
+    }
+
+    async fn get(&self, service: Service, segments: &[&str], query: &[(&str, &str)]) -> Result<String> {
+        self.api.get(service, segments, query).await
+    }
+}
+
+impl Api {
     fn connection_error(&self, message: String) -> DriverError {
         DriverError::Connection { pool_name: POOL_NAME.to_string(), message }
     }
 
     /// GET `path` (segments, unencoded) of `service` with `query`; the body.
     async fn get(&self, service: Service, segments: &[&str], query: &[(&str, &str)]) -> Result<String> {
+        let response = self.send(service, segments, query, None).await?;
+        response.text().await.map_err(|e| self.connection_error(e.to_string()))
+    }
+
+    /// GET with the credential, `range` (`x-ms-range`, inclusive) when given;
+    /// the response once its status is a success.
+    async fn send(
+        &self,
+        service: Service,
+        segments: &[&str],
+        query: &[(&str, &str)],
+        range: Option<(u64, u64)>,
+    ) -> Result<reqwest::Response> {
         let base = match service {
             Service::Blob => &self.config.blob_endpoint,
             Service::File => &self.config.file_endpoint,
@@ -184,19 +258,32 @@ impl AzureStorageDriver {
             }
         }
         let date = chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string();
-        let mut request = self.http.get(url.clone()).header("x-ms-date", &date).header("x-ms-version", API_VERSION);
-        if let Some(sas) = &self.config.sas {
+        let range = range.map(|(from, to)| format!("bytes={from}-{to}"));
+        let mut ms_headers = vec![("x-ms-date", date.as_str()), ("x-ms-version", API_VERSION)];
+        if let Some(range) = &range {
+            ms_headers.push(("x-ms-range", range.as_str()));
+        }
+        let with_headers = |mut request: reqwest::RequestBuilder| {
+            for (k, v) in &ms_headers {
+                request = request.header(*k, *v);
+            }
+            request
+        };
+        let mut request = with_headers(self.http.get(url.clone()));
+        if self.config.cli {
+            let token = crate::azure_cli::storage_token().await?;
+            request = request.header("Authorization", format!("Bearer {token}"));
+        } else if let Some(sas) = &self.config.sas {
             let mut with_sas = url.clone();
             let joined = match with_sas.query() {
                 Some(q) if !q.is_empty() => format!("{q}&{sas}"),
                 _ => sas.clone(),
             };
             with_sas.set_query(Some(&joined));
-            request = self.http.get(with_sas).header("x-ms-date", &date).header("x-ms-version", API_VERSION);
+            request = with_headers(self.http.get(with_sas));
         } else if let Some(key) = &self.config.key {
-            let headers = [("x-ms-date", date.as_str()), ("x-ms-version", API_VERSION)];
             let resource = canonical_resource(&self.config.account, url.path(), query);
-            let signature = sign(key, &string_to_sign("GET", &headers, &resource))?;
+            let signature = sign(key, &string_to_sign("GET", &ms_headers, &resource))?;
             request = request.header("Authorization", format!("SharedKey {}:{signature}", self.config.account));
         }
         let response = request
@@ -204,13 +291,16 @@ impl AzureStorageDriver {
             .await
             .map_err(|e| self.connection_error(format!("{}: {e}", url.host_str().unwrap_or(base))))?;
         let status = response.status();
-        let body = response.text().await.map_err(|e| self.connection_error(e.to_string()))?;
         if !status.is_success() {
+            let body = response.text().await.unwrap_or_default();
             let message = text_of(&body, "Message").unwrap_or_else(|| body.chars().take(300).collect());
             return Err(self.connection_error(format!("{} ({status}): {message}", service_name(service))));
         }
-        Ok(body)
+        Ok(response)
     }
+}
+
+impl AzureStorageDriver {
 
     /// The account's Blob containers (or only the configured one).
     pub async fn containers(&self) -> Result<Vec<String>> {
@@ -220,12 +310,16 @@ impl AzureStorageDriver {
 
     /// The account's Azure Files shares (or only the configured one).
     pub async fn shares(&self) -> Result<Vec<String>> {
+        // Azure Files takes an Azure AD token only for backup-like access.
+        if self.api.config.cli {
+            return Ok(Vec::new());
+        }
         let body = self.get(Service::File, &[], &[("comp", "list"), ("maxresults", "5000")]).await?;
         Ok(self.keep(names_of(&body, "Share")))
     }
 
     fn keep(&self, names: Vec<String>) -> Vec<String> {
-        match &self.config.only {
+        match &self.api.config.only {
             Some(only) => names.into_iter().filter(|n| n == only).collect(),
             None => names,
         }
@@ -280,6 +374,82 @@ impl AzureStorageDriver {
     }
 }
 
+impl AzureStorageDriver {
+    /// The connection string the query connection reads `container` with.
+    async fn credential(&self, container: &str) -> Result<String> {
+        let config = &self.api.config;
+        let endpoint = format!("{}/", config.blob_endpoint);
+        if config.cli {
+            let sas = crate::azure_cli::container_sas(&config.account, container).await?;
+            return Ok(format!("BlobEndpoint={endpoint};SharedAccessSignature={sas}"));
+        }
+        if let Some(sas) = &config.sas {
+            return Ok(format!("BlobEndpoint={endpoint};SharedAccessSignature={sas}"));
+        }
+        let key = config.key.as_deref().unwrap_or_default();
+        Ok(format!(
+            "DefaultEndpointsProtocol=https;AccountName={};AccountKey={key};BlobEndpoint={endpoint}",
+            config.account
+        ))
+    }
+
+    /// The header of the HDF5 blob `path` of `container`, read in ranges.
+    async fn h5_header(&self, container: &str, path: &str) -> Result<crate::minio::catalog::Header> {
+        let blob = BlobRange::open(self.api.clone(), container, path).await?;
+        crate::minio::catalog::hdf5::read_header(std::sync::Arc::new(blob))
+            .await
+            .map_err(|e| DriverError::Query(format!("{container}/{path}: {e}")))
+    }
+}
+
+/// A blob read in byte ranges.
+struct BlobRange {
+    api: Api,
+    container: String,
+    path: String,
+    size: u64,
+}
+
+impl BlobRange {
+    /// Its size, from the first byte's `Content-Range`.
+    async fn open(api: Api, container: &str, path: &str) -> Result<Self> {
+        let mut blob = Self { api, container: container.to_string(), path: path.to_string(), size: 0 };
+        let response = blob.request(0, 0).await?;
+        let total = response
+            .headers()
+            .get("content-range")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.rsplit('/').next())
+            .and_then(|v| v.parse::<u64>().ok())
+            .ok_or_else(|| DriverError::Query(format!("{container}/{path}: no size in the answer")))?;
+        blob.size = total;
+        Ok(blob)
+    }
+
+    async fn request(&self, from: u64, to: u64) -> Result<reqwest::Response> {
+        let mut segments = vec![self.container.as_str()];
+        segments.extend(self.path.split('/').filter(|s| !s.is_empty()));
+        self.api.send(Service::Blob, &segments, &[], Some((from, to))).await
+    }
+}
+
+#[async_trait]
+impl crate::minio::catalog::Ranged for BlobRange {
+    fn size(&self) -> u64 {
+        self.size
+    }
+
+    async fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>> {
+        if len == 0 || offset >= self.size {
+            return Ok(Vec::new());
+        }
+        let to = (offset + len).min(self.size) - 1;
+        let response = self.request(offset, to).await?;
+        let bytes = response.bytes().await.map_err(|e| self.api.connection_error(e.to_string()))?;
+        Ok(bytes.to_vec())
+    }
+}
+
 fn service_name(service: Service) -> &'static str {
     match service {
         Service::Blob => "Azure Blob Storage",
@@ -290,7 +460,7 @@ fn service_name(service: Service) -> &'static str {
 #[async_trait]
 impl Driver for AzureStorageDriver {
     fn config(&self) -> &DriverConfig {
-        &self.config.driver
+        &self.api.config.driver
     }
 
     /// Lists the containers and shares, and the top of each: either service
@@ -315,11 +485,42 @@ impl Driver for AzureStorageDriver {
         Duration::from_secs(30)
     }
 
-    async fn query(&self, _sql: &str, _params: &[Value], _options: &QueryOptions) -> Result<QueryResult> {
-        Err(DriverError::Query(
-            "Azure Storage connections only list the account's containers and shares; they run no queries"
-                .to_string(),
-        ))
+    /// Runs `sql` on the query connection, with `azureBlobStorage` given the
+    /// account's credential and every `h5_ls` call replaced by its rows.
+    /// What the query connection answers is scrubbed of the credential.
+    async fn query(&self, sql: &str, params: &[Value], options: &QueryOptions) -> Result<QueryResult> {
+        let (Some(engine), Some(name)) = (&self.engine, &self.api.config.query_connection) else {
+            return Err(DriverError::Query(
+                "This Azure Storage connection runs no queries: name a ClickHouse connection in CUBEJS_DB_AZURE_QUERY_CONNECTION"
+                    .to_string(),
+            ));
+        };
+        let mut objects = std::collections::HashMap::new();
+        for (container, path) in crate::azure_sql::h5_files(sql)? {
+            let header = self.h5_header(&container, &path).await?;
+            let rows = crate::azure_sql::h5_objects(header.json.as_ref().unwrap_or(&Value::Null));
+            objects.insert((container, path), rows);
+        }
+        let sql = crate::azure_sql::with_h5(sql, &|c, p| {
+            let rows = objects.get(&(c.to_string(), p.to_string())).map(Vec::as_slice).unwrap_or(&[]);
+            crate::azure_sql::h5_subquery(c, p, rows)
+        })?;
+        let mut credentials = std::collections::HashMap::new();
+        for container in crate::azure_sql::blob_containers(&sql)? {
+            let credential = self.credential(&container).await?;
+            credentials.insert(container, credential);
+        }
+        let sql = crate::azure_sql::with_credentials(&sql, &|c| credentials.get(c).cloned().unwrap_or_default())?;
+        let secrets: Vec<String> = credentials
+            .values()
+            .cloned()
+            .chain(self.api.config.key.clone())
+            .chain(self.api.config.sas.clone())
+            .collect();
+        let driver = engine(name.clone()).await?;
+        let result = driver.query(&sql, params, options).await;
+        let _ = driver.release().await;
+        result.map_err(|e| DriverError::Query(crate::azure_sql::scrub(&e.to_string(), &secrets)))
     }
 
     fn read_only(&self) -> bool {
