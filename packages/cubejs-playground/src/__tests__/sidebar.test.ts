@@ -112,7 +112,7 @@ describe('Sidebar', () => {
     expect(explorer()?.textContent).toBe('Data Explorer');
     expect(explorer()?.getAttribute('aria-expanded')).toBe('false');
     act(() => explorer()!.click());
-    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/playground', '/explorer/dashboards', '/explorer/forms']);
+    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/playground', '/explorer/playground/sql', '/explorer/dashboards', '/explorer/forms']);
   });
 
   const storage = () => host.querySelector('[data-testid="nav-group-storage"]') as HTMLButtonElement | null;
@@ -219,7 +219,7 @@ describe('Sidebar', () => {
 describe('pageFor', () => {
   it('matches a page and its subpaths, nothing else', () => {
     expect(pageFor('/explorer/playground')?.label).toBe('Playground');
-    expect(pageFor('/explorer/playground/sql/default')?.label).toBe('Playground');
+    expect(pageFor('/explorer/playground/sql/default')?.label).toBe('SQL Runner');
     expect(pageFor('/schema/x')?.label).toBe('Data Model');
     expect(pageFor('/buildings')).toBeUndefined();
     expect(pageFor('/')).toBeUndefined();
@@ -230,7 +230,7 @@ describe('pageFor', () => {
     expect(pageTrail('/admin/users').map((p) => p.label)).toEqual(['Admin', 'Users']);
     expect(pageTrail('/admin').map((p) => p.label)).toEqual(['Admin']);
     expect(pageTrail('/explorer/playground').map((p) => p.label)).toEqual(['Data Explorer', 'Playground']);
-    expect(pageTrail('/explorer/playground/sql/sofiadb').map((p) => p.label)).toEqual(['Data Explorer', 'Playground']);
+    expect(pageTrail('/explorer/playground/sql/sofiadb').map((p) => p.label)).toEqual(['Data Explorer', 'SQL Runner']);
     expect(pageTrail('/api').map((p) => p.label)).toEqual(['API']);
     expect(pageTrail('/dashboard').map((p) => p.label)).toEqual(['Server Monitor']);
     expect(pageTrail('/explorer/dashboards/abc').map((p) => p.label)).toEqual(['Data Explorer', 'Dashboards']);

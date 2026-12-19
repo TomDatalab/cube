@@ -311,6 +311,10 @@ pub fn build_app(state: AppState) -> Router {
             &format!("{base}/v1/connections/:name/sql-tables"),
             get(handlers::sql_runner::tables),
         )
+        .route(
+            &format!("{base}/v1/sql-connections"),
+            get(handlers::sql_runner::connections),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             handlers::auth::auth_middleware,

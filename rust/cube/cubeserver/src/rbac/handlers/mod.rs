@@ -12,6 +12,7 @@ pub mod objects;
 pub mod organizations;
 pub mod roles;
 pub mod rules;
+pub mod sql_queries;
 pub mod users;
 pub mod workspaces;
 
@@ -165,6 +166,14 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
         .route(
             &format!("{base}/v1/groups/:id/rules/:rule"),
             put(groups::add_rule).delete(groups::remove_rule),
+        )
+        .route(
+            &format!("{base}/v1/sql-queries"),
+            get(sql_queries::list).post(sql_queries::create),
+        )
+        .route(
+            &format!("{base}/v1/sql-queries/:id"),
+            patch(sql_queries::update).delete(sql_queries::delete),
         )
         .route(
             &format!("{base}/v1/workspaces/:id/objects"),

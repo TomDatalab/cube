@@ -10822,9 +10822,39 @@ db_test!(
         }
         assert_eq!(d.queries.statements.lock().unwrap().len(), before, "nothing ran");
 
-        // a connection not released to the workspace, a workspace not hers
-        let answer = run_sql(env, &d.s.bia, &d.w1, "b_sqlite", "SELECT * FROM orders").await;
+        // every connection of the organization, released to the workspace
+        // or not; none outside it
+        let answer = call(
+            &env.router,
+            Method::GET,
+            "/cube/v1/sql-connections",
+            Some(&d.s.bia),
+            &[("x-cube-workspace", &d.w1)],
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let names: Vec<Value> = answer.json()["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].clone())
+            .collect();
+        assert_eq!(names, [json!("a_sqlite"), json!("b_sqlite")]);
+        let answer = call(
+            &env.router,
+            Method::GET,
+            "/cube/v1/connections/b_sqlite/sql-tables",
+            Some(&d.s.bia),
+            &[("x-cube-workspace", &d.w1)],
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["restricted"], json!(true));
+        let answer = run_sql(env, &d.s.bia, &d.w1, "c_sqlite", "SELECT * FROM orders").await;
         assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.json());
+        // a workspace not hers
         let answer = run_sql(env, &d.s.bia, &d.w2, "b_sqlite", "SELECT * FROM orders").await;
         assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
 
@@ -10852,5 +10882,72 @@ db_test!(
         );
         let answer = run_sql(env, &d.s.admin, &d.w1, "a_sqlite", "DROP TABLE orders").await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.json());
+    }
+);
+
+db_test!(
+    each_user_keeps_their_own_sql_queries,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        let send = |token: &str, method: Method, path: String, body: Option<Value>| {
+            let token = token.to_string();
+            async move { call(&env.router, method, &path, Some(&token), &[], body).await }
+        };
+
+        let created = send(
+            &d.s.bia,
+            Method::POST,
+            "/cube/v1/sql-queries".into(),
+            Some(json!({ "connection": "a_sqlite", "name": "Orders", "sql": "SELECT 1" })),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.json());
+        let id = created.json()["id"].as_str().unwrap().to_string();
+
+        let saved = send(
+            &d.s.bia,
+            Method::PATCH,
+            format!("/cube/v1/sql-queries/{id}"),
+            Some(json!({ "sql": "SELECT id FROM orders" })),
+        )
+        .await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.json());
+        assert_eq!(saved.json()["name"], json!("Orders"));
+        assert_eq!(saved.json()["sql"], json!("SELECT id FROM orders"));
+
+        let mine = send(&d.s.bia, Method::GET, "/cube/v1/sql-queries?connection=a_sqlite".into(), None).await;
+        assert_eq!(mine.status, StatusCode::OK);
+        assert_eq!(mine.json()["queries"].as_array().unwrap().len(), 1);
+        let other = send(&d.s.bia, Method::GET, "/cube/v1/sql-queries?connection=b_sqlite".into(), None).await;
+        assert_eq!(other.json()["queries"], json!([]));
+
+        // another user neither sees nor changes it
+        let theirs = send(&d.s.caio, Method::GET, "/cube/v1/sql-queries".into(), None).await;
+        assert_eq!(theirs.json()["queries"], json!([]));
+        let answer = send(
+            &d.s.caio,
+            Method::PATCH,
+            format!("/cube/v1/sql-queries/{id}"),
+            Some(json!({ "name": "Mine" })),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        let answer = send(&d.s.caio, Method::DELETE, format!("/cube/v1/sql-queries/{id}"), None).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+
+        // an empty name is refused; deleting is hers
+        let answer = send(
+            &d.s.bia,
+            Method::PATCH,
+            format!("/cube/v1/sql-queries/{id}"),
+            Some(json!({ "name": "  " })),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        let answer = send(&d.s.bia, Method::DELETE, format!("/cube/v1/sql-queries/{id}"), None).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let mine = send(&d.s.bia, Method::GET, "/cube/v1/sql-queries".into(), None).await;
+        assert_eq!(mine.json()["queries"], json!([]));
     }
 );

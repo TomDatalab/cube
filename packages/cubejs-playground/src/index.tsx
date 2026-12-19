@@ -86,7 +86,7 @@ ReactDOM.render(
             </SecurityContextProvider>
           )}
         />
-        <Route key="sql-runner" path={`${SQL_RUNNER_PATH}/:connection`} component={SqlRunnerPage} />
+        <Route key="sql-runner" path={`${SQL_RUNNER_PATH}/:connection?`} component={SqlRunnerPage} />
         <Route key="explorer-dashboards" path="/explorer/dashboards/:id?" component={DashboardsPage} />
         <Route key="explorer-forms" path="/explorer/forms/:id?" component={FormsPage} />
         <Route key="storage-files" path="/storage/files/:folderId?" component={StoragePage} />

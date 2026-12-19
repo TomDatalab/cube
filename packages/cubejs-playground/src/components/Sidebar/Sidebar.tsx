@@ -6,6 +6,7 @@ import {
   CloudServerOutlined,
   CodeOutlined,
   CompassOutlined,
+  ConsoleSqlOutlined,
   DashboardOutlined,
   DatabaseOutlined,
   DownOutlined,
@@ -81,6 +82,8 @@ export const NAV_PAGES: NavPage[] = [
     children: [
       // the cubes and, beside each connection, its SQL runner
       { path: '/explorer/playground', label: 'Playground', icon: <CaretRightOutlined /> },
+      // SELECTs on any connection of the organization, saved as they are written
+      { path: '/explorer/playground/sql', label: 'SQL Runner', icon: <ConsoleSqlOutlined /> },
       { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
       { path: '/explorer/forms', label: 'Forms', icon: <FormOutlined /> },
     ],

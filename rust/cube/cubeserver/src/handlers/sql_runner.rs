@@ -4,8 +4,10 @@
 //! ([`crate::rbac::sql_runner`]).
 //!
 //! With RBAC on, anyone but a platform admin names a workspace
-//! (`X-Cube-Workspace`), needs `workspace#query` on it, and reads only a
-//! connection released to it, through the model of its organization.
+//! (`X-Cube-Workspace`), needs `workspace#query` on it, and reads any
+//! connection of its organization, released to the workspace or not, through
+//! the model of that organization and with the rules of the workspace.
+//! `GET /v1/sql-connections` lists the connections the caller may run on.
 
 use std::sync::Arc;
 use std::time::Instant;
@@ -63,7 +65,7 @@ async fn prepare(state: &AppState, ctx: &RequestContext, name: &str) -> Result<P
             Some((allowed, effective)) => {
                 if !allowed.contains(name) {
                     return Err(ApiError::not_found(format!(
-                        "No connection named {name} is released to this workspace"
+                        "No connection named {name} in the organization of this workspace"
                     )));
                 }
                 Some(effective)
@@ -86,6 +88,38 @@ async fn prepare(state: &AppState, ctx: &RequestContext, name: &str) -> Result<P
     })
 }
 
+/// `GET /v1/sql-connections` — the connections the caller may run a
+/// statement on (`{ connections: [{ name, type }], restricted }`): every one
+/// for a platform admin, otherwise those of the workspace's organization.
+pub async fn connections(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+) -> Result<Json<Value>, ApiError> {
+    let handler = async {
+        assert_api_scope(&state, &ctx, "data").await?;
+        let types = crate::handlers::data_sources::data_source_types(&state).await?;
+        let allowed = match &state.rbac {
+            None => None,
+            Some(rbac) => crate::rbac::enforce::sql_runner_access(rbac, &ctx)
+                .await?
+                .map(|(allowed, _)| allowed),
+        };
+        let names: Vec<String> = match &allowed {
+            Some(allowed) => allowed.iter().cloned().collect(),
+            None => types.keys().cloned().collect(),
+        };
+        let connections: Vec<Value> = names
+            .into_iter()
+            .map(|name| json!({ "type": types.get(&name), "name": name }))
+            .collect();
+        Ok(json!({ "connections": connections, "restricted": allowed.is_some() }))
+    };
+    handler
+        .await
+        .map(Json)
+        .map_err(|e: ApiError| e.for_context(&state, &ctx))
+}
+
 /// The dialect of the connection: the model's, else that of its type as
 /// RBAC registered it (data sources kept there are not in `cube.yml`).
 async fn dialect_of(state: &AppState, sources: &DataSources, name: &str) -> Dialect {
@@ -102,8 +136,20 @@ async fn dialect_of(state: &AppState, sources: &DataSources, name: &str) -> Dial
     sources.dialect_of(name)
 }
 
-/// `GET /v1/connections/:name/sql-tables` — the modeled tables of the
-/// connection and, for each, the columns the caller may read or why none.
+/// A table name as written in the model or read from the database, to tell
+/// whether two name the same table: no quotes, lower case.
+fn table_key(name: &str) -> String {
+    name.chars()
+        .filter(|c| !matches!(c, '`' | '"' | '[' | ']'))
+        .collect::<String>()
+        .to_lowercase()
+}
+
+/// `GET /v1/connections/:name/sql-tables` — the tables of the connection and,
+/// for each, the columns the caller may read or why none. A restricted caller
+/// gets the modeled tables only (any other is refused, and its name is not
+/// theirs to see); an unrestricted one also every table the database lists
+/// (`modeled: false`), and `schemaError` should it not answer.
 pub async fn tables(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -112,8 +158,10 @@ pub async fn tables(
     let prepared = prepare(&state, &ctx, &name)
         .await
         .map_err(|e| e.for_context(&state, &ctx))?;
-    let tables: Vec<Value> = prepared
-        .views(&name)
+    let views = prepared.views(&name);
+    let modeled: std::collections::BTreeSet<String> =
+        views.iter().map(|view| table_key(&view.sql_table)).collect();
+    let mut tables: Vec<Value> = views
         .into_iter()
         .map(|view| match view.access {
             Ok(exposed) => json!({
@@ -121,20 +169,49 @@ pub async fn tables(
                 "cubes": view.cubes,
                 "columns": exposed.columns,
                 "rowFiltered": !exposed.filters.is_empty(),
+                "modeled": true,
             }),
             Err(reason) => json!({
                 "table": view.sql_table,
                 "cubes": view.cubes,
                 "columns": [],
                 "unavailable": reason,
+                "modeled": true,
             }),
         })
         .collect();
+    let mut schema_error = Value::Null;
+    if prepared.effective.is_none() {
+        match crate::handlers::playground::data_source_schema(&name).await {
+            Ok(structure) => {
+                for (schema, schema_tables) in structure {
+                    for (table, columns) in schema_tables {
+                        let full = if schema.is_empty() {
+                            table
+                        } else {
+                            format!("{schema}.{table}")
+                        };
+                        if modeled.contains(&table_key(&full)) {
+                            continue;
+                        }
+                        tables.push(json!({
+                            "table": full,
+                            "cubes": [],
+                            "columns": columns.into_iter().map(|c| c.name).collect::<Vec<_>>(),
+                            "modeled": false,
+                        }));
+                    }
+                }
+            }
+            Err(e) => schema_error = Value::String(e.body.error),
+        }
+    }
     Ok(Json(json!({
         "connection": name,
         "dialect": prepared.dialect.as_str(),
         "restricted": prepared.effective.is_some(),
         "tables": tables,
+        "schemaError": schema_error,
     })))
 }
 

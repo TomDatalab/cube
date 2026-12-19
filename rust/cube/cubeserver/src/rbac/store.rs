@@ -2613,3 +2613,101 @@ impl Drop for StoreTx<'_> {
         }
     }
 }
+
+/// A statement of the SQL runner saved for its user (`sql_queries`).
+#[derive(Debug, Clone)]
+pub struct SqlQuery {
+    pub id: Uuid,
+    pub connection: String,
+    pub name: String,
+    pub sql: String,
+    pub created_at: DateTime<Utc>,
+    pub updated_at: DateTime<Utc>,
+}
+
+const SQL_QUERY_COLS: &str = "id, connection, name, sql, created_at, updated_at";
+
+fn sql_query_from(r: &Row) -> SqlQuery {
+    SqlQuery {
+        id: r.get(0),
+        connection: r.get(1),
+        name: r.get(2),
+        sql: r.get(3),
+        created_at: r.get(4),
+        updated_at: r.get(5),
+    }
+}
+
+impl Store {
+    /// The saved statements of `user`, on `connection` or on every one, the
+    /// most recently changed first.
+    pub async fn sql_queries(
+        &self,
+        user: &str,
+        connection: Option<&str>,
+    ) -> Result<Vec<SqlQuery>, StoreError> {
+        let c = self.conn().await?;
+        let sql = format!(
+            "SELECT {SQL_QUERY_COLS} FROM sql_queries WHERE user_id = $1 \
+             AND ($2::text IS NULL OR connection = $2) ORDER BY updated_at DESC, name"
+        );
+        let rows = c.query(&sql, &[&user, &connection]).await?;
+        Ok(rows.iter().map(sql_query_from).collect())
+    }
+
+    /// Saves a new statement for `user`; `Invalid` once the user has `max`.
+    pub async fn create_sql_query(
+        &self,
+        user: &str,
+        connection: &str,
+        name: &str,
+        sql: &str,
+        max: i64,
+    ) -> Result<SqlQuery, StoreError> {
+        let c = self.conn().await?;
+        let insert = format!(
+            "INSERT INTO sql_queries (id, user_id, connection, name, sql) \
+             SELECT $1, $2, $3, $4, $5 \
+             WHERE (SELECT count(*) FROM sql_queries WHERE user_id = $2) < $6 \
+             RETURNING {SQL_QUERY_COLS}"
+        );
+        let row = c
+            .query_opt(&insert, &[&Uuid::new_v4(), &user, &connection, &name, &sql, &max])
+            .await?;
+        row.as_ref().map(sql_query_from).ok_or_else(|| {
+            StoreError::Invalid(format!(
+                "You already have {max} saved queries: delete some first"
+            ))
+        })
+    }
+
+    /// Changes the name or the statement of one of `user`'s saved
+    /// statements; `None` when the user has no such statement.
+    pub async fn update_sql_query(
+        &self,
+        user: &str,
+        id: Uuid,
+        name: Option<&str>,
+        sql: Option<&str>,
+    ) -> Result<Option<SqlQuery>, StoreError> {
+        let c = self.conn().await?;
+        let update = format!(
+            "UPDATE sql_queries SET name = COALESCE($3, name), sql = COALESCE($4, sql), \
+             updated_at = now() WHERE id = $1 AND user_id = $2 RETURNING {SQL_QUERY_COLS}"
+        );
+        let row = c.query_opt(&update, &[&id, &user, &name, &sql]).await?;
+        Ok(row.as_ref().map(sql_query_from))
+    }
+
+    /// Deletes one of `user`'s saved statements; `false` when there was none.
+    pub async fn delete_sql_query(&self, user: &str, id: Uuid) -> Result<bool, StoreError> {
+        let c = self.conn().await?;
+        let deleted = c
+            .execute(
+                "DELETE FROM sql_queries WHERE id = $1 AND user_id = $2",
+                &[&id, &user],
+            )
+            .await?;
+        Ok(deleted > 0)
+    }
+}

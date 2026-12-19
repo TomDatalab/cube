@@ -329,3 +329,18 @@ WITH RECURSIVE tree AS (
      WHERE NOT EXISTS (SELECT 1 FROM objects o WHERE o.folder_id = c.id AND o.type <> 'form')
 )
 UPDATE folders SET kind = 'form' WHERE id IN (SELECT id FROM tree) AND kind <> 'form';
+
+-- Statements of the SQL runner of the connections, saved for their user as
+-- they are written (handlers::sql_queries): each user sees only their own.
+-- `connection` is the name the statement runs on; it is not a foreign key,
+-- as data sources of `cube.yml` have no row.
+CREATE TABLE IF NOT EXISTS sql_queries (
+    id uuid PRIMARY KEY,
+    user_id text NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+    connection text NOT NULL,
+    name text NOT NULL,
+    sql text NOT NULL DEFAULT '',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS sql_queries_user_idx ON sql_queries (user_id, connection, updated_at DESC);

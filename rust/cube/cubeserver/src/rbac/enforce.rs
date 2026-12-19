@@ -215,20 +215,44 @@ async fn restrictions_of(
 
 /// What the SQL runner of the connections may read for a request: `None`
 /// for a platform admin (everything, unrestricted); otherwise, after
-/// `workspace#query` is checked, the connections released to the workspace
-/// and the user's restrictions in it, exactly as a query sees them.
+/// `workspace#query` is checked, every connection of the workspace's
+/// organization (released to the workspace or not, as for its forms) and the
+/// user's restrictions in the workspace, exactly as a query sees them: each
+/// table read is narrowed to the rows and columns those allow, and a table
+/// outside the model is refused.
 pub(crate) async fn sql_runner_access(
     rbac: &Rbac,
     ctx: &RequestContext,
 ) -> Result<Option<(BTreeSet<String>, Effective)>, ApiError> {
     let user = user_of(ctx)?;
-    match query_access(rbac, ctx).await? {
-        (Access::All, _) => Ok(None),
-        (Access::Only(allowed), workspace) => {
-            let effective = restrictions_of(rbac, user, workspace).await?;
-            Ok(Some((allowed, effective)))
-        }
+    if ctx.platform_admin {
+        return Ok(None);
     }
+    let workspace = workspace_with(rbac, ctx, "query").await?;
+    // `workspace_with` only answers a workspace that parses.
+    let id = workspace.parse::<Uuid>().map_err(|_| unavailable())?;
+    let store_failed = |e| {
+        tracing::error!("RBAC store failed: {e}");
+        unavailable()
+    };
+    let row = rbac
+        .store
+        .workspace(id)
+        .await
+        .map_err(store_failed)?
+        .ok_or_else(|| {
+            ApiError::forbidden(format!("Permission denied: query on workspace {workspace}"))
+        })?;
+    let allowed = rbac
+        .store
+        .connections_of_organization(row.organization_id)
+        .await
+        .map_err(store_failed)?
+        .into_iter()
+        .map(|connection| connection.name)
+        .collect();
+    let effective = restrictions_of(rbac, user, Some(id)).await?;
+    Ok(Some((allowed, effective)))
 }
 
 /// The workspace relations that place a rule.

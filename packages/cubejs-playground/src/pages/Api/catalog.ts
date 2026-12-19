@@ -172,9 +172,18 @@ export const SECTIONS: Section[] = [
         method: 'POST', path: '/v1/execute', summary: 'Run a statement on a connection (DDL, tables, views...)', who: 'execute scope, workspace owner', body: { connection: 'default', query: 'SELECT 1' },
       },
       {
-        method: 'POST', path: '/v1/connections/:name/sql', summary: 'Run one SELECT on a connection with your RBAC: each table it reads is narrowed to the columns and rows your rules allow (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace, the connection released to it', body: { sql: 'SELECT * FROM public.orders', limit: 100 },
+        method: 'POST', path: '/v1/connections/:name/sql', summary: 'Run one SELECT on a connection with your RBAC: each table it reads is narrowed to the columns and rows your rules allow (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace, a connection of its organization', body: { sql: 'SELECT * FROM public.orders', limit: 100 },
       },
       { method: 'GET', path: '/v1/connections/:name/sql-tables', summary: 'The modeled tables of a connection and the columns you may read of each (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace' },
+      { method: 'GET', path: '/v1/sql-connections', summary: 'The connections you may run a SELECT on: every one for a platform admin, otherwise those of the workspace\'s organization (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace' },
+      { method: 'GET', path: '/v1/sql-queries', summary: 'Your saved SQL runner statements, the most recently changed first', who: 'any user (only their own)', query: '?connection=default' },
+      {
+        method: 'POST', path: '/v1/sql-queries', summary: 'Save a SQL runner statement for yourself (the editor saves as you type)', who: 'any user', body: { connection: 'default', name: 'Query 1', sql: 'SELECT 1' },
+      },
+      {
+        method: 'PATCH', path: '/v1/sql-queries/:id', summary: 'Rename or rewrite one of your saved statements', who: 'its user', body: { sql: 'SELECT 2' },
+      },
+      { method: 'DELETE', path: '/v1/sql-queries/:id', summary: 'Delete one of your saved statements', who: 'its user' },
     ],
   },
   {
