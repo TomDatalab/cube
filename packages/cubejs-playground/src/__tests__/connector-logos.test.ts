@@ -31,8 +31,11 @@ describe('connector logos', () => {
     const envs = (driver: string) => entry(driver).settings.map((s: any) => s.env);
     expect(envs('s3')).toEqual(expect.arrayContaining(['CUBEJS_DB_MINIO_REGION', 'CUBEJS_DB_NAME', 'CUBEJS_DB_USER', 'CUBEJS_DB_PASS']));
     expect(envs('ozone')).toEqual(expect.arrayContaining(['CUBEJS_DB_HOST', 'CUBEJS_DB_PORT']));
-    expect(envs('azurestorage')).toEqual(['CUBEJS_DB_USER', 'CUBEJS_DB_PASS', 'CUBEJS_DB_AZURE_SAS_TOKEN', 'CUBEJS_DB_NAME']);
-    expect(db('azurestorage').instructions).toContain('runs no queries');
+    expect(envs('azurestorage')).toEqual([
+      'CUBEJS_DB_USER', 'CUBEJS_DB_AZURE_AUTH', 'CUBEJS_DB_PASS', 'CUBEJS_DB_AZURE_SAS_TOKEN', 'CUBEJS_DB_NAME',
+      'CUBEJS_DB_AZURE_QUERY_CONNECTION',
+    ]);
+    expect(db('azurestorage').instructions).toContain('h5_ls');
     expect(envs('ceph')).toEqual(expect.arrayContaining(['CUBEJS_DB_HOST', 'CUBEJS_DB_PORT', 'CUBEJS_DB_NAME']));
     expect(envs('sftpfolders')).toEqual(envs('sftp'));
     expect(db('ftpfolders').title).toBe('FTP — folders as tables');

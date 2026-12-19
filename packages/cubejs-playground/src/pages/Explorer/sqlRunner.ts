@@ -143,8 +143,65 @@ export async function deleteSqlQuery(basePath: string, id: string): Promise<void
   await call(`${root(basePath)}/v1/sql-queries/${encodeURIComponent(id)}`, { method: 'DELETE' });
 }
 
-// A starting statement for a table: its columns, a few rows.
-export function starterSql(table: SqlTable): string {
+// A ClickHouse string literal, quotes doubled: the SQL runner refuses backslashes.
+const chString = (value: string) => `'${value.replace(/'/g, "''")}'`;
+
+// The ClickHouse format a file is read with, by its extension.
+function formatOf(name: string): string | null {
+  if (/\.parquet$/i.test(name)) return 'Parquet';
+  if (/\.csv(\.gz)?$/i.test(name)) return 'CSVWithNames';
+  if (/\.tsv(\.gz)?$/i.test(name)) return 'TSVWithNames';
+  if (/\.(json|ndjson|jsonl)(\.gz)?$/i.test(name)) return 'JSONEachRow';
+  return null;
+}
+
+// An entry of an Azure Storage account (`container.folder/` or `container.file`):
+// a statement through azureBlobStorage (its files, or their rows when they are data
+// files of one format) or h5_ls (what an HDF5 file holds). A folder of folders gets
+// a commented template: reading it would list the whole tree below it.
+function azureStarter(table: SqlTable): string {
+  const dot = table.table.indexOf('.');
+  const container = chString(table.table.slice(0, dot));
+  const entry = table.table.slice(dot + 1);
+  const listing = (glob: string) => `SELECT _path, _size\nFROM azureBlobStorage(${container}, ${chString(glob)}, 'One')\nLIMIT 100`;
+  if (!entry.endsWith('/')) {
+    if (/\.(h5|hdf5|he5)$/i.test(entry)) {
+      return `SELECT path, kind, shape, dtype, attributes\nFROM h5_ls(${container}, ${chString(entry)})`;
+    }
+    const format = formatOf(entry);
+    return format
+      ? `SELECT *\nFROM azureBlobStorage(${container}, ${chString(entry)}, '${format}')\nLIMIT 100`
+      : listing(entry);
+  }
+  const files = table.columns.filter((c) => !c.endsWith('/'));
+  const folders = table.columns.filter((c) => c.endsWith('/'));
+  const formats = new Set(files.map(formatOf));
+  if (files.length && formats.size === 1 && !formats.has(null)) {
+    const extension = /\.[^./]+$/.exec(files[0])?.[0] ?? '';
+    return `SELECT *\nFROM azureBlobStorage(${container}, ${chString(`${entry}*${extension}`)}, '${[...formats][0]}')\nLIMIT 100`;
+  }
+  if (!files.length && folders.length) {
+    // Reading a folder of folders lists everything below it: on a large tree that times out.
+    // A template instead, to narrow down to the files wanted.
+    const shown = folders.slice(0, 3).join(', ') + (folders.length > 3 ? ', …' : '');
+    return [
+      `-- ${entry} holds only folders (${shown}). Reading it lists every file below it,`,
+      '-- too slow on a large tree: name the files, for example:',
+      `-- SELECT _path, _size FROM azureBlobStorage(${container}, ${chString(`${entry}${folders[0]}<folder>/*.h5`)}, 'One') LIMIT 100`,
+      '-- and open an HDF5 file with:',
+      `-- SELECT * FROM h5_ls(${container}, ${chString(`${entry}${folders[0]}<path>.h5`)})`,
+      '',
+    ].join('\n');
+  }
+  return listing(`${entry}*`);
+}
+
+// A starting statement for a table: its columns, a few rows. On an Azure Storage
+// connection the "tables" are folders and files, read through functions.
+export function starterSql(table: SqlTable, connectionType?: string | null): string {
+  if (connectionType === 'azurestorage') {
+    return azureStarter(table);
+  }
   const columns = table.columns.length ? table.columns.join(',\n  ') : '*';
   return `SELECT\n  ${columns}\nFROM ${table.table}\nLIMIT 100`;
 }

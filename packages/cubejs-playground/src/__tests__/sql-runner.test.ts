@@ -48,3 +48,30 @@ describe('SQL runner client', () => {
     await expect(fetchSqlTables('', 'default')).resolves.toEqual(body);
   });
 });
+
+describe('SQL runner: starting statements on an Azure Storage account', () => {
+  const entry = (table: string, columns: string[]) => ({ table, cubes: [], columns, modeled: false });
+
+  it('reads a folder of Parquet files as rows', () => {
+    expect(starterSql(entry('curated.metadata/', ['a.parquet', 'b.parquet']), 'azurestorage'))
+      .toBe("SELECT *\nFROM azureBlobStorage('curated', 'metadata/*.parquet', 'Parquet')\nLIMIT 100");
+  });
+
+  it('lists the files of a folder of other files; a folder of folders gets a commented template', () => {
+    expect(starterSql(entry('curated._pipeline/', ['pipeline.tgz', 'state.tgz']), 'azurestorage'))
+      .toBe("SELECT _path, _size\nFROM azureBlobStorage('curated', '_pipeline/*', 'One')\nLIMIT 100");
+    const tree = starterSql(entry('curated.h5/', ['das_a/', 'das_b/']), 'azurestorage');
+    expect(tree.split('\n').filter((line) => line && !line.startsWith('--'))).toEqual([]);
+    expect(tree).toContain("azureBlobStorage('curated', 'h5/das_a/<folder>/*.h5', 'One')");
+    expect(tree).toContain("h5_ls('curated', 'h5/das_a/<path>.h5')");
+  });
+
+  it('opens an HDF5 file with h5_ls, quoting as ClickHouse does', () => {
+    expect(starterSql(entry("data.it's.h5", ['size']), 'azurestorage'))
+      .toBe("SELECT path, kind, shape, dtype, attributes\nFROM h5_ls('data', 'it''s.h5')");
+  });
+
+  it('keeps the columns of a table on any other connection', () => {
+    expect(starterSql(entry('public.orders', ['id']), 'postgres')).toBe('SELECT\n  id\nFROM public.orders\nLIMIT 100');
+  });
+});

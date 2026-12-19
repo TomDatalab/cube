@@ -54,6 +54,8 @@ const TOP_ENTRIES: usize = 1000;
 const FOLDERS_OPENED: usize = 50;
 /// Entries listed inside a folder.
 const FOLDER_ENTRIES: usize = 200;
+/// Pages read for one listing at most.
+const MAX_PAGES: usize = 20;
 
 #[derive(Clone)]
 pub struct AzureStorageConfig {
@@ -327,24 +329,51 @@ impl AzureStorageDriver {
 
     /// What a container holds under `prefix` (`""` or `folder/`), one level.
     pub async fn blobs(&self, container: &str, prefix: &str, max: usize) -> Result<Vec<Entry>> {
-        let max = max.to_string();
-        let mut query = vec![("restype", "container"), ("comp", "list"), ("delimiter", "/"), ("maxresults", max.as_str())];
-        if !prefix.is_empty() {
-            query.push(("prefix", prefix));
+        let size = max.to_string();
+        let mut entries = Vec::new();
+        let mut marker: Option<String> = None;
+        // A page may stop short of `maxresults`, even empty, with a
+        // `NextMarker`: Azure ends a page after scanning a large folder.
+        for _ in 0..MAX_PAGES {
+            let mut query = vec![("restype", "container"), ("comp", "list"), ("delimiter", "/"), ("maxresults", size.as_str())];
+            if !prefix.is_empty() {
+                query.push(("prefix", prefix));
+            }
+            if let Some(m) = &marker {
+                query.push(("marker", m.as_str()));
+            }
+            let body = self.get(Service::Blob, &[container], &query).await?;
+            entries.extend(blob_entries(&body, prefix));
+            marker = text_of(&body, "NextMarker").filter(|m| !m.is_empty());
+            if marker.is_none() || entries.len() >= max {
+                break;
+            }
         }
-        let body = self.get(Service::Blob, &[container], &query).await?;
-        Ok(blob_entries(&body, prefix))
+        entries.truncate(max);
+        Ok(entries)
     }
 
     /// What a share holds in `dir` (`""` for its root), one level.
     pub async fn files(&self, share: &str, dir: &str, max: usize) -> Result<Vec<Entry>> {
-        let max = max.to_string();
+        let size = max.to_string();
         let mut segments = vec![share];
         segments.extend(dir.split('/').filter(|s| !s.is_empty()));
-        let body = self
-            .get(Service::File, &segments, &[("restype", "directory"), ("comp", "list"), ("maxresults", max.as_str())])
-            .await?;
-        Ok(file_entries(&body))
+        let mut entries = Vec::new();
+        let mut marker: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut query = vec![("restype", "directory"), ("comp", "list"), ("maxresults", size.as_str())];
+            if let Some(m) = &marker {
+                query.push(("marker", m.as_str()));
+            }
+            let body = self.get(Service::File, &segments, &query).await?;
+            entries.extend(file_entries(&body));
+            marker = text_of(&body, "NextMarker").filter(|m| !m.is_empty());
+            if marker.is_none() || entries.len() >= max {
+                break;
+            }
+        }
+        entries.truncate(max);
+        Ok(entries)
     }
 
     async fn listing(&self) -> Result<DatabaseStructure> {
@@ -811,6 +840,29 @@ mod tests {
         let requests = server.requests();
         assert!(requests.iter().all(|r| r.header("authorization").is_some_and(|a| a.starts_with("SharedKey acct:"))));
         assert!(driver.query("SELECT 1", &[], &QueryOptions::default()).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn follows_a_page_that_stops_short() {
+        let server = MockServer::start(|req| {
+            let t = req.target.as_str();
+            if t.contains("marker=M1") {
+                reply("<EnumerationResults><Blobs><BlobPrefix><Name>metadata/</Name></BlobPrefix></Blobs><NextMarker /></EnumerationResults>")
+            } else {
+                reply("<EnumerationResults><Blobs><BlobPrefix><Name>h5/</Name></BlobPrefix></Blobs><NextMarker>M1</NextMarker></EnumerationResults>")
+            }
+        })
+        .await;
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_USER", "acct"),
+            ("CUBEJS_DB_AZURE_SAS_TOKEN", "sv=1&sig=x"),
+            ("CUBEJS_DB_AZURE_BLOB_ENDPOINT", &server.endpoint),
+        ])
+        .unwrap();
+        let driver = AzureStorageDriver::new(c).unwrap();
+        let names: Vec<String> = driver.blobs("raw", "", 1000).await.unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["h5/", "metadata/"]);
     }
 
     #[tokio::test]

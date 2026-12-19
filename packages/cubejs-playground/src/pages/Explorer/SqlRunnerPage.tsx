@@ -6,7 +6,7 @@
 // every table the statement reads.
 
 import {
-  useCallback, useEffect, useMemo, useState,
+  KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent, useCallback, useEffect, useMemo, useState,
 } from 'react';
 import { Link, Redirect, useHistory, useParams } from 'react-router-dom';
 import {
@@ -21,7 +21,12 @@ import {
   Table, TableBody, TableCell, TableHead, TableHeader, TableRow,
 } from '@/components/ui/table';
 
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from '@/components/ui/select';
+
 import { SqlEditor } from './SqlEditor';
+import { connectorLook } from '../../shared/connector-logo';
 import { usePlaygroundContext } from '../../hooks/app-context';
 import { useWorkspace } from '../../hooks/workspace';
 import {
@@ -34,6 +39,78 @@ import { SavedQueries, SavedState } from './savedQueries';
 const PLAYGROUND = '/explorer/playground';
 // The connection last open, where /explorer/playground/sql leads.
 const LAST_CONNECTION_KEY = 'cubePlayground.sqlRunner.lastConnection';
+// The width of the side panel, as the user dragged it.
+const PANEL_WIDTH_KEY = 'cubePlayground.sqlRunner.panelWidth';
+export const PANEL_WIDTH = { min: 200, max: 640, default: 288 };
+
+export function clampWidth(width: number): number {
+  if (!Number.isFinite(width)) {
+    return PANEL_WIDTH.default;
+  }
+  return Math.round(Math.min(PANEL_WIDTH.max, Math.max(PANEL_WIDTH.min, width)));
+}
+
+function readWidth(): number {
+  try {
+    const saved = Number(window.localStorage.getItem(PANEL_WIDTH_KEY));
+    return saved ? clampWidth(saved) : PANEL_WIDTH.default;
+  } catch {
+    return PANEL_WIDTH.default;
+  }
+}
+
+// The connector's logo, or a generic database icon; its name as the tooltip.
+function ConnectorIcon({ type, className = 'tw:size-4' }: { type?: string | null; className?: string }) {
+  const look = connectorLook(type);
+  const title = look?.title ?? type ?? 'Database';
+  return look?.logo ? (
+    <img src={look.logo} alt={title} title={title} className={`${className} tw:shrink-0 tw:object-contain`} />
+  ) : (
+    <Database className={`${className} tw:shrink-0`} aria-label={title} />
+  );
+}
+
+// The side panel's width, changed by dragging its edge (or the arrow keys on
+// it); a double click puts it back.
+function useResizable(): [number, (e: ReactPointerEvent) => void, (e: ReactKeyboardEvent) => void, () => void] {
+  const [width, setWidth] = useState(readWidth);
+  const save = (next: number) => {
+    setWidth(next);
+    try {
+      window.localStorage.setItem(PANEL_WIDTH_KEY, String(next));
+    } catch {
+      // storage blocked: the width lasts until the page reloads
+    }
+  };
+  const onPointerDown = (e: ReactPointerEvent) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = width;
+    const move = (ev: PointerEvent) => setWidth(clampWidth(startWidth + ev.clientX - startX));
+    const up = (ev: PointerEvent) => {
+      window.removeEventListener('pointermove', move);
+      window.removeEventListener('pointerup', up);
+      document.body.style.removeProperty('cursor');
+      document.body.style.removeProperty('user-select');
+      save(clampWidth(startWidth + ev.clientX - startX));
+    };
+    document.body.style.cursor = 'col-resize';
+    document.body.style.userSelect = 'none';
+    window.addEventListener('pointermove', move);
+    window.addEventListener('pointerup', up);
+  };
+  const onKeyDown = (e: ReactKeyboardEvent) => {
+    const step = e.shiftKey ? 64 : 16;
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      save(clampWidth(width - step));
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      save(clampWidth(width + step));
+    }
+  };
+  return [width, onPointerDown, onKeyDown, () => save(PANEL_WIDTH.default)];
+}
 
 function localStore(): Storage | null {
   try {
@@ -165,7 +242,7 @@ function QueryItem({
   );
 }
 
-function TableItem({ table, onPick }: { table: SqlTable; onPick: (text: string) => void }) {
+function TableItem({ table, type, onPick }: { table: SqlTable; type?: string | null; onPick: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   const available = !table.unavailable;
   return (
@@ -190,7 +267,7 @@ function TableItem({ table, onPick }: { table: SqlTable; onPick: (text: string) 
             size="xs"
             variant="ghost"
             className="tw:hidden tw:group-hover:inline-flex tw:focus-visible:inline-flex"
-            onClick={() => onPick(starterSql(table))}
+            onClick={() => onPick(starterSql(table, type))}
             title="Write a SELECT of this table"
           >
             SELECT
@@ -343,37 +420,76 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
     : `${current}${/\s$/.test(current) ? '' : ' '}${text}`));
 
   // what the editor offers: the tables the user may read, with their columns
-  const readable = useMemo(() => tables?.tables.filter((t) => !t.unavailable) ?? [], [tables]);
-  const available = readable.length;
+  const connectionType = connections?.connections.find((c) => c.name === connection)?.type ?? null;
+  // An Azure Storage account lists folders and files, read through functions: none is a table to suggest.
+  const readable = useMemo(
+    () => (connectionType === 'azurestorage' ? [] : tables?.tables.filter((t) => !t.unavailable) ?? []),
+    [tables, connectionType],
+  );
+  const available = tables?.tables.filter((t) => !t.unavailable).length ?? 0;
+  const [panelWidth, startResize, resizeByKey, resetWidth] = useResizable();
 
   return (
     <div className="tw:flex tw:h-full tw:min-h-0 tw:bg-background tw:text-foreground" data-testid="sql-runner">
-      <aside className="tw:flex tw:w-72 tw:shrink-0 tw:flex-col tw:border-r tw:border-border tw:bg-card">
+      <aside
+        className="tw:relative tw:flex tw:shrink-0 tw:flex-col tw:border-r tw:border-border tw:bg-card"
+        style={{ width: panelWidth }}
+        data-testid="sql-panel"
+      >
+        {/* drag the edge to resize the panel */}
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the panel"
+          aria-valuemin={PANEL_WIDTH.min}
+          aria-valuemax={PANEL_WIDTH.max}
+          aria-valuenow={panelWidth}
+          tabIndex={0}
+          title="Drag to resize; double-click to reset"
+          data-testid="sql-panel-resize"
+          className="tw:absolute tw:inset-y-0 tw:-right-1 tw:z-10 tw:w-2 tw:cursor-col-resize tw:hover:bg-primary/30 tw:focus-visible:bg-primary/40 tw:focus-visible:outline-none"
+          onPointerDown={startResize}
+          onKeyDown={resizeByKey}
+          onDoubleClick={resetWidth}
+        />
         <div className="tw:flex tw:items-center tw:gap-2 tw:border-b tw:border-border tw:px-3 tw:py-2">
           <Button asChild size="icon-xs" variant="ghost" title="Back to the Playground">
             <Link to={PLAYGROUND}><ArrowLeft /></Link>
           </Button>
-          <Database className="tw:size-4 tw:shrink-0" />
           {connections?.connections.length ? (
-            <select
-              aria-label="Connection"
-              data-testid="sql-connection"
-              className="tw:min-w-0 tw:flex-1 tw:truncate tw:rounded tw:border tw:border-border tw:bg-background tw:px-1 tw:py-0.5 tw:text-sm tw:font-medium tw:text-foreground"
-              value={connection}
-              onChange={(e) => history.push(sqlRunnerPath(e.target.value))}
-              title={connections.restricted
-                ? 'The connections of your organization. Your access rules apply to every one.'
-                : 'Every connection'}
-            >
-              {connections.connections.some((c) => c.name === connection) ? null : <option value={connection}>{connection}</option>}
-              {connections.connections.map((c) => (
-                <option key={c.name} value={c.name}>{c.type ? `${c.name} (${c.type})` : c.name}</option>
-              ))}
-            </select>
+            <Select value={connection} onValueChange={(name) => history.push(sqlRunnerPath(name))}>
+              <SelectTrigger
+                size="sm"
+                aria-label="Connection"
+                data-testid="sql-connection"
+                className="tw:min-w-0 tw:flex-1 tw:font-medium"
+                title={connections.restricted
+                  ? 'The connections of your organization. Your access rules apply to every one.'
+                  : 'Every connection'}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                {connections.connections.some((c) => c.name === connection) ? null : (
+                  <SelectItem value={connection}>
+                    <ConnectorIcon type={null} />
+                    <span className="tw:truncate">{connection}</span>
+                  </SelectItem>
+                )}
+                {connections.connections.map((c) => (
+                  <SelectItem key={c.name} value={c.name}>
+                    <ConnectorIcon type={c.type} />
+                    <span className="tw:truncate">{c.name}</span>
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           ) : (
-            <span className="tw:truncate tw:font-medium" title={connection}>{connection}</span>
+            <>
+              <ConnectorIcon type={connectionType} />
+              <span className="tw:truncate tw:font-medium" title={connection}>{connection}</span>
+            </>
           )}
-          {tables ? <Badge variant="secondary" className="tw:ml-auto">{tables.dialect}</Badge> : null}
         </div>
         {saved?.available ? (
           <div className="tw:flex tw:max-h-[40%] tw:shrink-0 tw:flex-col tw:border-b tw:border-border" data-testid="sql-queries">
@@ -434,7 +550,7 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
               ) : null}
               {tables.tables.length ? (
                 <ul className="tw:m-0 tw:list-none tw:space-y-0.5 tw:p-0">
-                  {tables.tables.map((t) => <TableItem key={t.table} table={t} onPick={pick} />)}
+                  {tables.tables.map((t) => <TableItem key={t.table} table={t} type={connectionType} onPick={pick} />)}
                 </ul>
               ) : (
                 <p className="tw:px-1 tw:text-sm tw:text-muted-foreground">No table to list on this connection.</p>
