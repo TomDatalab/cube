@@ -107,20 +107,36 @@ describe('the layers of a dashboard map', () => {
     expect(host.querySelector('[data-testid="map-overlay-layer-seamarks"]')).toBeNull();
   });
 
-  it('saves the basemap and the layers chosen on the map into the chart', async () => {
+  it('keeps each change made on the map in the chart, so the dashboard can be saved with it', async () => {
     const onFormat = vi.fn();
     await act(async () => root.render(createElement(MapVisual, { chart: chart({ basemap: 'map' }), rows: ROWS, look, onFormat })));
     await act(async () => button()!.click());
     await act(async () => (document.querySelector('[data-testid="map-basemap-ocean"]') as HTMLElement).click());
+    expect(onFormat).toHaveBeenLastCalledWith({ basemap: 'ocean', mapOverlays: {} });
     await act(async () => (document.querySelector('[data-testid="map-overlay-wind"]') as HTMLElement).click());
-    await act(async () => (document.querySelector('[data-testid="map-layers-save"]') as HTMLElement).click());
-    expect(onFormat).toHaveBeenCalledWith({ basemap: 'ocean', mapOverlays: { wind: 1 } });
+    expect(onFormat).toHaveBeenLastCalledWith({ basemap: 'ocean', mapOverlays: { wind: 1 } });
+    const slider = document.querySelector('[data-testid="map-opacity-wind"]') as HTMLInputElement;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(slider, '40');
+      slider.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(onFormat).toHaveBeenLastCalledWith({ basemap: 'ocean', mapOverlays: { wind: 0.4 } });
+    await act(async () => (document.querySelector('[data-testid="map-overlay-wind"]') as HTMLElement).click());
+    expect(onFormat).toHaveBeenLastCalledWith({ basemap: 'ocean', mapOverlays: {} });
   });
 
-  it('has no save button where the chart cannot be changed', async () => {
+  it('opens with the saved basemap and layers', async () => {
+    await render(chart({ basemap: 'satellite', mapOverlays: { wind: 0.4 } }));
+    await act(async () => button()!.click());
+    expect(document.querySelector('[data-testid="map-basemap-satellite"]')?.getAttribute('aria-checked')).toBe('true');
+    expect((document.querySelector('[data-testid="map-opacity-wind"]') as HTMLInputElement).value).toBe('40');
+  });
+
+  it('changes only this view where the chart cannot be changed', async () => {
     await render(chart());
     await act(async () => button()!.click());
-    expect(document.querySelector('[data-testid="map-layers-save"]')).toBeNull();
+    await act(async () => (document.querySelector('[data-testid="map-basemap-ocean"]') as HTMLElement).click());
+    expect(document.querySelector('[data-testid="map-basemap-ocean"]')?.getAttribute('aria-checked')).toBe('true');
   });
 
   it('draws GEM\'s oil and gas fields from the model, once turned on, with where each is', async () => {

@@ -1,4 +1,4 @@
-import { Check, Layers, Save } from 'lucide-react';
+import { Check, Layers } from 'lucide-react';
 
 import { cn } from '@/lib/utils';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -17,9 +17,6 @@ type Props = {
   overlays: Overlay[];
   onOverlay: (key: string, visible: boolean) => void;
   onOpacity?: (key: string, opacity: number) => void;
-  // Keeps the basemap and the layers as the chart's own; absent where the
-  // chart cannot be changed.
-  onSave?: () => void;
 };
 
 const row = 'tw:flex tw:w-full tw:items-center tw:gap-2 tw:rounded-sm tw:border-0 tw:bg-transparent tw:px-2 tw:py-1.5 tw:text-left tw:text-xs tw:text-popover-foreground tw:hover:bg-accent tw:cursor-pointer';
@@ -40,10 +37,9 @@ function Box({ on }: { on: boolean }) {
 }
 
 // The layers button on a dashboard map: its basemap, its data layers and the
-// layers laid over the basemap (several blend, each at its opacity), for
-// whoever looks at it; "Save" keeps them as the chart's.
+// layers laid over the basemap (several blend, each at its opacity).
 export function MapLayerSwitcher({
-  basemap, onBasemap, overlays, onOverlay, onOpacity, onSave,
+  basemap, onBasemap, overlays, onOverlay, onOpacity,
 }: Props) {
   const groups: { name: string; items: Overlay[] }[] = [];
   overlays.forEach((o) => {
@@ -126,19 +122,6 @@ export function MapLayerSwitcher({
             </div>
           ))}
         </div>
-        {onSave ? (
-          <div className="tw:border-t tw:border-border tw:p-1">
-            <button
-              type="button"
-              data-testid="map-layers-save"
-              className={cn(row, 'tw:justify-center tw:font-medium tw:text-primary')}
-              onClick={onSave}
-            >
-              <Save className="tw:size-3.5" />
-              Save as the map&apos;s default
-            </button>
-          </div>
-        ) : null}
       </PopoverContent>
     </Popover>
   );

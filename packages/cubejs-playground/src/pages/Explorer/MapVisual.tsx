@@ -351,7 +351,7 @@ function Markers({
 
 export type MapVisualProps = {
   chart: ChartSpec; rows: Row[]; look: Lookup; load?: (query: Record<string, any>) => Promise<Row[]>;
-  // Keeps the basemap and layers chosen on the map as the chart's; absent where it cannot change.
+  // Takes the basemap and layers chosen on the map into the chart; absent where it cannot change.
   onFormat?: (patch: Partial<ChartSpec['format']>) => void;
 };
 
@@ -377,6 +377,13 @@ export default function MapVisual({
   const savedOverlays = JSON.stringify(format.mapOverlays);
   const [rasterOn, setRasterOn] = useState<Record<string, number>>(format.mapOverlays);
   useEffect(() => setRasterOn(format.mapOverlays), [savedOverlays]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A change on the map: this view's, and the chart's where it can change (the dashboard then has
+  // something to save, and opens with it next time).
+  const choose = (nextBasemap: Basemap, nextOverlays: Record<string, number>) => {
+    setBasemap(nextBasemap);
+    setRasterOn(nextOverlays);
+    onFormat?.({ basemap: nextBasemap, mapOverlays: nextOverlays });
+  };
   // The last opacity of a layer turned off, for when it comes back.
   const lastOpacity = useRef<Record<string, number>>({});
   // A layer of the model needs the map's queries.
@@ -386,17 +393,19 @@ export default function MapVisual({
     entries: offered.map((o) => ({
       key: o.key, label: o.label, group: o.group, visible: o.key in rasterOn, opacity: rasterOn[o.key] ?? o.opacity,
     })),
-    toggle: (key, visible) => setRasterOn((on) => {
-      const next = { ...on };
+    toggle: (key, visible) => {
+      const next = { ...rasterOn };
       if (visible) {
         next[key] = lastOpacity.current[key] ?? MAP_OVERLAYS.find((o) => o.key === key)!.opacity;
       } else {
         lastOpacity.current[key] = next[key];
         delete next[key];
       }
-      return next;
-    }),
-    opacity: (key, value) => setRasterOn((on) => (key in on ? { ...on, [key]: value } : on)),
+      choose(basemap, next);
+    },
+    opacity: (key, value) => {
+      if (key in rasterOn) choose(basemap, { ...rasterOn, [key]: value });
+    },
     basePath,
     load,
     palette,
@@ -404,11 +413,7 @@ export default function MapVisual({
     onTip: showTip,
   };
   const switcher = format.mapLayerSwitch
-    ? {
-      basemap,
-      onBasemap: setBasemap,
-      onSave: onFormat ? () => onFormat({ basemap, mapOverlays: rasterOn }) : undefined,
-    }
+    ? { basemap, onBasemap: (b: Basemap) => choose(b, rasterOn) }
     : null;
 
   if (chart.visual === 'filledMap') {
@@ -418,7 +423,7 @@ export default function MapVisual({
   return <PointMap chart={chart} rows={rows} look={look} palette={palette} surface={surface} mapStyle={mapStyle} switcher={switcher} rasters={rasters} tip={tip} onTip={showTip} box={box} load={load} />;
 }
 
-type Switcher = { basemap: Basemap; onBasemap: (b: Basemap) => void; onSave?: () => void } | null;
+type Switcher = { basemap: Basemap; onBasemap: (b: Basemap) => void } | null;
 type Rasters = {
   on: { overlay: MapOverlay; opacity: number }[];
   entries: Overlay[];
@@ -459,7 +464,6 @@ function LayersButton({
         overlays={[...overlays, ...rasters.entries]}
         onOverlay={(key, visible) => (isRaster(key) ? rasters.toggle(key, visible) : onOverlay(key, visible))}
         onOpacity={rasters.opacity}
-        onSave={switcher.onSave}
       />
     </div>
   );

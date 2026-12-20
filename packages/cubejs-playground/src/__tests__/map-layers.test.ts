@@ -94,14 +94,12 @@ describe('the layer switcher on the map', () => {
   const onBasemap = vi.fn();
   const onOverlay = vi.fn();
   const onOpacity = vi.fn();
-  const onSave = vi.fn();
 
   beforeEach(() => {
     (globalThis as any).ResizeObserver = class { observe() {} unobserve() {} disconnect() {} };
     onBasemap.mockReset();
     onOverlay.mockReset();
     onOpacity.mockReset();
-    onSave.mockReset();
     host = document.createElement('div');
     document.body.appendChild(host);
     root = createRoot(host);
@@ -124,7 +122,6 @@ describe('the layer switcher on the map', () => {
       ],
       onOverlay,
       onOpacity,
-      onSave,
     })));
     await act(async () => (host.querySelector('[data-testid="map-layers"]') as HTMLButtonElement).click());
   }
@@ -164,9 +161,8 @@ describe('the layer switcher on the map', () => {
     expect(onOpacity).toHaveBeenCalledWith('satellite', 0.3);
   });
 
-  it('saves the layers as the map\'s own, when the map can be changed', async () => {
+  it('has no separate save button: changes go to the chart as they are made', async () => {
     await open();
-    await act(async () => (document.querySelector('[data-testid="map-layers-save"]') as HTMLElement).click());
-    expect(onSave).toHaveBeenCalled();
+    expect(document.querySelector('[data-testid="map-layers-save"]')).toBeNull();
   });
 });
