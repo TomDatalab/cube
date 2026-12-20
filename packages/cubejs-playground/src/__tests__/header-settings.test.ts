@@ -41,6 +41,14 @@ describe('the gear of the top bar', () => {
     expect(gear()?.getAttribute('aria-label')).toBe('Settings');
   });
 
+  it('names the sign-out button in English', () => {
+    rbac = { isAdmin: true, session: { user: { id: 'a', username: 'admin' } } };
+    render('/api');
+    const out = host.querySelector('button[aria-label="Sign out"]');
+    expect(out?.getAttribute('title')).toBe('Sign out');
+    expect(host.querySelector('[aria-label="Sair"]')).toBeNull();
+  });
+
   it('opens Settings (the API) for other users too, and is not there before a login', () => {
     rbac = { enabled: true, isAdmin: false, session: { user: { id: 'u', username: 'ann' } } };
     render('/api');

@@ -6,7 +6,7 @@ import {
   ChartNoAxesCombined, ChartPie, ChartScatter, CircleDot, Donut, Funnel, Gauge, Hash, LayoutGrid, Radar, Sun, Table,
   Layers, ChartSpline, ChartBarBig, ChartGantt, ChartCandlestick, Flower2, CircleDashed, Compass, Type, ImageIcon,
   Map as MapIcon, MapPin, ListFilter, RectangleHorizontal, ListTree, FolderTree, CalendarDays, CalendarRange, CalendarClock,
-  SlidersHorizontal, TextSearch,
+  SlidersHorizontal, TextSearch, Activity, ChartColumnBig, Waves, Sparkles,
 } from 'lucide-react';
 import { ReactNode } from 'react';
 
@@ -17,6 +17,8 @@ export const VISUAL_IDS = [
   'pie', 'donut', 'gauge', 'radar', 'radialBar', 'treemap', 'sunburst', 'funnel',
   'rangeBar', 'timeline', 'candlestick', 'boxPlot', 'nightingale', 'twoLevelPie', 'windRose',
   'card', 'table',
+  // Big data: drawn on a canvas by uPlot, for hundreds of thousands of points.
+  'bigLine', 'bigArea', 'bigScatter', 'bigColumn',
   // Maps (mapcn, MapLibre).
   'filledMap', 'pointMap',
   // Elements: no data, laid out like the visuals.
@@ -151,6 +153,23 @@ export const VISUALS: VisualSpec[] = [
   // A Trend field draws the Tiny chart under the number.
   { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }, { id: 'axis', label: 'Trend axis', accepts: 'dimension', max: 1 }], size: { w: 3, h: 4 } },
   { id: 'table', label: 'Table', icon: icon(Table), wells: [{ id: 'columns', label: 'Columns', accepts: 'any', required: true }], size: { w: 6, h: 8 } },
+  // Big data (uPlot): one X-axis field, as many Y-axis fields as wanted; plain fields on both
+  // give the rows as they are, a measure groups them by X.
+  ...([
+    ['bigLine', 'Big data · Line', Activity],
+    ['bigArea', 'Big data · Area', Waves],
+    ['bigScatter', 'Big data · Scatter', Sparkles],
+    ['bigColumn', 'Big data · Column', ChartColumnBig],
+  ] as const).map(([id, label, Icon]): VisualSpec => ({
+    id,
+    label,
+    icon: icon(Icon),
+    wells: [
+      { id: 'axis', label: 'X-axis', accepts: 'any', max: 1, required: true },
+      { id: 'values', label: 'Y-axis', accepts: 'any', required: true },
+    ],
+    size: { w: 8, h: 9 },
+  })),
   // Countries or Brazil's states colored by the value, matched by name, code or region.
   {
     id: 'filledMap',
@@ -201,6 +220,10 @@ export const VISUAL_BY_ID = Object.fromEntries(VISUALS.map((v) => [v.id, v])) as
 
 export const PALETTE_IDS = ['bossa', 'ocean', 'sunset', 'forest', 'mono'] as const;
 export type PaletteId = (typeof PALETTE_IDS)[number];
+
+/** The big data visuals (uPlot), in their own tab of the Visualizations pane. */
+export const BIG_VISUALS = new Set<VisualId>(['bigLine', 'bigArea', 'bigScatter', 'bigColumn']);
+export const isBig = (v: VisualId) => BIG_VISUALS.has(v);
 
 /** Text boxes and images: elements with no query. */
 export const ELEMENTS = new Set<VisualId>(['text', 'image']);

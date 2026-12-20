@@ -45,7 +45,7 @@ import type { CubeMeta } from '../pages/Explorer/meta';
 // eslint-disable-next-line import/first
 import { VisualizationsPane } from '../pages/Explorer/Panes';
 // eslint-disable-next-line import/first
-import { isFilter, VISUALS, VisualId, WellId } from '../pages/Explorer/visuals';
+import { isBig, isFilter, VISUALS, VisualId, WellId } from '../pages/Explorer/visuals';
 
 const MEASURES = ['O.m1', 'O.m2', 'O.m3', 'O.m4', 'O.m5'];
 const CUBES: CubeMeta[] = [{
@@ -161,7 +161,8 @@ const AT_REST = /Animat|Duration|Easing|Speed|Tooltip|Sync|Zoom|Scroll|Grow on h
 
 // The maps draw with WebGL (MapLibre), which jsdom has not: their options are checked in a browser.
 // Filters have their own pane (Selection, Layout, Default), tested with the filters.
-const CHARTS = VISUALS.map((v) => v.id).filter((v) => !['text', 'image', 'filledMap', 'pointMap'].includes(v) && !isFilter(v));
+// The big data visuals draw on a canvas (uPlot): big-data.test.ts covers them.
+const CHARTS = VISUALS.map((v) => v.id).filter((v) => !['text', 'image', 'filledMap', 'pointMap'].includes(v) && !isFilter(v) && !isBig(v));
 const report: string[] = [];
 
 describe('format options', () => {

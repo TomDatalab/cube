@@ -30,7 +30,7 @@ import { ChartSpec, newChart, toCubeQuery } from '../pages/Explorer/dashboards';
 // eslint-disable-next-line import/first
 import type { CubeMeta } from '../pages/Explorer/meta';
 // eslint-disable-next-line import/first
-import { isFilter, VISUALS, VisualId, WellId } from '../pages/Explorer/visuals';
+import { isBig, isFilter, VISUALS, VisualId, WellId } from '../pages/Explorer/visuals';
 // eslint-disable-next-line import/first
 import { DASHBOARD_PALETTES, readablePalette } from '../QueryBuilderV2/utils/chart-colors';
 // eslint-disable-next-line import/first
@@ -134,7 +134,8 @@ function dataMarks(): number {
 }
 
 // Filters draw no data of their own.
-const CHARTS = VISUALS.map((v) => v.id).filter((v) => v !== 'text' && v !== 'image' && !isFilter(v));
+// The big data visuals draw on a canvas (uPlot): big-data.test.ts covers them.
+const CHARTS = VISUALS.map((v) => v.id).filter((v) => v !== 'text' && v !== 'image' && !isFilter(v) && !isBig(v));
 // Every visual paints with its palette (the table its header and rows).
 const NO_PALETTE = new Set<VisualId>([]);
 

@@ -202,6 +202,30 @@ describe('DashboardEditor', () => {
     expect(q('[data-testid="format-x-interval"]')?.textContent).toContain('Keep both ends');
   });
 
+  it('keeps the big data visuals in a tab of their own', async () => {
+    await render(object(true));
+    await openPanes();
+    const shown = (id: string) => {
+      const b = q(`[data-testid="visual-${id}"]`);
+      return Boolean(b && !b.closest('.tw\\:hidden'));
+    };
+    expect(shown('line')).toBe(true);
+    expect(shown('bigLine')).toBe(false);
+    expect(q('[data-testid="gallery-bigData"]')?.getAttribute('title')).toBe('Big data (uPlot: hundreds of thousands of points)');
+    await act(async () => q('[data-testid="gallery-bigData"]')!.click());
+    expect(q('[data-testid="gallery-bigData"]')?.getAttribute('aria-selected')).toBe('true');
+    ['bigLine', 'bigArea', 'bigScatter', 'bigColumn'].forEach((v) => expect(shown(v)).toBe(true));
+    expect(shown('line')).toBe(false);
+    await act(async () => q('[data-testid="visual-bigLine"]')!.click());
+    expect(q('[data-testid="visual-bigLine"]')?.getAttribute('aria-selected')).toBe('true');
+    // Format offers what uPlot draws: the title and the colors.
+    await act(async () => q('[data-testid="tab-format"]')!.click());
+    const format = q('[data-testid="pane-visualizations"]')!.textContent ?? '';
+    expect(format).toContain('Title');
+    expect(format).toContain('Colors');
+    ['Legend', 'Data labels', 'Animation', 'Axes'].forEach((s) => expect(format).not.toContain(s));
+  });
+
   it('adds a text box, styles it in Format, and exports the dashboard as XML', async () => {
     await render(object(true));
     await openPanes();

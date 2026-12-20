@@ -152,7 +152,7 @@ export default function Header({ pathname }: Props) {
         {session ? (
           <>
             <User>{session.user.name || session.user.username || session.user.id}</User>
-            <IconButton type="button" aria-label="Sair" title="Sair" onClick={logOut}>
+            <IconButton type="button" aria-label="Sign out" title="Sign out" onClick={logOut}>
               <LogoutOutlined />
             </IconButton>
           </>

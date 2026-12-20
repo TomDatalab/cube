@@ -142,13 +142,13 @@ export const MAP_OVERLAYS: MapOverlay[] = [
     key: 'oil-gas', label: 'Oil and gas fields (GEM)', group: 'Energy', cube: 'gem_oil_gas_fields', attribution: 'Oil and gas fields &copy; <a href="https://globalenergymonitor.org">Global Energy Monitor</a> (CC BY 4.0)', opacity: 0.85, maxzoom: 19,
   },
   {
-    key: 'mining', label: 'Mining rights and garimpo reserves', group: 'Mining and land', tiles: ANM('dados_anm', 'show:0,4'), attribution: ANM_CREDIT, opacity: 0.8, minzoom: 5, maxzoom: 19,
+    key: 'mining', label: 'Mining rights and artisanal mining reserves', group: 'Mining and land', tiles: ANM('dados_anm', 'show:0,4'), attribution: ANM_CREDIT, opacity: 0.8, minzoom: 5, maxzoom: 19,
   },
   {
     key: 'conservation', label: 'Conservation units', group: 'Mining and land', tiles: ANM('protecao_conservacao_natureza', 'show:0'), attribution: ANM_CREDIT, opacity: 0.7, minzoom: 5, maxzoom: 19,
   },
   {
-    key: 'indigenous', label: 'Indigenous and quilombola lands', group: 'Mining and land', tiles: ANM('sociedade_cultura', 'show:2,3'), attribution: ANM_CREDIT, opacity: 0.7, minzoom: 5, maxzoom: 19,
+    key: 'indigenous', label: 'Indigenous lands and maroon communities', group: 'Mining and land', tiles: ANM('sociedade_cultura', 'show:2,3'), attribution: ANM_CREDIT, opacity: 0.7, minzoom: 5, maxzoom: 19,
   },
   {
     key: 'geology', label: 'Geology', group: 'Mining and land', tiles: ANM('geociencias', 'show:2'), attribution: ANM_CREDIT, opacity: 0.6, minzoom: 5, maxzoom: 19,

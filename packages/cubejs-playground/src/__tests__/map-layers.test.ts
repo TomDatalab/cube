@@ -60,6 +60,16 @@ describe('basemaps', () => {
     expect(MAP_OVERLAYS.find((o) => o.key === 'satellite')!.opacity).toBe(0.5);
   });
 
+  it('names every basemap, layer and group in English', () => {
+    const names = [
+      ...BASEMAP_OPTIONS.map((b) => b.label),
+      ...MAP_OVERLAYS.flatMap((o) => [o.label, o.group, o.attribution]),
+    ].join(' | ');
+    expect(names).not.toMatch(/garimp|quilomb|terra|ind[ií]gena|unidade|usina|e[oó]lic|minera[çc][ãa]o|transmiss[ãa]o|[ãõçáéíóúâê]/i);
+    expect(MAP_OVERLAYS.find((o) => o.key === 'mining')!.label).toBe('Mining rights and artisanal mining reserves');
+    expect(MAP_OVERLAYS.find((o) => o.key === 'indigenous')!.label).toBe('Indigenous lands and maroon communities');
+  });
+
   it('reads ANEEL\'s layers through the server, the others straight from theirs', () => {
     const at = (key: string) => overlayTiles(MAP_OVERLAYS.find((o) => o.key === key)!, '/cube')[0];
     expect(at('wind')).toBe('/cube/v1/map-layers/wind?bbox={bbox-epsg-3857}');

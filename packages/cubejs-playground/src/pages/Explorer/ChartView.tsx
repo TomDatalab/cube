@@ -24,10 +24,12 @@ import {
   bestFit, boxes, candles, cartesian, compact, fitLine, hierarchy, label, Lookup, pairs, points, ranges, referenceAt,
   slices, sunburstRings, total, waterfall,
 } from './shape';
-import { VISUAL_BY_ID } from './visuals';
+import { isBig, VISUAL_BY_ID } from './visuals';
 
 // The maps (MapLibre and the boundaries) load only when a dashboard has one.
 const MapVisual = lazy(() => import('./MapVisual'));
+// uPlot comes with the first big data visual.
+const BigChart = lazy(() => import('./BigChart'));
 
 const AXIS = { stroke: 'currentColor', fontSize: 11, tickLine: false, axisLine: false } as const;
 const TOOLTIP_STYLE = {
@@ -432,6 +434,13 @@ export function ChartBody(props: Props) {
     return (
       <Suspense fallback={<div className="tw:flex tw:h-full tw:items-center tw:justify-center"><Spinner /></div>}>
         <MapVisual chart={props.chart} rows={props.rows} look={props.look} load={props.load} onFormat={props.onFormat} />
+      </Suspense>
+    );
+  }
+  if (isBig(props.chart.visual)) {
+    return (
+      <Suspense fallback={<div className="tw:flex tw:h-full tw:items-center tw:justify-center"><Spinner /></div>}>
+        <BigChart chart={props.chart} rows={props.rows} look={props.look} />
       </Suspense>
     );
   }

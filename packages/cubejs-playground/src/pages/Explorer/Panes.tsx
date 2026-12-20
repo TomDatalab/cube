@@ -2,7 +2,7 @@ import {
   ReactNode, useEffect, useRef, useState,
 } from 'react';
 import {
-  CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Pencil, Plus, Sigma, Trash2, Type, Wrench, X,
+  CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Pencil, Plus, Sigma, Trash2, Type, Wrench, X, Zap,
 } from 'lucide-react';
 
 import { Checkbox } from '@/components/ui/checkbox';
@@ -32,7 +32,7 @@ import {
 } from './sources';
 import { Button } from '@/components/ui/button';
 import {
-  isElement, isFilter, LIST_FILTERS, TREE_FILTERS, PALETTE_IDS, PaletteId, VISUALS, VISUAL_BY_ID, VisualId, WellId, WellSpec,
+  isBig, isElement, isFilter, LIST_FILTERS, TREE_FILTERS, PALETTE_IDS, PaletteId, VISUALS, VISUAL_BY_ID, VisualId, WellId, WellSpec,
 } from './visuals';
 
 export const VISUAL_DRAG = 'application/x-dashboard-visual';
@@ -132,12 +132,17 @@ type VisualsProps = {
   charts?: ChartSpec[];
 };
 
+const GALLERY_LABELS = { visuals: 'Visuals', bigData: 'Big data', examples: `Examples (${EXAMPLE_COUNT})` } as const;
+const GALLERY_TITLES = {
+  visuals: 'Visuals', bigData: 'Big data (uPlot: hundreds of thousands of points)', examples: `Chart examples (${EXAMPLE_COUNT})`,
+} as const;
+
 /** Power BI's Visualizations pane: the visual types, then Build or Format for the selected one. */
 export function VisualizationsPane({
   chart, readOnly, tab, onTab, onAdd, onExample, onChange, kindOf, titleOf, cubes, onClose, charts = [],
 }: VisualsProps) {
   const [over, setOver] = useState<WellId | null>(null);
-  const [gallery, setGallery] = useState<'visuals' | 'examples'>('visuals');
+  const [gallery, setGallery] = useState<'visuals' | 'bigData' | 'examples'>(() => (chart && isBig(chart.visual) ? 'bigData' : 'visuals'));
   const spec = chart ? VISUAL_BY_ID[chart.visual] : null;
   const cube = cubes?.find((c) => c.name === chart?.cube);
   const timeFields = chart ? chartFields(chart).filter((f) => kindOf(f) === 'time') : [];
@@ -146,14 +151,14 @@ export function VisualizationsPane({
     <section className="tw:flex tw:w-[272px] tw:flex-none tw:flex-col tw:border-l tw:border-border tw:bg-card" aria-label="Visualizations" data-testid="pane-visualizations">
       <PaneHeader icon={<Paintbrush />} title="Visualizations" onClose={onClose} />
       <div className="tw:flex tw:gap-1 tw:border-b tw:border-border tw:px-2 tw:pt-2" role="tablist" aria-label="Pick from">
-        {(['visuals', 'examples'] as const).map((g) => (
+        {(['visuals', 'bigData', 'examples'] as const).map((g) => (
           <button
             key={g}
             type="button"
             role="tab"
             aria-selected={gallery === g}
-            aria-label={g === 'visuals' ? 'Visuals' : `Examples (${EXAMPLE_COUNT})`}
-            title={g === 'visuals' ? 'Visuals' : `Chart examples (${EXAMPLE_COUNT})`}
+            aria-label={GALLERY_LABELS[g]}
+            title={GALLERY_TITLES[g]}
             data-testid={`gallery-${g}`}
             onClick={() => setGallery(g)}
             className={cn(
@@ -161,13 +166,13 @@ export function VisualizationsPane({
               gallery === g ? 'tw:border-border tw:border-b-card tw:bg-card tw:text-primary' : 'tw:border-transparent tw:text-foreground/70 tw:hover:text-primary'
             )}
           >
-            {g === 'visuals' ? <LayoutGrid className="tw:size-4" /> : <GalleryVerticalEnd className="tw:size-4" />}
+            {g === 'visuals' ? <LayoutGrid className="tw:size-4" /> : g === 'bigData' ? <Zap className="tw:size-4" /> : <GalleryVerticalEnd className="tw:size-4" />}
           </button>
         ))}
       </div>
       {gallery === 'examples' ? <ExampleList readOnly={readOnly} onPick={onExample} hasChart={Boolean(chart)} /> : null}
       <div className={cn('tw:grid tw:grid-cols-6 tw:gap-1 tw:border-b tw:border-border tw:p-2', gallery === 'examples' && 'tw:hidden')} role="listbox" aria-label="Visual types">
-        {VISUALS.map((v) => (
+        {VISUALS.filter((v) => isBig(v.id) === (gallery === 'bigData')).map((v) => (
           <button
             key={v.id}
             type="button"
@@ -843,6 +848,7 @@ function FormatPane({
         <Toggle label="Show title" checked={f.showTitle} disabled={off} onChange={(x) => set({ showTitle: x })} />
         <Input aria-label="Title text" value={chart.title} disabled={off} onChange={(e) => onChange({ ...chart, title: e.target.value })} className="tw:mt-1 tw:h-8" />
       </Section>
+      {isBig(v) ? null : (
       <Section title={NO_LEGEND.has(v) ? 'Tooltip' : 'Legend and tooltip'}>
         {NO_LEGEND.has(v) ? null : (
           <>
@@ -852,6 +858,7 @@ function FormatPane({
         )}
         <Choice label="Tooltip" value={f.tooltip} disabled={off} options={[['card', 'Card'], ['default', 'Simple'], ['none', 'Hidden']] as const} onChange={(x) => set({ tooltip: x })} />
       </Section>
+      )}
       <Section title="Colors">
         <div className="tw:flex tw:flex-col tw:gap-1.5" role="radiogroup" aria-label="Palette">
           {PALETTE_IDS.map((p) => (
@@ -878,7 +885,7 @@ function FormatPane({
           <p className="tw:mt-1.5 tw:text-xs tw:text-muted-foreground">The palette colors the trend: put a field in Trend axis.</p>
         ) : null}
       </Section>
-      {NO_LABELS.has(v) && !SLICE_LABELS.has(v) ? null : (
+      {(NO_LABELS.has(v) && !SLICE_LABELS.has(v)) || isBig(v) ? null : (
         <Section title="Data labels">
           {NO_LABELS.has(v) ? null : <Toggle label="Show values" checked={f.labels} disabled={off} onChange={(x) => set({ labels: x })} />}
           {(BARS.has(v) || LINES.has(v)) && !NO_LABELS.has(v) ? <Toggle label="On a background" checked={f.labelBackground} disabled={off || !f.labels} onChange={(x) => set({ labelBackground: x })} /> : null}
@@ -1028,7 +1035,7 @@ function FormatPane({
           <p className="tw:text-xs tw:text-muted-foreground">Put a field in Trend axis to draw it.</p>
         </Section>
       ) : null}
-      {v === 'filledMap' || v === 'pointMap' ? null : (
+      {v === 'filledMap' || v === 'pointMap' || isBig(v) ? null : (
         <Section title="Animation">
           <Toggle label="Animate" checked={f.animate} disabled={off} onChange={(x) => set({ animate: x })} testid="format-animate" />
           <Choice label="Speed" value={f.duration} disabled={off || !f.animate} options={[['fast', 'Fast'], ['normal', 'Normal'], ['slow', 'Slow']] as const} onChange={(x) => set({ duration: x })} />

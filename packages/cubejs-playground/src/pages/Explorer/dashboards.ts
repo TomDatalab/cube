@@ -6,7 +6,7 @@ import { authHeaders, onUnauthorized, WORKSPACE_HEADER } from '../../shared/auth
 import { sessionFetchJson } from '../../shared/helpers';
 
 import {
-  isElement, isFilter, PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
+  isBig, isElement, isFilter, PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
 } from './visuals';
 import { Source, parseSource } from './sources';
 import { parseOverlays } from './basemaps';
@@ -18,6 +18,8 @@ export const QUERY_LIMIT = 1000;
 // A point map draws its rows as one MapLibre layer: it takes as many as the server serves in one
 // query (50,000 rows; more is refused).
 export const MAP_QUERY_LIMIT = 50000;
+// The big data visuals (uPlot) draw this many rows at most.
+export const BIG_QUERY_LIMIT = 200000;
 export const TOP_SLICES = 12;
 
 export const GRANULARITIES = ['day', 'week', 'month', 'quarter', 'year'] as const;
@@ -667,7 +669,8 @@ export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberK
   const measures = fields.filter((f) => kindOf(f) === 'measure');
   const dimensions = fields.filter((f) => kindOf(f) === 'dimension');
   const times = fields.filter((f) => kindOf(f) === 'time');
-  const query: Record<string, any> = { limit: chart.visual === 'pointMap' ? MAP_QUERY_LIMIT : QUERY_LIMIT };
+  const big = isBig(chart.visual);
+  const query: Record<string, any> = { limit: big ? BIG_QUERY_LIMIT : chart.visual === 'pointMap' ? MAP_QUERY_LIMIT : QUERY_LIMIT };
   if (measures.length) query.measures = measures;
   if (dimensions.length) query.dimensions = dimensions;
   const range = chart.time.dateRange !== 'All time' ? { dateRange: chart.time.dateRange } : {};
@@ -678,6 +681,9 @@ export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberK
     if (chart.time.filter && range.dateRange) query.timeDimensions = [{ dimension: chart.time.filter, ...range }];
     if (measures.length && !['table', 'card', 'scatter', 'bubble'].includes(chart.visual)) query.order = { [measures[0]]: 'desc' };
   }
+  // uPlot draws X in order: the rows come in X-axis order.
+  const x = chart.wells.axis?.[0];
+  if (big && x) query.order = { [x]: 'asc' };
   return query;
 }
 

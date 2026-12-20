@@ -145,7 +145,7 @@ describe('the layers of a dashboard map', () => {
       { 'gem_oil_gas_fields.unit_name': 'Nowhere', 'gem_oil_gas_fields.latitude': null, 'gem_oil_gas_fields.longitude': null },
       { 'gem_oil_gas_fields.unit_name': 'Urucu', 'gem_oil_gas_fields.latitude': '-4.9', 'gem_oil_gas_fields.longitude': '-65.3', 'gem_oil_gas_fields.location': 'onshore' },
     ]);
-    await act(async () => root.render(createElement(MapVisual, { chart: chart(), rows: ROWS, look, load })));
+    await act(async () => root.render(createElement(MapVisual, { chart: chart(), rows: ROWS, look, load: load as any })));
     expect(load).not.toHaveBeenCalled();
     await act(async () => button()!.click());
     expect(document.body.textContent).toContain('Oil and gas fields (GEM)');
