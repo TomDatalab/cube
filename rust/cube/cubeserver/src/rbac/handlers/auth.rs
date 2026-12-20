@@ -5,13 +5,13 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::{body, rbac_of};
 use crate::app::AppState;
 use crate::error::ApiError;
 use crate::rbac::identity::{
-    check_password, hash_password, login_user, user_token_claims, validate_user_id,
+    check_password, hash_password, login_user, validate_user_id,
 };
 use crate::rbac::store::StoreError;
 use crate::rbac::{unauthenticated, unavailable, Rbac};
@@ -22,8 +22,12 @@ const INVALID_LOGIN: &str = "Invalid username or password";
 
 #[derive(Deserialize)]
 pub struct LoginRequest {
+    /// The username or the e-mail.
     username: String,
     password: String,
+    /// "Keep me signed in": a token of `CUBE_RBAC_REMEMBER_TTL`.
+    #[serde(default)]
+    remember: bool,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +43,8 @@ async fn failure(rbac: &Rbac, error: ApiError) -> ApiError {
     error
 }
 
-/// `{username, password}` → `{token, expiresAt, user: {id, username, name, platformAdmin, ownedOrganizations: [{id, slug, name}]}}`;
+/// `{username, password, remember?}` → `{token, expiresAt, user: {id, username, name, email, platformAdmin, needsOrganization, ownedOrganizations: [{id, slug, name}]}}`;
+/// `username` may be the e-mail;
 /// `id` is the user's UUID.
 pub async fn login(
     State(state): State<AppState>,
@@ -62,34 +67,18 @@ pub async fn login(
             .is_ok()
             .then_some(request.username.as_str()),
     };
-    let (platform_admin, owned) = match key {
-        Some(key) => (
-            rbac.is_platform_admin(key).await?,
-            rbac.owned_organizations(key).await?,
-        ),
-        None => (false, Vec::new()),
-    };
+    // Asked for timing only: the session below asks again.
+    if let Some(key) = key {
+        rbac.is_platform_admin(key).await?;
+        rbac.owned_organizations(key).await?;
+    }
 
     let Some(user) = check_password(rbac, user, &request.password).await? else {
         return Err(failure(rbac, ApiError::new(StatusCode::UNAUTHORIZED, INVALID_LOGIN)).await);
     };
-    let (claims, expires_at) = user_token_claims(&user.id, rbac.config.token_ttl);
-    let token = state.auth.issue_token(claims).await?;
-
-    Ok(Json(json!({
-        "token": token,
-        "expiresAt": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        "user": {
-            "id": user.id,
-            "username": user.username,
-            "name": user.name,
-            "platformAdmin": platform_admin,
-            "ownedOrganizations": owned
-                .iter()
-                .map(|o| json!({ "id": o.id, "slug": o.slug, "name": o.name }))
-                .collect::<Vec<_>>(),
-        },
-    })))
+    Ok(Json(
+        super::accounts::session(&state, rbac, &user, request.remember).await?,
+    ))
 }
 
 /// `{currentPassword, newPassword}`: users change their own password. Every

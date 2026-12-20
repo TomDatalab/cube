@@ -585,6 +585,19 @@ async fn start_rbac(
         .map_err(|e| format!("cannot sign login tokens (set CUBEJS_API_SECRET): {e}"))?;
 
     let rbac = cubeserver::rbac::Rbac::start(rbac_config).await?;
+    // Sign up, password reset, OAuth: a typo in their settings stops the start.
+    let accounts = cubeserver::rbac::accounts::Accounts::from_env()?;
+    if format!("{:?}", accounts.mailer).starts_with("LogMailer") {
+        tracing::warn!(
+            "CUBE_SMTP_HOST is not set: sign-up and password-reset codes are only written to this log"
+        );
+    }
+    tracing::info!(
+        signup = ?accounts.config.signup,
+        providers = ?accounts.config.providers.iter().map(|p| p.id).collect::<Vec<_>>(),
+        "Accounts"
+    );
+    let _ = rbac.accounts.set(Arc::new(accounts));
     if let Some(storage) = cubeserver::rbac::storage::S3Config::from_env()? {
         let endpoint = storage.endpoint.clone();
         let bucket = storage.bucket.clone();

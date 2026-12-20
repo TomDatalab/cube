@@ -94,6 +94,8 @@ pub use api::{Ga4Config, Ga4Source};
 pub use api::{YoutubeConfig, YoutubeSource};
 #[cfg(feature = "searchconsole")]
 pub use api::{SearchConsoleConfig, SearchConsoleSource};
+#[cfg(feature = "piwebapi")]
+pub use api::{PiConfig, PiSource};
 #[cfg(feature = "meta")]
 pub use api::{MetaConfig, MetaSource};
 #[cfg(feature = "metaads")]
@@ -166,7 +168,7 @@ pub use sqlite::{SqliteConfig, SqliteDriver};
 pub use crate::duckdb::{DuckDbConfig, DuckDbDriver};
 pub use druid::{DruidConfig, DruidDriver};
 pub use error::{DriverError, Result};
-pub use factory::{DriverFactory, IMPLEMENTED_DB_TYPES, KNOWN_DB_TYPES};
+pub use factory::{all_known_db_types, DriverFactory, IMPLEMENTED_DB_TYPES, KNOWN_DB_TYPES, REST_DB_TYPES};
 pub use firebolt::{FireboltConfig, FireboltDriver};
 pub use mssql::{MsSqlConfig, MsSqlDriver};
 pub use mysql::{MySqlConfig, MySqlDriver};

@@ -1,6 +1,7 @@
 //! Authorization (RBAC) backed by SpiceDB.
 
 pub mod access;
+pub mod accounts;
 pub mod authz;
 pub mod bootstrap;
 pub mod config;
@@ -85,6 +86,10 @@ pub struct Rbac {
     pub storage: std::sync::OnceLock<Arc<dyn storage::FileStore>>,
     /// The STORAGE's monitor, set by `main` with `CUBE_STORAGE_RECON_URL`.
     pub storage_monitor: std::sync::OnceLock<Arc<storage_monitor::Monitor>>,
+    /// Sign up, password reset, OAuth and invitations: set by `main` from the
+    /// environment (and by tests); unset, the defaults (open sign up, codes
+    /// in the log, no OAuth provider).
+    pub accounts: std::sync::OnceLock<Arc<accounts::Accounts>>,
 }
 
 impl std::fmt::Debug for Rbac {
@@ -97,6 +102,13 @@ impl std::fmt::Debug for Rbac {
 }
 
 impl Rbac {
+    /// The accounts' settings: those `main` set, or the defaults.
+    pub fn accounts(&self) -> Arc<accounts::Accounts> {
+        self.accounts
+            .get_or_init(|| Arc::new(accounts::Accounts::default()))
+            .clone()
+    }
+
     /// Connects to SpiceDB and Postgres, writes the schema and makes the
     /// configured admins platform admins. Any failure stops the start-up.
     pub async fn start(config: RbacConfig) -> Result<Self, String> {
@@ -152,6 +164,7 @@ impl Rbac {
             ownership_enabled: Default::default(),
             storage: Default::default(),
             storage_monitor: Default::default(),
+            accounts: Default::default(),
         };
         rbac.bootstrap_admins().await?;
         Ok(rbac)

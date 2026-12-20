@@ -172,6 +172,8 @@ pub enum StoreFlavor {
     S3,
     Ozone,
     Ceph,
+    /// Google Cloud Storage through its S3-compatible XML API and HMAC keys.
+    Gcs,
 }
 
 impl StoreFlavor {
@@ -181,6 +183,7 @@ impl StoreFlavor {
             Self::S3 => "Amazon S3",
             Self::Ozone => "Apache Ozone",
             Self::Ceph => "Ceph",
+            Self::Gcs => "Google Cloud Storage",
         }
     }
 
@@ -190,6 +193,7 @@ impl StoreFlavor {
             Self::Minio => 9000,
             Self::Ozone => 9878,
             Self::Ceph => 7480,
+            Self::Gcs => 443,
             Self::S3 => {
                 if ssl {
                     443
@@ -225,15 +229,17 @@ impl MinioConfig {
         };
         let source = &driver.data_source;
         let label = flavor.label();
-        let region = read("CUBEJS_DB_MINIO_REGION")?.unwrap_or_else(|| "us-east-1".to_string());
+        let region = read("CUBEJS_DB_MINIO_REGION")?
+            .unwrap_or_else(|| if flavor == StoreFlavor::Gcs { "auto" } else { "us-east-1" }.to_string());
         let host = source.host.clone().filter(|h| !h.trim().is_empty());
         let endpoint = match (read("CUBEJS_DB_MINIO_ENDPOINT")?, host) {
             (Some(url), _) => url,
             (None, Some(host)) => {
-                let ssl = source.ssl.is_some() || flavor == StoreFlavor::S3;
+                let ssl = source.ssl.is_some() || matches!(flavor, StoreFlavor::S3 | StoreFlavor::Gcs);
                 endpoint_of(host.trim(), source.port, ssl, flavor.default_port(ssl))
             }
             (None, None) if flavor == StoreFlavor::S3 => format!("https://s3.{region}.amazonaws.com"),
+            (None, None) if flavor == StoreFlavor::Gcs => "https://storage.googleapis.com".to_string(),
             (None, None) => {
                 return Err(DriverError::Config(format!(
                     "{label} needs CUBEJS_DB_MINIO_ENDPOINT or CUBEJS_DB_HOST"

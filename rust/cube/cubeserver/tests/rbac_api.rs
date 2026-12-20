@@ -10951,3 +10951,93 @@ db_test!(
         assert_eq!(mine.json()["queries"], json!([]));
     }
 );
+
+// ---- deleting users ----
+
+/// Every relationship SpiceDB keeps for `user`, on any kind that relates users.
+async fn relationships_of(env: &Env, user: &str) -> Vec<Relationship> {
+    let mut all = Vec::new();
+    for kind in ["platform", "organization", "workspace", "group", "rule"] {
+        all.extend(
+            env.authz
+                .read(&RelationshipFilter {
+                    kind,
+                    id: None,
+                    relation: None,
+                    subject: Some(ObjectRef::new("user", user.to_string())),
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    all
+}
+
+db_test!(an_admin_deletes_a_user_with_all_their_access, |store| {
+    let s = scenario(store).await;
+    let w1 = workspace_id(&s.env, &s.ana, &s.org_a, "W1").await;
+    assert!(set_role(&s.env, &s.ana, &w1, "bia", "editor").await.is_success());
+    let bia = uuid_of(&s.env, "bia").await;
+    assert!(!relationships_of(&s.env, &bia).await.is_empty());
+
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/bia", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/users/bia/access", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(relationships_of(&s.env, &bia).await.is_empty());
+    // Their token and their password stop working at once.
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/workspaces", Some(&s.bia), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = login(&s.env.router, "bia", "bia-password-1").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The workspace keeps its other members.
+    let (status, members) = send(
+        &s.env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{w1}/members"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{members}");
+    assert!(!members.to_string().contains(&bia));
+});
+
+db_test!(only_platform_admins_delete_users, |store| {
+    let s = scenario(store).await;
+    let (status, _) = send(&s.env.router, Method::DELETE, "/cube/v1/users/caio", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&s.env.router, Method::DELETE, "/cube/v1/users/nobody-here", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/users/caio/access", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::OK);
+});
+
+db_test!(an_admin_cannot_delete_their_own_account, |store| {
+    let s = scenario(store).await;
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/admin", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+});
+
+db_test!(the_last_owner_of_an_organization_is_not_deleted, |store| {
+    let s = scenario(store).await;
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/ana", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains('A'), "{body}");
+    // Nothing was taken from her.
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/workspaces", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send(
+        &s.env.router,
+        Method::PUT,
+        &format!("/cube/v1/organizations/{}/owners/bia", s.org_a),
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/ana", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+});

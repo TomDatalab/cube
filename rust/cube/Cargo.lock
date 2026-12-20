@@ -2525,12 +2525,14 @@ dependencies = [
  "thiserror 1.0.69",
  "tokio",
  "tokio-postgres",
+ "tokio-rustls 0.26.4",
  "tower",
  "tower-http",
  "tracing",
  "tracing-subscriber",
  "unicode-normalization",
  "uuid 1.26.1",
+ "webpki-roots 1.0.9",
 ]
 
 [[package]]

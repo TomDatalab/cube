@@ -115,8 +115,8 @@ default = [
     "athena", "cratedb", "databricks", "dremio", "duckdb", "hive", "ksql",
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
-    "searchconsole", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface", "hana", "erp", "sybase", "teradata",
+    "searchconsole", "piwebapi", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
+    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface", "hana", "erp", "sybase", "teradata", "rest",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -143,6 +143,7 @@ api = ["duckdb"]
 ga4 = ["api"]
 youtube = ["api"]
 searchconsole = ["api"]
+piwebapi = ["api"]
 meta = ["api"]
 metaads = ["api"]
 googleads = ["api"]
@@ -162,6 +163,9 @@ huggingface = ["files"]
 hana = ["dep:hdbconnect_async"]
 # SAP S/4HANA and extractors (OData), Oracle ERP Cloud (REST), NetSuite (SuiteQL), Salesforce (SOQL)
 erp = ["files", "dep:hmac"]
+# The REST catalog (`files::rest`, `connectors.json`): SaaS, audit logs and
+# streams as tables; Kafka through rskafka, HMAC for EdgeGrid and SigV4.
+rest = ["files", "dep:hmac", "dep:rskafka"]
 # SAP ASE and SAP IQ (Sybase) over TDS 5.0, pure Rust
 sybase = []
 # Teradata through its Query Service (REST)

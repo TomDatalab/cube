@@ -1,5 +1,6 @@
 //! HTTP routes that exist only with RBAC on.
 
+pub mod accounts;
 pub mod auth;
 pub mod connections;
 pub mod cube_models;
@@ -33,7 +34,18 @@ use crate::services::RequestContext;
 
 /// Routes reachable without a token (`POST /v1/auth/login`).
 pub fn public_routes(base: &str) -> Router<AppState> {
-    Router::new().route(&format!("{base}/v1/auth/login"), post(auth::login))
+    Router::new()
+        .route(&format!("{base}/v1/auth/login"), post(auth::login))
+        .route(&format!("{base}/v1/auth/options"), get(accounts::options))
+        .route(&format!("{base}/v1/auth/signup/start"), post(accounts::signup_start))
+        .route(&format!("{base}/v1/auth/signup/verify"), post(accounts::signup_verify))
+        .route(&format!("{base}/v1/auth/signup/complete"), post(accounts::signup_complete))
+        .route(&format!("{base}/v1/auth/password/forgot"), post(accounts::password_forgot))
+        .route(&format!("{base}/v1/auth/password/verify"), post(accounts::password_verify))
+        .route(&format!("{base}/v1/auth/password/reset"), post(accounts::password_reset))
+        .route(&format!("{base}/v1/auth/oauth/:provider/start"), get(accounts::oauth_start))
+        .route(&format!("{base}/v1/auth/oauth/:provider/callback"), get(accounts::oauth_callback))
+        .route(&format!("{base}/v1/auth/oauth/exchange"), post(accounts::oauth_exchange))
 }
 
 /// Routes behind the auth middleware.
@@ -43,11 +55,28 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             &format!("{base}/v1/auth/password"),
             put(auth::change_password),
         )
+        .route(&format!("{base}/v1/me/invitations"), get(accounts::my_invitations))
+        .route(
+            &format!("{base}/v1/invitations/:id/accept"),
+            post(accounts::accept_invitation),
+        )
+        .route(
+            &format!("{base}/v1/invitations/:id"),
+            axum::routing::delete(accounts::delete_invitation),
+        )
+        .route(
+            &format!("{base}/v1/workspaces/:id/invitations"),
+            get(accounts::workspace_invitations).post(accounts::invite),
+        )
+        .route(
+            &format!("{base}/v1/onboarding/organization"),
+            post(accounts::onboarding_organization),
+        )
         .route(
             &format!("{base}/v1/users"),
             get(users::list).post(users::create),
         )
-        .route(&format!("{base}/v1/users/:id"), patch(users::update))
+        .route(&format!("{base}/v1/users/:id"), patch(users::update).delete(users::delete))
         .route(
             &format!("{base}/v1/users/:id/password"),
             put(users::set_password),

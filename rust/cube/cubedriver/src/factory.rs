@@ -87,6 +87,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "netsuite",
     // Salesforce objects through SOQL (`files::salesforce`).
     "salesforce",
+    // Google Cloud Storage through its S3-compatible API (`minio`).
+    "gcs",
     // An Azure Storage Account's containers and file shares, listed only
     // (`azure_storage`).
     "azurestorage",
@@ -96,6 +98,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "youtube",
     // Google Search Console search performance as tables (`api::searchconsole`).
     "searchconsole",
+    // AVEVA PI tags and values through PI Web API, as tables (`api::piwebapi`).
+    "piwebapi",
     // Facebook Pages and Instagram Business accounts as tables (`api::meta::pages`).
     "meta",
     // Meta ad accounts (Marketing API) as tables (`api::meta::ads`).
@@ -193,6 +197,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "ozone",
     #[cfg(feature = "minio")]
     "ceph",
+    #[cfg(feature = "minio")]
+    "gcs",
     #[cfg(feature = "azurestorage")]
     "azurestorage",
     #[cfg(feature = "excel")]
@@ -247,6 +253,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "youtube",
     #[cfg(feature = "searchconsole")]
     "searchconsole",
+    #[cfg(feature = "piwebapi")]
+    "piwebapi",
     #[cfg(feature = "meta")]
     "meta",
     #[cfg(feature = "metaads")]
@@ -285,6 +293,15 @@ Use the native driver instead: CUBEJS_DB_TYPE=mysql, athena or hive \
 (hive also serves Spark SQL through the Spark Thrift server), or \
 databricks-jdbc for Databricks";
 
+/// The connectors of the REST catalog (`files::rest`, `connectors.json`):
+/// known as every other type is, implemented when the `rest` feature is.
+pub const REST_DB_TYPES: &[&str] = &include!("../../rest_db_types.in");
+
+/// Every known type: [`KNOWN_DB_TYPES`] and then [`REST_DB_TYPES`].
+pub fn all_known_db_types() -> impl Iterator<Item = &'static str> {
+    KNOWN_DB_TYPES.iter().chain(REST_DB_TYPES.iter()).copied()
+}
+
 /// Creates drivers by database type.
 #[derive(Debug, Default, Clone, Copy)]
 pub struct DriverFactory;
@@ -292,12 +309,12 @@ pub struct DriverFactory;
 impl DriverFactory {
     /// Whether `db_type` is a valid Cube driver name (implemented or not).
     pub fn is_known(db_type: &str) -> bool {
-        KNOWN_DB_TYPES.contains(&db_type)
+        KNOWN_DB_TYPES.contains(&db_type) || REST_DB_TYPES.contains(&db_type)
     }
 
     /// Whether `db_type` has a Rust implementation.
     pub fn is_implemented(db_type: &str) -> bool {
-        IMPLEMENTED_DB_TYPES.contains(&db_type)
+        IMPLEMENTED_DB_TYPES.contains(&db_type) || (cfg!(feature = "rest") && REST_DB_TYPES.contains(&db_type))
     }
 
     /// Instantiates the driver for `db_type` with `config`.
@@ -470,9 +487,10 @@ impl DriverFactory {
                 Ok(Arc::new(crate::duckdb::DuckDbDriver::new(duckdb)?))
             }
             #[cfg(feature = "minio")]
-            "minio" | "s3" | "ozone" | "ceph" => {
+            "minio" | "s3" | "ozone" | "ceph" | "gcs" => {
                 let flavor = match db_type {
                     "s3" => crate::minio::StoreFlavor::S3,
+                    "gcs" => crate::minio::StoreFlavor::Gcs,
                     "ozone" => crate::minio::StoreFlavor::Ozone,
                     "ceph" => crate::minio::StoreFlavor::Ceph,
                     _ => crate::minio::StoreFlavor::Minio,
@@ -555,6 +573,12 @@ impl DriverFactory {
                 let remote = crate::files::salesforce::SalesforceRemote::new(crate::files::salesforce::SalesforceConfig::from_env_source(&config, env)?);
                 files_driver(config, remote, "salesforce", db_type, env)
             }
+            #[cfg(feature = "rest")]
+            t if REST_DB_TYPES.contains(&t) => {
+                let remote = crate::files::rest::RestRemote::new(crate::files::rest::RestConfig::from_env_source(t, &config, env)?);
+                let schema: &'static str = remote.config.connector.id.as_str();
+                files_driver(config, remote, schema, t, env)
+            }
             #[cfg(feature = "huggingface")]
             "huggingface" => {
                 let remote = crate::files::huggingface::HfRemote::new(crate::files::huggingface::HfConfig::from_env_source(&config, env)?);
@@ -577,6 +601,10 @@ impl DriverFactory {
                     config, env,
                 )?),
             )?)),
+            #[cfg(feature = "piwebapi")]
+            "piwebapi" => Ok(Arc::new(crate::api::ApiDriver::new(crate::api::PiSource::new(
+                crate::api::PiConfig::from_env_source(config, env)?,
+            ))?)),
             #[cfg(feature = "searchconsole")]
             "searchconsole" => Ok(Arc::new(crate::api::ApiDriver::new(
                 crate::api::SearchConsoleSource::new(
@@ -775,6 +803,7 @@ mod tests {
         ("ga4", "CUBEJS_DB_GA4_PROPERTY_ID"),
         ("youtube", "CUBEJS_DB_YOUTUBE_API_KEY"),
         ("searchconsole", "CUBEJS_DB_SEARCHCONSOLE_SITE_URL"),
+        ("piwebapi", "CUBEJS_DB_PI_URL"),
         ("meta", "CUBEJS_DB_META_ACCESS_TOKEN"),
         ("metaads", "CUBEJS_DB_METAADS_ACCESS_TOKEN"),
         ("googleads", "CUBEJS_DB_GOOGLEADS_DEVELOPER_TOKEN"),

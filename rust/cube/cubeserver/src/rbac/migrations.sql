@@ -344,3 +344,65 @@ CREATE TABLE IF NOT EXISTS sql_queries (
     updated_at timestamptz NOT NULL DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS sql_queries_user_idx ON sql_queries (user_id, connection, updated_at DESC);
+
+-- Accounts (rbac::accounts): e-mailed codes of sign up and password reset,
+-- the one-time tickets that follow them (and an OAuth sign-in), OAuth
+-- states, and invitations to a workspace by e-mail. Only hashes of codes,
+-- tickets and states are kept.
+CREATE TABLE IF NOT EXISTS auth_codes (
+    email text NOT NULL,
+    purpose text NOT NULL CHECK (purpose IN ('signup', 'reset')),
+    code_hash text NOT NULL,
+    expires_at timestamptz NOT NULL,
+    attempts integer NOT NULL DEFAULT 0,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    PRIMARY KEY (email, purpose)
+);
+CREATE TABLE IF NOT EXISTS auth_code_sends (
+    email text NOT NULL,
+    sent_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS auth_code_sends_email_idx ON auth_code_sends (email, sent_at);
+CREATE TABLE IF NOT EXISTS auth_tickets (
+    token_hash text PRIMARY KEY,
+    purpose text NOT NULL,
+    email text,
+    user_id text REFERENCES users (id) ON DELETE CASCADE,
+    remember boolean NOT NULL DEFAULT false,
+    name text,
+    expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS oauth_states (
+    state_hash text PRIMARY KEY,
+    provider text NOT NULL,
+    verifier text NOT NULL,
+    remember boolean NOT NULL DEFAULT false,
+    expires_at timestamptz NOT NULL
+);
+CREATE TABLE IF NOT EXISTS invitations (
+    id uuid PRIMARY KEY,
+    workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    email text NOT NULL,
+    role text NOT NULL CHECK (role IN ('owner', 'editor', 'viewer')),
+    invited_by text REFERENCES users (id) ON DELETE SET NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    accepted_at timestamptz,
+    accepted_by text REFERENCES users (id) ON DELETE SET NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS invitations_pending_idx
+    ON invitations (workspace_id, email) WHERE accepted_at IS NULL;
+CREATE INDEX IF NOT EXISTS invitations_email_idx ON invitations (email) WHERE accepted_at IS NULL;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS industry text;
+ALTER TABLE organizations ADD COLUMN IF NOT EXISTS image text;
+-- E-mails are looked up case-insensitively (sign in by e-mail, sign up,
+-- password reset). Not unique: admins may give several users one address;
+-- sign up refuses an address that has an account, and a sign-in by e-mail
+-- finds the oldest.
+CREATE INDEX IF NOT EXISTS users_email_lower_idx ON users (lower(email));
+-- Sign-in hardening: each kind of e-mail has its own hourly count, and an
+-- OAuth sign-in (its state and its ticket) belongs to the browser that
+-- started it.
+ALTER TABLE auth_code_sends ADD COLUMN IF NOT EXISTS purpose text NOT NULL DEFAULT 'signup';
+CREATE INDEX IF NOT EXISTS auth_code_sends_kind_idx ON auth_code_sends (email, purpose, sent_at);
+ALTER TABLE oauth_states ADD COLUMN IF NOT EXISTS browser_hash text;
+ALTER TABLE auth_tickets ADD COLUMN IF NOT EXISTS browser_hash text;

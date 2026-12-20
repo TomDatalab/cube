@@ -5,7 +5,12 @@
 //!   credential as its first argument (a connection string with a short-lived
 //!   SAS, or the access key): the statement never carries it;
 //! * `h5_ls('<container>', '<path.h5>')` becomes the rows of what the HDF5 file
-//!   holds, read here from its header, inlined with `values(…)`.
+//!   holds, read here from its header, inlined with `values(…)`;
+//! * `h5_sample(…)` and `h5_slice(…)` become the values read of a dataset
+//!   (every n-th one, or a slice as it is), a row each;
+//! * `blob_ls('<container>', '<prefix>')` becomes the files whose path starts
+//!   with the prefix, every level below it, listed here through the Blob API
+//!   (a flat listing, quick on any tree), inlined the same way.
 //!
 //! Calls are found outside string literals, quoted identifiers and comments;
 //! their arguments must be string literals.
@@ -18,6 +23,32 @@ pub const BLOB_FUNCTION: &str = "azureBlobStorage";
 pub const H5_FUNCTION: &str = "h5_ls";
 /// `h5_ls` calls in one statement at most.
 pub const MAX_H5_CALLS: usize = 20;
+
+/// The function that reads every n-th value of a dataset of an HDF5 file.
+pub const SAMPLE_FUNCTION: &str = "h5_sample";
+/// `h5_sample` calls in one statement at most.
+pub const MAX_SAMPLE_CALLS: usize = 4;
+/// Values one `h5_sample` call returns when the call names no number.
+pub const DEFAULT_SAMPLE_POINTS: usize = 5000;
+/// Values all `h5_sample` calls of a statement return at most (the query
+/// connection refuses a statement over 256 KiB).
+pub const MAX_SAMPLE_POINTS: usize = 15000;
+
+/// The function that reads a slice of a dataset, as it is.
+pub const SLICE_FUNCTION: &str = "h5_slice";
+
+/// The function that lists the files under a prefix.
+pub const LS_FUNCTION: &str = "blob_ls";
+/// `blob_ls` calls in one statement at most.
+pub const MAX_LS_CALLS: usize = 5;
+/// Files one `blob_ls` call lists at most.
+pub const MAX_LS_ROWS: usize = 1000;
+/// Bytes of listed rows a statement carries at most, all `blob_ls` calls
+/// together: the query connection refuses a statement over 256 KiB.
+pub const MAX_LS_BYTES: usize = 200_000;
+/// The columns of `blob_ls`.
+pub const LS_STRUCTURE: &str =
+    "container String, path String, name String, size UInt64, last_modified DateTime('UTC')";
 
 /// The columns of `h5_ls`, in ClickHouse's `values` structure.
 pub const H5_STRUCTURE: &str =
@@ -76,6 +107,15 @@ fn literal(sql: &str, at: usize) -> Option<(String, usize)> {
     None
 }
 
+/// An unsigned integer literal at `at`: its digits and end.
+fn number(sql: &str, at: usize) -> Option<(String, usize)> {
+    let bytes = sql.as_bytes();
+    let end = at + bytes[at..].iter().take_while(|b| b.is_ascii_digit()).count();
+    let next = bytes.get(end);
+    (end > at && !matches!(next, Some(b) if b.is_ascii_alphanumeric() || *b == b'_' || *b == b'.'))
+        .then(|| (sql[at..end].to_string(), end))
+}
+
 fn skip_space(sql: &str, mut at: usize) -> usize {
     let bytes = sql.as_bytes();
     while at < bytes.len() && bytes[at].is_ascii_whitespace() {
@@ -125,7 +165,7 @@ pub fn calls(sql: &str, name: &str) -> Vec<Call> {
                 if bytes.get(at) == Some(&b')') {
                     end = Some(at + 1);
                 } else {
-                    while let Some((value, after)) = literal(sql, at) {
+                    while let Some((value, after)) = literal(sql, at).or_else(|| number(sql, at)) {
                         args.push((value, after));
                         at = skip_space(sql, after);
                         match bytes.get(at) {
@@ -203,6 +243,311 @@ pub fn with_credentials(sql: &str, credential: &dyn Fn(&str) -> String) -> Resul
         out.push_str(&quote(&credential(container)));
         out.push_str(", ");
         last = skip_space(sql, call.open);
+    }
+    out.push_str(&sql[last..]);
+    Ok(out)
+}
+
+/// The `(container, prefix)` of every `blob_ls` call of `sql` (an empty
+/// prefix lists the whole container).
+pub fn ls_prefixes(sql: &str) -> Result<Vec<(String, String)>> {
+    let found = calls(sql, LS_FUNCTION);
+    if found.len() > MAX_LS_CALLS {
+        return Err(bad(format!("at most {MAX_LS_CALLS} {LS_FUNCTION} calls in a statement")));
+    }
+    let mut out = Vec::new();
+    for call in found {
+        match (call.end, call.args.as_slice()) {
+            (Some(_), [(container, _), (prefix, _)]) if !container.is_empty() => {
+                let item = (container.clone(), prefix.trim_start_matches('/').to_string());
+                if !out.contains(&item) {
+                    out.push(item);
+                }
+            }
+            _ => {
+                return Err(bad(format!(
+                    "write {LS_FUNCTION}('<container>', '<folder/ or prefix>'), both as string literals"
+                )))
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// One file `blob_ls` lists.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Blob {
+    /// Its path in the container.
+    pub path: String,
+    pub size: u64,
+    /// `YYYY-MM-DD hh:mm:ss`, UTC; empty when unknown.
+    pub last_modified: String,
+}
+
+/// The subquery `blob_ls(container, prefix)` becomes, with the rows that fit
+/// in `budget` bytes.
+pub fn ls_subquery(container: &str, blobs: &[Blob], budget: usize) -> String {
+    let mut rows = Vec::new();
+    let mut used = 0;
+    for b in blobs {
+        let name = b.path.rsplit('/').next().unwrap_or(&b.path);
+        let when = if b.last_modified.is_empty() { "1970-01-01 00:00:00" } else { &b.last_modified };
+        let row = format!("({}, {}, {}, {}, {})", quote(container), quote(&b.path), quote(name), b.size, quote(when));
+        used += row.len() + 2;
+        if used > budget {
+            break;
+        }
+        rows.push(row);
+    }
+    if rows.is_empty() {
+        return format!(
+            "(SELECT {} AS container, '' AS path, '' AS name, toUInt64(0) AS size, toDateTime(0, 'UTC') AS last_modified WHERE 0)",
+            quote(container)
+        );
+    }
+    format!("(SELECT * FROM values({}, {}))", quote(LS_STRUCTURE), rows.join(", "))
+}
+
+/// `sql` with every `blob_ls` call replaced by `subquery(container, prefix)`.
+pub fn with_ls(sql: &str, subquery: &dyn Fn(&str, &str) -> String) -> Result<String> {
+    ls_prefixes(sql)?;
+    let mut out = String::with_capacity(sql.len());
+    let mut last = 0;
+    for call in calls(sql, LS_FUNCTION) {
+        let (container, prefix) = (&call.args[0].0, call.args[1].0.trim_start_matches('/'));
+        out.push_str(&sql[last..call.start]);
+        out.push_str(&subquery(container, prefix));
+        last = call.end.expect("checked by ls_prefixes");
+    }
+    out.push_str(&sql[last..]);
+    Ok(out)
+}
+
+/// What one `h5_sample` call reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SampleCall {
+    pub container: String,
+    pub path: String,
+    /// Empty: the largest numeric dataset.
+    pub dataset: String,
+    pub points: usize,
+    /// The time window, as written (empty: open).
+    pub from: String,
+    pub to: String,
+}
+
+impl SampleCall {
+    /// The window's ends, parsed.
+    pub fn window(&self) -> (Option<chrono::DateTime<chrono::Utc>>, Option<chrono::DateTime<chrono::Utc>>) {
+        let parse = |t: &str| crate::minio::catalog::hdf5::parse_time(&serde_json::Value::String(t.to_string()));
+        (parse(&self.from), parse(&self.to))
+    }
+}
+
+/// The `h5_sample('<container>', '<path.h5>'[, '<dataset>'[, points[, '<from>'[, '<to>']]]])`
+/// calls of `sql`, their points shared within [`MAX_SAMPLE_POINTS`].
+pub fn sample_calls(sql: &str) -> Result<Vec<(Call, SampleCall)>> {
+    sample_calls_in(sql, readers(sql))
+}
+
+/// The `h5_sample` and `h5_slice` calls of `sql`: they share the values a
+/// statement may carry. Counted on the statement as written, before either
+/// is replaced.
+pub fn readers(sql: &str) -> usize {
+    calls(sql, SAMPLE_FUNCTION).len() + calls(sql, SLICE_FUNCTION).len()
+}
+
+/// [`sample_calls`], `readers` sharing the values.
+pub fn sample_calls_in(sql: &str, readers: usize) -> Result<Vec<(Call, SampleCall)>> {
+    let found = calls(sql, SAMPLE_FUNCTION);
+    if readers > MAX_SAMPLE_CALLS {
+        return Err(bad(format!("at most {MAX_SAMPLE_CALLS} {SAMPLE_FUNCTION} and {SLICE_FUNCTION} calls in a statement")));
+    }
+    let share = MAX_SAMPLE_POINTS / readers.max(1);
+    let usage = || {
+        bad(format!(
+            "write {SAMPLE_FUNCTION}('<container>', '<path of the .h5 file>', '<dataset, empty for the largest>', <points>, \
+             '<from, UTC>', '<to, UTC>'), all but the first two optional"
+        ))
+    };
+    let mut out = Vec::new();
+    for call in found {
+        let args: Vec<&str> = call.args.iter().map(|(a, _)| a.as_str()).collect();
+        let (container, path, dataset, points, from, to) = match (call.end, args.as_slice()) {
+            (Some(_), [c, p]) => (*c, *p, "", "", "", ""),
+            (Some(_), [c, p, d]) => (*c, *p, *d, "", "", ""),
+            (Some(_), [c, p, d, n]) => (*c, *p, *d, *n, "", ""),
+            (Some(_), [c, p, d, n, f]) => (*c, *p, *d, *n, *f, ""),
+            (Some(_), [c, p, d, n, f, t]) => (*c, *p, *d, *n, *f, *t),
+            _ => return Err(usage()),
+        };
+        let points = (!points.is_empty()).then_some(points);
+        for t in [from, to].into_iter().filter(|t| !t.is_empty()) {
+            if crate::minio::catalog::hdf5::parse_time(&serde_json::Value::String(t.to_string())).is_none() {
+                return Err(bad(format!(
+                    "{SAMPLE_FUNCTION}: '{t}' is not a time: write 'YYYY-MM-DD hh:mm:ss[.ffffff]' (UTC)"
+                )));
+            }
+        }
+        if container.is_empty() || path.is_empty() {
+            return Err(usage());
+        }
+        let points = match points {
+            None => DEFAULT_SAMPLE_POINTS,
+            Some(n) => n.parse::<usize>().ok().filter(|n| *n > 0).ok_or_else(usage)?,
+        };
+        let item = SampleCall {
+            container: container.to_string(),
+            path: path.trim_start_matches('/').to_string(),
+            dataset: dataset.to_string(),
+            points: points.min(share).max(1),
+            from: from.to_string(),
+            to: to.to_string(),
+        };
+        out.push((call, item));
+    }
+    Ok(out)
+}
+
+/// What one `h5_slice` call reads.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SliceCall {
+    pub container: String,
+    pub path: String,
+    /// Empty: the largest numeric dataset.
+    pub dataset: String,
+    pub axis0: crate::minio::catalog::hdf5::AxisSpec,
+    pub axis1: crate::minio::catalog::hdf5::AxisSpec,
+    /// Values it may return.
+    pub limit: usize,
+}
+
+/// The `h5_slice('<container>', '<path.h5>', '<dataset>', '<axis 0>'[, '<axis 1>'])`
+/// calls of `sql`, their values shared within [`MAX_SAMPLE_POINTS`].
+pub fn slice_calls(sql: &str) -> Result<Vec<(Call, SliceCall)>> {
+    slice_calls_in(sql, readers(sql))
+}
+
+/// [`slice_calls`], `readers` sharing the values.
+pub fn slice_calls_in(sql: &str, readers: usize) -> Result<Vec<(Call, SliceCall)>> {
+    use crate::minio::catalog::hdf5::{parse_axis, AxisSpec};
+    let found = calls(sql, SLICE_FUNCTION);
+    if readers > MAX_SAMPLE_CALLS {
+        return Err(bad(format!("at most {MAX_SAMPLE_CALLS} {SAMPLE_FUNCTION} and {SLICE_FUNCTION} calls in a statement")));
+    }
+    let limit = MAX_SAMPLE_POINTS / readers.max(1);
+    let usage = || {
+        bad(format!(
+            "write {SLICE_FUNCTION}('<container>', '<path of the .h5 file>', '<dataset, empty for the largest>', \
+             '<samples: start:end[:step], or from : to[ : step] in UTC>'[, '<channels: start:end[:step]>'])"
+        ))
+    };
+    let mut out = Vec::new();
+    for call in found {
+        let args: Vec<&str> = call.args.iter().map(|(a, _)| a.as_str()).collect();
+        let (container, path, dataset, a0, a1) = match (call.end, args.as_slice()) {
+            (Some(_), [c, p, d, a]) => (*c, *p, *d, *a, ""),
+            (Some(_), [c, p, d, a, b]) => (*c, *p, *d, *a, *b),
+            _ => return Err(usage()),
+        };
+        if container.is_empty() || path.is_empty() {
+            return Err(usage());
+        }
+        let axis = |text: &str| parse_axis(text).map_err(|e| bad(format!("{SLICE_FUNCTION}: {e}")));
+        let axis1 = axis(a1)?;
+        if matches!(axis1, AxisSpec::Time { .. }) {
+            return Err(bad(format!("{SLICE_FUNCTION}: the channels have no time; give them as start:end[:step]")));
+        }
+        out.push((
+            call.clone(),
+            SliceCall {
+                container: container.to_string(),
+                path: path.trim_start_matches('/').to_string(),
+                dataset: dataset.to_string(),
+                axis0: axis(a0)?,
+                axis1,
+                limit,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+/// `sql` with every `h5_slice` call replaced by `subquery(call)`.
+pub fn with_slices(sql: &str, readers: usize, subquery: &dyn Fn(&SliceCall) -> String) -> Result<String> {
+    let mut out = String::with_capacity(sql.len());
+    let mut last = 0;
+    for (call, item) in slice_calls_in(sql, readers)? {
+        out.push_str(&sql[last..call.start]);
+        out.push_str(&subquery(&item));
+        last = call.end.expect("checked by slice_calls");
+    }
+    out.push_str(&sql[last..]);
+    Ok(out)
+}
+
+/// The columns `h5_sample` gives.
+pub const SAMPLE_COLUMNS: &str =
+    "h5_container, h5_path, dataset, sample, channel, value, time";
+
+/// A value as a ClickHouse number literal.
+fn number_literal(v: f64, float32: bool) -> String {
+    if v.is_nan() {
+        "nan".to_string()
+    } else if v.is_infinite() {
+        if v > 0.0 { "inf" } else { "-inf" }.to_string()
+    } else if v.fract() == 0.0 && v.abs() < 1e15 {
+        format!("{}", v as i64)
+    } else if float32 {
+        format!("{:e}", v as f32)
+    } else {
+        format!("{v:e}")
+    }
+}
+
+/// The subquery `h5_sample(…)` becomes: a row for each value read, with
+/// its sample and channel index in the dataset and, when the file tells
+/// when sample 0 was taken and the rate, its time.
+pub fn sample_subquery(call: &SampleCall, sample: &crate::minio::catalog::hdf5::Sample) -> String {
+    rows_subquery(&call.container, &call.path, sample)
+}
+
+/// The rows of what was read of a dataset (`h5_sample`, `h5_slice`).
+pub fn rows_subquery(container: &str, path: &str, sample: &crate::minio::catalog::hdf5::Sample) -> String {
+    let channels = sample.counts.get(1).copied().unwrap_or(1).max(1);
+    let step0 = sample.steps.first().copied().unwrap_or(1);
+    let first = sample.first;
+    let first_channel = sample.first_channel;
+    let step1 = sample.steps.get(1).copied().unwrap_or(1);
+    let values: Vec<String> = sample.values.iter().map(|v| number_literal(*v, sample.float32)).collect();
+    let time = match (sample.start_time, sample.rate_hz) {
+        (Some(start), Some(rate)) if rate > 0.0 => format!(
+            "addMicroseconds(toDateTime64({}, 6, 'UTC'), toInt64(round(sample * {})))",
+            quote(&start.format("%Y-%m-%d %H:%M:%S%.6f").to_string()),
+            1e6 / rate
+        ),
+        _ => "CAST(NULL AS Nullable(DateTime64(6, 'UTC')))".to_string(),
+    };
+    format!(
+        "(SELECT {} AS h5_container, {} AS h5_path, {} AS dataset, \
+         toUInt64({first} + intDiv(i - 1, {channels}) * {step0}) AS sample, toUInt64({first_channel} + ((i - 1) % {channels}) * {step1}) AS channel, \
+         value, {time} AS time \
+         FROM (SELECT CAST([{}] AS Array(Float64)) AS vals) ARRAY JOIN vals AS value, arrayEnumerate(vals) AS i)",
+        quote(container),
+        quote(path),
+        quote(&sample.dataset),
+        values.join(","),
+    )
+}
+
+/// `sql` with every `h5_sample` call replaced by `subquery(call)`.
+pub fn with_samples(sql: &str, readers: usize, subquery: &dyn Fn(&SampleCall) -> String) -> Result<String> {
+    let mut out = String::with_capacity(sql.len());
+    let mut last = 0;
+    for (call, item) in sample_calls_in(sql, readers)? {
+        out.push_str(&sql[last..call.start]);
+        out.push_str(&subquery(&item));
+        last = call.end.expect("checked by sample_calls");
     }
     out.push_str(&sql[last..]);
     Ok(out)
@@ -348,6 +693,189 @@ pub fn scrub(text: &str, secrets: &[String]) -> String {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_time_comes_from_the_attributes_nearest_the_dataset() {
+        use crate::minio::catalog::hdf5::nearest_timing;
+        let attrs = json!({
+            "/": {"start_time": "2000-01-01T00:00:00Z", "sampling_rate_hz": 1.0},
+            "/Acquisition": {"start_time": "2024-07-16T23:16:24Z", "sampling_rate_hz": 2000.0},
+        });
+        let (start, rate) = nearest_timing(attrs.as_object().unwrap(), "/Acquisition/data");
+        assert_eq!(start.unwrap().to_rfc3339(), "2024-07-16T23:16:24+00:00");
+        assert_eq!(rate, Some(2000.0));
+        let (start, rate) = nearest_timing(attrs.as_object().unwrap(), "/other");
+        assert_eq!(start.unwrap().to_rfc3339(), "2000-01-01T00:00:00+00:00");
+        assert_eq!(rate, Some(1.0));
+    }
+
+    #[test]
+    fn a_time_window_becomes_the_samples_inside_it() {
+        use crate::minio::catalog::hdf5::window;
+        use chrono::TimeZone;
+        let t0 = chrono::Utc.with_ymd_and_hms(2024, 7, 16, 23, 16, 24).unwrap();
+        let at = |s: i64, ms: i64| t0 + chrono::Duration::seconds(s) + chrono::Duration::milliseconds(ms);
+        // 24,000 samples at 2,000 Hz: 12 s
+        assert_eq!(window(24000, t0, 2000.0, Some(at(6, 0)), Some(at(7, 500))), (12000, 15001));
+        assert_eq!(window(24000, t0, 2000.0, None, Some(at(1, 0))), (0, 2001));
+        assert_eq!(window(24000, t0, 2000.0, Some(at(11, 0)), None), (22000, 24000));
+        // outside the file: nothing
+        assert_eq!(window(24000, t0, 2000.0, Some(at(20, 0)), None), (24000, 24000));
+        assert_eq!(window(24000, t0, 2000.0, None, Some(at(-5, 0))), (0, 0));
+    }
+
+    #[test]
+    fn reads_the_axes_of_a_slice() {
+        use crate::minio::catalog::hdf5::{parse_axis, AxisSpec};
+        let at = |s: &str| crate::minio::catalog::hdf5::parse_time(&serde_json::Value::String(s.into()));
+        assert_eq!(parse_axis("").unwrap(), AxisSpec::ALL);
+        assert_eq!(parse_axis(":").unwrap(), AxisSpec::ALL);
+        assert_eq!(parse_axis("7").unwrap(), AxisSpec::Index { start: 7, end: Some(8), step: 1 });
+        assert_eq!(parse_axis("100:200").unwrap(), AxisSpec::Index { start: 100, end: Some(200), step: 1 });
+        assert_eq!(parse_axis(":200:5").unwrap(), AxisSpec::Index { start: 0, end: Some(200), step: 5 });
+        assert_eq!(parse_axis("12000:").unwrap(), AxisSpec::Index { start: 12000, end: None, step: 1 });
+        assert_eq!(
+            parse_axis("2024-04-07 03:00:13 : 2024-04-07 03:00:13.5").unwrap(),
+            AxisSpec::Time { from: at("2024-04-07 03:00:13"), to: at("2024-04-07 03:00:13.5"), step: 1 }
+        );
+        assert_eq!(
+            parse_axis("2024-04-07T03:00:13Z/2024-04-07T03:00:14Z/2").unwrap(),
+            AxisSpec::Time { from: at("2024-04-07T03:00:13Z"), to: at("2024-04-07T03:00:14Z"), step: 2 }
+        );
+        assert_eq!(parse_axis(" : 2024-04-07 03:00:14").unwrap(), AxisSpec::Time { from: None, to: at("2024-04-07 03:00:14"), step: 1 });
+        assert_eq!(parse_axis("2024-04-07 03:00:13 : ").unwrap(), AxisSpec::Time { from: at("2024-04-07 03:00:13"), to: None, step: 1 });
+        assert!(parse_axis("1:2:0").is_err());
+        assert!(parse_axis("a:b").is_err());
+        assert!(parse_axis("2024-04-07 03:00:13").is_err());
+        assert!(parse_axis("2024-13-40 00:00:00 : 2024-04-07 03:00:14").is_err());
+    }
+
+    #[test]
+    fn h5_slice_becomes_the_rows_of_the_slice() {
+        use crate::minio::catalog::hdf5::{AxisSpec, Sample};
+        let sql = "SELECT * FROM h5_slice('curated', 'h5/d.h5', '/Acquisition/data', '12000:12002', '100:103') WHERE channel <> 101";
+        let found = slice_calls(sql).unwrap();
+        assert_eq!(found[0].1.axis0, AxisSpec::Index { start: 12000, end: Some(12002), step: 1 });
+        assert_eq!(found[0].1.axis1, AxisSpec::Index { start: 100, end: Some(103), step: 1 });
+        assert_eq!(found[0].1.limit, MAX_SAMPLE_POINTS);
+        // Every channel when the second axis is left out; the values shared with h5_sample.
+        let both = slice_calls("SELECT 1 FROM h5_slice('c', 'a.h5', '', '0:10') UNION ALL SELECT 1 FROM h5_sample('c', 'a.h5')").unwrap();
+        assert_eq!(both[0].1.axis1, AxisSpec::ALL);
+        assert_eq!(both[0].1.limit, MAX_SAMPLE_POINTS / 2);
+        assert!(slice_calls("SELECT * FROM h5_slice('c', 'a.h5', '')").is_err());
+        assert!(slice_calls("SELECT * FROM h5_slice('c', 'a.h5', '', '0:10', '2024-04-07 03:00:13 : 2024-04-07 03:00:14')").is_err());
+
+        let sample = Sample {
+            dataset: "/Acquisition/data".into(),
+            shape: vec![3000, 3520],
+            dtype: "f32".into(),
+            first: 12000,
+            first_channel: 100,
+            steps: vec![1, 1],
+            counts: vec![2, 3],
+            values: vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0],
+            float32: true,
+            start_time: None,
+            rate_hz: None,
+        };
+        let out = with_slices(sql, readers(sql), &|c| rows_subquery(&c.container, &c.path, &sample)).unwrap();
+        assert!(out.contains("toUInt64(12000 + intDiv(i - 1, 3) * 1) AS sample"), "{out}");
+        assert!(out.contains("toUInt64(100 + ((i - 1) % 3) * 1) AS channel"), "{out}");
+        assert!(out.contains("CAST(NULL AS Nullable(DateTime64(6, 'UTC')))"), "{out}");
+        assert!(out.ends_with(" WHERE channel <> 101"));
+    }
+
+    #[test]
+    fn sample_steps_keep_within_the_points() {
+        use crate::minio::catalog::hdf5::sample_steps;
+        assert_eq!(sample_steps(&[], 10), Vec::<u64>::new());
+        assert_eq!(sample_steps(&[100], 1000), vec![1]);
+        assert_eq!(sample_steps(&[24000], 5000), vec![5]);
+        // few channels: all kept, the samples thinned
+        assert_eq!(sample_steps(&[24000, 3], 5000), vec![15, 1]);
+        // many channels: both thinned, within the points
+        let s = sample_steps(&[3000, 3520], 5000);
+        assert!(3000u64.div_ceil(s[0]) * 3520u64.div_ceil(s[1]) <= 5000, "{s:?}");
+        assert!(s[1] > 1);
+        assert_eq!(sample_steps(&[10, 10], 5000), vec![1, 1]);
+    }
+
+    #[test]
+    fn h5_sample_becomes_a_row_per_value_with_its_time() {
+        use crate::minio::catalog::hdf5::Sample;
+        use chrono::TimeZone;
+        let sql = "SELECT * FROM h5_sample('curated', 'h5/f.h5', '/Acquisition/data', 2000) WHERE channel = 0";
+        let found = sample_calls(sql).unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            found[0].1,
+            SampleCall {
+                container: "curated".into(),
+                path: "h5/f.h5".into(),
+                dataset: "/Acquisition/data".into(),
+                points: 2000,
+                from: String::new(),
+                to: String::new(),
+            }
+        );
+        // defaults, and the points shared within the cap
+        let two = sample_calls("SELECT 1 FROM h5_sample('c', 'a.h5') UNION ALL SELECT 1 FROM h5_sample('c', 'b.h5', '', 99999)").unwrap();
+        assert_eq!(two[0].1.points, DEFAULT_SAMPLE_POINTS);
+        assert_eq!(two[1].1.points, MAX_SAMPLE_POINTS / 2);
+        let windowed = sample_calls("SELECT * FROM h5_sample('c', 'a.h5', '', '', '2024-07-16 23:16:30', '2024-07-16T23:16:31.5Z')").unwrap();
+        assert_eq!(windowed[0].1.points, DEFAULT_SAMPLE_POINTS);
+        let (from, to) = windowed[0].1.window();
+        assert_eq!(from.unwrap().to_rfc3339(), "2024-07-16T23:16:30+00:00");
+        assert_eq!(to.unwrap().to_rfc3339(), "2024-07-16T23:16:31.500+00:00");
+        assert!(sample_calls("SELECT * FROM h5_sample('c', 'a.h5', '', 100, 'ontem')").is_err());
+        assert!(sample_calls("SELECT * FROM h5_sample('c')").is_err());
+        assert!(sample_calls("SELECT * FROM h5_sample('c', 'a.h5', '', 0)").is_err());
+        assert!(sample_calls("SELECT * FROM h5_sample('c', 'a.h5', '', 1.5)").is_err());
+
+        let sample = Sample {
+            dataset: "/Acquisition/data".into(),
+            shape: vec![24000, 3],
+            dtype: "f32".into(),
+            first: 40,
+            first_channel: 0,
+            steps: vec![8, 1],
+            counts: vec![2, 3],
+            values: vec![0.5, -1.0, 0.1f32 as f64, f64::NAN, 2.0, 3.0],
+            float32: true,
+            start_time: Some(chrono::Utc.with_ymd_and_hms(2024, 7, 16, 23, 16, 24).unwrap()),
+            rate_hz: Some(2000.0),
+        };
+        let out = with_samples(sql, readers(sql), &|c| sample_subquery(c, &sample)).unwrap();
+        assert!(out.contains("CAST([5e-1,-1,1e-1,nan,2,3] AS Array(Float64))"), "{out}");
+        assert!(out.contains("toUInt64(40 + intDiv(i - 1, 3) * 8) AS sample"), "{out}");
+        assert!(out.contains("toUInt64(0 + ((i - 1) % 3) * 1) AS channel"), "{out}");
+        assert!(out.contains("toDateTime64('2024-07-16 23:16:24.000000', 6, 'UTC'), toInt64(round(sample * 500)))"), "{out}");
+        assert!(out.ends_with(") WHERE channel = 0"), "{out}");
+        assert!(!out.contains("h5_sample("));
+    }
+
+    #[test]
+    fn blob_ls_becomes_the_files_under_the_prefix() {
+        let sql = "SELECT name FROM blob_ls('curated', '/h5/') WHERE endsWith(path, '.h5')";
+        assert_eq!(ls_prefixes(sql).unwrap(), [("curated".to_string(), "h5/".to_string())]);
+        let blobs = vec![
+            Blob { path: "h5/a/x.h5".into(), size: 10, last_modified: "2026-12-19 00:32:00".into() },
+            Blob { path: "h5/a/it's.h5".into(), size: 2, last_modified: String::new() },
+        ];
+        let out = with_ls(sql, &|c, p| {
+            assert_eq!((c, p), ("curated", "h5/"));
+            ls_subquery(c, &blobs, MAX_LS_BYTES)
+        })
+        .unwrap();
+        assert!(out.contains("('curated', 'h5/a/x.h5', 'x.h5', 10, '2026-12-19 00:32:00')"), "{out}");
+        assert!(out.contains("'it\\'s.h5', 2, '1970-01-01 00:00:00'"), "{out}");
+        assert!(out.ends_with("WHERE endsWith(path, '.h5')"));
+        // over the budget, the rows that fit; none, an empty result of the same columns
+        assert_eq!(ls_subquery("c", &blobs, 60).matches("('c'").count(), 1);
+        assert!(ls_subquery("c", &[], MAX_LS_BYTES).ends_with("WHERE 0)"));
+        assert!(ls_prefixes("SELECT * FROM blob_ls('curated')").is_err());
+        assert!(ls_prefixes("SELECT * FROM blob_ls('', 'x')").is_err());
+    }
 
     #[test]
     fn finds_calls_outside_literals_and_comments() {

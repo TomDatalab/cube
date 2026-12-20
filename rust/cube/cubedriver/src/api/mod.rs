@@ -1,5 +1,5 @@
 //! Platform APIs as tables: the engine every API connector (`ga4`,
-//! `youtube`, `searchconsole`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, `gbp`, `threads`, `whatsapp`, `pinterest`, `microsoftads`, `criteo`, ...) shares.
+//! `youtube`, `searchconsole`, `piwebapi`, `meta`, `metaads`, `googleads`, `linkedin`, `tiktok`, `gbp`, `threads`, `whatsapp`, `pinterest`, `microsoftads`, `criteo`, ...) shares.
 //!
 //! A platform's reporting API is not an SQL database, so a connector
 //! fetches fixed reports into local Parquet files, one per table, and
@@ -66,6 +66,8 @@ pub mod meta;
 pub mod microsoftads;
 #[cfg(feature = "pinterest")]
 pub mod pinterest;
+#[cfg(feature = "piwebapi")]
+pub mod piwebapi;
 #[cfg(feature = "searchconsole")]
 pub mod searchconsole;
 pub mod secrets;
@@ -113,6 +115,8 @@ pub use meta::whatsapp::{WhatsAppConfig, WhatsAppSource};
 pub use microsoftads::{MicrosoftAdsConfig, MicrosoftAdsSource};
 #[cfg(feature = "pinterest")]
 pub use pinterest::{PinterestConfig, PinterestSource};
+#[cfg(feature = "piwebapi")]
+pub use piwebapi::{PiConfig, PiSource};
 #[cfg(feature = "searchconsole")]
 pub use searchconsole::{SearchConsoleConfig, SearchConsoleSource};
 #[cfg(feature = "threads")]
@@ -449,6 +453,42 @@ impl TableStore {
                     chrono::NaiveDate::parse_from_str(r.get(1)?.as_str()?, "%Y-%m-%d").ok()?;
                 Some((key, date))
             })
+            .collect())
+    }
+
+    /// The latest value of `column` (as text, of any type DuckDB orders)
+    /// for each value of `key_column` (as text) in `table`'s file; empty
+    /// without a file. A time series fetched incrementally per series
+    /// resumes from each one's own newest timestamp.
+    pub async fn max_text_by(
+        &self,
+        table: &str,
+        column: &str,
+        key_column: &str,
+    ) -> Result<std::collections::HashMap<String, String>> {
+        if !self.has(table) {
+            return Ok(Default::default());
+        }
+        let duck = DuckDbDriver::new(DuckDbConfig::default())?;
+        let result = duck
+            .query(
+                &format!(
+                    "SELECT CAST({0} AS VARCHAR), CAST(max({1}) AS VARCHAR) FROM read_parquet({2}) \
+                     WHERE {0} IS NOT NULL AND {1} IS NOT NULL GROUP BY 1",
+                    ident(key_column),
+                    ident(column),
+                    literal(&self.parquet(table).to_string_lossy())
+                ),
+                &[],
+                &QueryOptions::default(),
+            )
+            .await;
+        let _ = duck.release().await;
+        let result = result.map_err(store_error)?;
+        Ok(result
+            .rows
+            .iter()
+            .filter_map(|r| Some((r.first()?.as_str()?.to_string(), r.get(1)?.as_str()?.to_string())))
             .collect())
     }
 

@@ -94,10 +94,17 @@ pub(crate) async fn login_user(
     rbac: &Rbac,
     username: &str,
 ) -> Result<Option<crate::rbac::store::User>, ApiError> {
-    if validate_user_id(username).is_err() {
+    let found = if username.contains('@') {
+        match super::accounts::normalize_email(username) {
+            Some(email) => rbac.store.user_by_email(&email).await,
+            None => return Ok(None),
+        }
+    } else if validate_user_id(username).is_err() {
         return Ok(None);
-    }
-    rbac.store.user_by_username(username).await.map_err(|e| {
+    } else {
+        rbac.store.user_by_username(username).await
+    };
+    found.map_err(|e| {
         tracing::error!("RBAC store unavailable: {e}");
         unavailable()
     })

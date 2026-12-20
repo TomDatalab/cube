@@ -119,6 +119,7 @@ fn backslash_escapes(dialect: Dialect) -> bool {
             | Dialect::Snowflake
             | Dialect::Databricks
             | Dialect::Hive
+            | Dialect::Redshift
     )
 }
 
@@ -1157,6 +1158,11 @@ cubes:
         let views = table_views(&[&orders], Dialect::ClickHouse, Some(&e), &graph());
         assert!(rewrite("SELECT 'a\\' FROM orders", Dialect::ClickHouse, Some(&views), 10).is_err());
         assert!(rewrite("SELECT region FROM orders", Dialect::ClickHouse, Some(&views), 10).is_ok());
+        // Redshift reads `\'` in a literal as a quote: 'a\' OR 1=1 --' would
+        // end the literal elsewhere on the database than it did here.
+        let redshift = table_views(&[&orders], Dialect::Redshift, Some(&e), &graph());
+        assert!(rewrite("SELECT region FROM orders WHERE region = 'a\\' OR 1=1 --'", Dialect::Redshift, Some(&redshift), 10).is_err());
+        assert!(rewrite("SELECT region FROM orders", Dialect::Redshift, Some(&redshift), 10).is_ok());
         // ClickHouse reads tables in places other dialects do not
         for sql in [
             "SELECT * FROM url('http://x/y.csv', CSV)",

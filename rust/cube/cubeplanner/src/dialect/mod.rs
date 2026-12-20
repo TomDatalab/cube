@@ -127,7 +127,10 @@ pub enum Dialect {
 /// The name of every `CUBEJS_DB_TYPE` the Rust planner renders SQL for, and
 /// its dialect — `ADAPTERS` in `adapter/QueryBuilder.ts` plus the drivers that
 /// bring their own `BaseQuery` subclass.
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 73] = [
+/// The REST catalog's connectors (cubedriver's `files::rest`): all DuckDB.
+pub const REST_DB_TYPES: &[&str] = &include!("../../../rest_db_types.in");
+
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 75] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -198,6 +201,9 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 73] = [
     ("youtube", Dialect::DuckDb),
     // Google Search Console, as Parquet read by DuckDB.
     ("searchconsole", Dialect::DuckDb),
+    ("piwebapi", Dialect::DuckDb),
+    // Google Cloud Storage, as the S3 stores, read by DuckDB.
+    ("gcs", Dialect::DuckDb),
     // Facebook Pages + Instagram and Meta Ads, as Parquet read by DuckDB.
     ("meta", Dialect::DuckDb),
     ("metaads", Dialect::DuckDb),
@@ -265,6 +271,10 @@ impl Dialect {
     /// rejects, or worse, reads differently.
     pub fn for_db_type(db_type: &str) -> Result<Dialect, PlannerError> {
         let normalized = db_type.trim().to_ascii_lowercase();
+        // The REST catalog's connectors are Parquet/NDJSON read by DuckDB.
+        if REST_DB_TYPES.contains(&normalized.as_str()) {
+            return Ok(Dialect::DuckDb);
+        }
         DB_TYPE_DIALECTS
             .iter()
             .find(|(name, _)| *name == normalized)

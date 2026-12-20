@@ -156,6 +156,17 @@ pub async fn create(
     let org = visible_organization(rbac, &org, "admin", user).await?;
     let name = resource_name(&body(request)?.name)?;
 
+    let ws = create_in(rbac, org.id, &name, super::actor(&ctx)?).await?;
+    Ok((StatusCode::CREATED, Json(view(&ws))))
+}
+
+/// A new workspace of `org`, with its STORAGE's folders.
+pub(crate) async fn create_in(
+    rbac: &Rbac,
+    org: Uuid,
+    name: &str,
+    actor: &str,
+) -> Result<Workspace, ApiError> {
     let conflict = "A workspace with this name already exists in the organization";
     let tx = rbac
         .store
@@ -163,17 +174,17 @@ pub async fn create(
         .await
         .map_err(|e| store_error(e, conflict))?;
     let ws = tx
-        .create_workspace(org.id, &name, super::actor(&ctx)?)
+        .create_workspace(org, name, actor)
         .await
         .map_err(|e| store_error(e, conflict))?;
     // With its STORAGE's public and private folders.
     let mut grants = vec![Relationship {
         resource: workspace_ref(ws.id),
         relation: "organization",
-        subject: organization_ref(org.id),
+        subject: organization_ref(org),
     }];
     grants.extend(
-        crate::rbac::storage::root_folders(&tx, ws.id, org.id)
+        crate::rbac::storage::root_folders(&tx, ws.id, org)
             .await
             .map_err(|e| store_error(e, conflict))?,
     );
@@ -183,7 +194,7 @@ pub async fn create(
         // Dropping `tx` rolls the row back.
         .map_err(authz_error)?;
     tx.commit().await.map_err(|e| store_error(e, conflict))?;
-    Ok((StatusCode::CREATED, Json(view(&ws))))
+    Ok(ws)
 }
 
 /// → `{workspaces: [...]}`: those of the organization the caller can view.
@@ -463,11 +474,24 @@ pub async fn set_member(
         .find(|r| *r == request.role)
         .ok_or_else(|| ApiError::bad_request("The role must be owner, editor or viewer"))?;
     let member = existing_user(rbac, &member).await?;
+    put_member(rbac, &ws, &member.id, role).await?;
+    Ok(Json(
+        json!({ "user": member.id, "username": member.username, "role": role }),
+    ))
+}
 
+/// Makes `member` (a UUID) hold `role` (one of [`ROLES`]) in `ws`, and only
+/// that role.
+pub(crate) async fn put_member(
+    rbac: &Rbac,
+    ws: &Workspace,
+    member: &str,
+    role: &'static str,
+) -> Result<(), ApiError> {
     // One atomic write, so concurrent changes cannot leave two roles.
     // SpiceDB refuses the same relationship twice in a request: delete only
     // the other roles.
-    let mut updates: Vec<Update> = role_relationships(ws.id, &member.id)
+    let mut updates: Vec<Update> = role_relationships(ws.id, member)
         .into_iter()
         .filter(|r| r.relation != role)
         .map(Update::Delete)
@@ -475,13 +499,11 @@ pub async fn set_member(
     updates.push(Update::Touch(Relationship {
         resource: workspace_ref(ws.id),
         relation: role,
-        subject: user_ref(&member.id),
+        subject: user_ref(member),
     }));
-    updates.push(Update::Touch(membership(ws.organization_id, &member.id)));
+    updates.push(Update::Touch(membership(ws.organization_id, member)));
     rbac.authz.write(&updates, &[]).await.map_err(authz_error)?;
-    Ok(Json(
-        json!({ "user": member.id, "username": member.username, "role": role }),
-    ))
+    Ok(())
 }
 
 /// `manage`. Removes the user's role, and their organization membership when

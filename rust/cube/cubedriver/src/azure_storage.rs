@@ -5,6 +5,14 @@
 //!
 //! * `azureBlobStorage('<container>', '<path or glob>', '<format>')` reads
 //!   files (Parquet, CSV…) with the account's credential, added here;
+//! * `blob_ls('<container>', '<prefix>')` lists the files under a prefix, at
+//!   every level (path, name, size, last_modified), quickly on any tree;
+//! * `h5_sample('<container>', '<path.h5>'[, '<dataset>'[, points[, '<from>'[, '<to>']]]])`
+//!   reads every n-th value of a dataset (5,000 values by default), between two
+//!   UTC times when given, a row each with its sample, channel and time;
+//! * `h5_slice('<container>', '<path.h5>', '<dataset>', '<samples>'[, '<channels>'])`
+//!   reads a slice of a dataset as it is: each axis `start:end[:step]`, the
+//!   samples also `from : to[ : step]` in UTC; 15,000 values at most;
 //! * `h5_ls('<container>', '<path.h5>')` lists what an HDF5 file holds (a row
 //!   per group and dataset: path, kind, shape, dtype, attributes), read from
 //!   its header with Range requests, never the whole file.
@@ -353,6 +361,40 @@ impl AzureStorageDriver {
         Ok(entries)
     }
 
+    /// The files whose path starts with `prefix`, at every level (a flat
+    /// listing), `max` at most.
+    pub async fn blobs_under(&self, container: &str, prefix: &str, max: usize) -> Result<Vec<crate::azure_sql::Blob>> {
+        let size = max.min(5000).to_string();
+        let mut out = Vec::new();
+        let mut marker: Option<String> = None;
+        for _ in 0..MAX_PAGES {
+            let mut query = vec![("restype", "container"), ("comp", "list"), ("maxresults", size.as_str())];
+            if !prefix.is_empty() {
+                query.push(("prefix", prefix));
+            }
+            if let Some(m) = &marker {
+                query.push(("marker", m.as_str()));
+            }
+            let body = self.get(Service::Blob, &[container], &query).await?;
+            out.extend(elements(&body, "Blob").iter().filter_map(|e| {
+                Some(crate::azure_sql::Blob {
+                    path: text_of(e, "Name")?,
+                    size: text_of(e, "Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0),
+                    last_modified: text_of(e, "Last-Modified")
+                        .and_then(|t| chrono::DateTime::parse_from_rfc2822(&t).ok())
+                        .map(|t| t.naive_utc().format("%Y-%m-%d %H:%M:%S").to_string())
+                        .unwrap_or_default(),
+                })
+            }));
+            marker = text_of(&body, "NextMarker").filter(|m| !m.is_empty());
+            if marker.is_none() || out.len() >= max {
+                break;
+            }
+        }
+        out.truncate(max);
+        Ok(out)
+    }
+
     /// What a share holds in `dir` (`""` for its root), one level.
     pub async fn files(&self, share: &str, dir: &str, max: usize) -> Result<Vec<Entry>> {
         let size = max.to_string();
@@ -443,7 +485,15 @@ impl BlobRange {
     /// Its size, from the first byte's `Content-Range`.
     async fn open(api: Api, container: &str, path: &str) -> Result<Self> {
         let mut blob = Self { api, container: container.to_string(), path: path.to_string(), size: 0 };
-        let response = blob.request(0, 0).await?;
+        // A missing file is the query's mistake, not a lost connection: say
+        // which, and where to find the right path.
+        let response = blob.request(0, 0).await.map_err(|e| match &e {
+            DriverError::Connection { message, .. } if message.contains("404") => DriverError::Query(format!(
+                "{container}/{path}: no such file in the storage account; \
+                 list the files with blob_ls('{container}', '<folder>/') and copy the path"
+            )),
+            _ => e,
+        })?;
         let total = response
             .headers()
             .get("content-range")
@@ -515,7 +565,8 @@ impl Driver for AzureStorageDriver {
     }
 
     /// Runs `sql` on the query connection, with `azureBlobStorage` given the
-    /// account's credential and every `h5_ls` call replaced by its rows.
+    /// account's credential and every `blob_ls`, `h5_sample`, `h5_slice` and
+    /// `h5_ls` call replaced by its rows.
     /// What the query connection answers is scrubbed of the credential.
     async fn query(&self, sql: &str, params: &[Value], options: &QueryOptions) -> Result<QueryResult> {
         let (Some(engine), Some(name)) = (&self.engine, &self.api.config.query_connection) else {
@@ -524,6 +575,55 @@ impl Driver for AzureStorageDriver {
                     .to_string(),
             ));
         };
+        let prefixes = crate::azure_sql::ls_prefixes(sql)?;
+        let mut listed = std::collections::HashMap::new();
+        for (container, prefix) in &prefixes {
+            let blobs = self.blobs_under(container, prefix, crate::azure_sql::MAX_LS_ROWS).await?;
+            listed.insert((container.clone(), prefix.clone()), blobs);
+        }
+        let budget = crate::azure_sql::MAX_LS_BYTES / prefixes.len().max(1);
+        let sql = crate::azure_sql::with_ls(sql, &|c, p| {
+            let blobs = listed.get(&(c.to_string(), p.to_string())).map(Vec::as_slice).unwrap_or(&[]);
+            crate::azure_sql::ls_subquery(c, blobs, budget)
+        })?;
+        // h5_sample and h5_slice share the values: counted as written.
+        let readers = crate::azure_sql::readers(&sql);
+        let mut samples = std::collections::HashMap::new();
+        for (_, call) in crate::azure_sql::sample_calls_in(&sql, readers)? {
+            if !samples.contains_key(&call) {
+                let blob = BlobRange::open(self.api.clone(), &call.container, &call.path).await?;
+                let (from, to) = call.window();
+                let sample =
+                    crate::minio::catalog::hdf5::read_sample(std::sync::Arc::new(blob), &call.dataset, call.points, from, to)
+                        .await
+                    .map_err(|e| DriverError::Query(format!("{}/{}: {e}", call.container, call.path)))?;
+                samples.insert(call, sample);
+            }
+        }
+        let sql = crate::azure_sql::with_samples(&sql, readers, &|c| match samples.get(c) {
+            Some(sample) => crate::azure_sql::sample_subquery(c, sample),
+            None => String::new(),
+        })?;
+        let mut slices = std::collections::HashMap::new();
+        for (_, call) in crate::azure_sql::slice_calls_in(&sql, readers)? {
+            if !slices.contains_key(&call) {
+                let blob = BlobRange::open(self.api.clone(), &call.container, &call.path).await?;
+                let selection = crate::minio::catalog::hdf5::Selection::Slice {
+                    axis0: call.axis0.clone(),
+                    axis1: call.axis1.clone(),
+                    limit: call.limit,
+                };
+                let read = crate::minio::catalog::hdf5::read_selection(std::sync::Arc::new(blob), &call.dataset, selection)
+                    .await
+                    .map_err(|e| DriverError::Query(format!("{}/{}: {e}", call.container, call.path)))?;
+                slices.insert(call, read);
+            }
+        }
+        let sql = crate::azure_sql::with_slices(&sql, readers, &|c| match slices.get(c) {
+            Some(read) => crate::azure_sql::rows_subquery(&c.container, &c.path, read),
+            None => String::new(),
+        })?;
+        let sql = sql.as_str();
         let mut objects = std::collections::HashMap::new();
         for (container, path) in crate::azure_sql::h5_files(sql)? {
             let header = self.h5_header(&container, &path).await?;
@@ -546,6 +646,13 @@ impl Driver for AzureStorageDriver {
             .chain(self.api.config.key.clone())
             .chain(self.api.config.sas.clone())
             .collect();
+        // The query connection refuses a statement over 256 KiB.
+        if sql.len() > 250_000 {
+            return Err(DriverError::Query(format!(
+                "The statement is {} KB with the rows of blob_ls, h5_ls and h5_sample: ask for fewer points or a narrower folder",
+                sql.len() / 1000
+            )));
+        }
         let driver = engine(name.clone()).await?;
         let result = driver.query(&sql, params, options).await;
         let _ = driver.release().await;
@@ -885,5 +992,28 @@ mod tests {
         assert!(err.contains("failed to authenticate"), "{err}");
         // The SAS goes in the query, not in a header.
         assert!(server.requests().iter().all(|r| r.target.contains("sig=x") && r.header("authorization").is_none()));
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_the_querys_mistake() {
+        let server = MockServer::start(|_| MockResponse {
+            status: 404,
+            headers: vec![],
+            body: b"<Error><Code>BlobNotFound</Code><Message>The specified blob does not exist.</Message></Error>".to_vec(),
+        })
+        .await;
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_USER", "acct"),
+            ("CUBEJS_DB_AZURE_SAS_TOKEN", "sv=1&sig=x"),
+            ("CUBEJS_DB_AZURE_BLOB_ENDPOINT", &server.endpoint),
+            ("CUBEJS_DB_AZURE_FILE_ENDPOINT", &server.endpoint),
+        ])
+        .unwrap();
+        let driver = AzureStorageDriver::new(c).unwrap();
+        let err = BlobRange::open(driver.api.clone(), "curated", "GEO").await.err().expect("no such file");
+        assert!(matches!(err, DriverError::Query(_)), "{err:?}");
+        let text = err.to_string();
+        assert!(text.contains("curated/GEO: no such file") && text.contains("blob_ls('curated'"), "{text}");
     }
 }

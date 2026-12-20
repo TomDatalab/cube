@@ -1476,6 +1476,17 @@ impl Store {
         Ok(c.query_opt(&sql, &[&id]).await?.as_ref().map(user_from))
     }
 
+    /// The user with this e-mail, compared case-insensitively; the oldest
+    /// when, from before e-mails were unique, several share it.
+    pub async fn user_by_email(&self, email: &str) -> Result<Option<User>, StoreError> {
+        let c = self.conn().await?;
+        let sql = format!(
+            "SELECT {USER_COLS} FROM users WHERE lower(email) = lower($1) \
+             ORDER BY created_at LIMIT 1"
+        );
+        Ok(c.query_opt(&sql, &[&email]).await?.as_ref().map(user_from))
+    }
+
     pub async fn user_by_username(&self, username: &str) -> Result<Option<User>, StoreError> {
         let c = self.conn().await?;
         let sql = format!("SELECT {USER_COLS} FROM users WHERE username = $1");
@@ -1666,6 +1677,17 @@ impl Store {
                 .as_ref()
                 .map(user_from),
         )
+    }
+
+    /// Deletes the user row; their attributes, saved queries and pending
+    /// sign-in tickets go with it, and invitations they sent keep no sender.
+    /// `false` when the user is unknown.
+    pub async fn delete_user(&self, id: &str) -> Result<bool, StoreError> {
+        if !is_uuid(id) {
+            return Ok(false);
+        }
+        let c = self.conn().await?;
+        Ok(c.execute("DELETE FROM users WHERE id = $1", &[&id]).await? > 0)
     }
 
     /// Also bumps `password_changed_at`, invalidating older tokens.

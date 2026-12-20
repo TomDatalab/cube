@@ -43,6 +43,8 @@ pub mod odata;
 pub mod oracle_erp;
 #[cfg(feature = "erp")]
 pub mod salesforce;
+#[cfg(feature = "rest")]
+pub mod rest;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

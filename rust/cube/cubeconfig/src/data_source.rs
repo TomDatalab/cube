@@ -9,6 +9,9 @@ use crate::error::{ConfigError, Origin, Result};
 /// Database types the Node.js `DriverDependencies` map accepted, minus the ones
 /// that only ever existed as JS drivers. Kept in sync with
 /// `packages/cubejs-server-core/src/core/types.ts` (`DatabaseType`).
+/// The REST catalog's connectors (cubedriver's `files::rest`).
+pub const REST_DB_TYPES: &[&str] = &include!("../../rest_db_types.in");
+
 pub const KNOWN_DB_TYPES: &[&str] = &[
     "athena",
     "azurestorage",
@@ -40,6 +43,7 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "mysqlauroraserverless",
     "oracle",
     "pinot",
+    "piwebapi",
     "pinterest",
     "postgres",
     "prestodb",
@@ -139,7 +143,7 @@ impl DataSourceSpec {
         let db_type = match get("type", "CUBEJS_DB_TYPE", self.db_type.as_ref()) {
             Some((value, origin)) => {
                 let value = value.trim().to_string();
-                if !KNOWN_DB_TYPES.contains(&value.as_str()) {
+                if !KNOWN_DB_TYPES.contains(&value.as_str()) && !REST_DB_TYPES.contains(&value.as_str()) {
                     return Err(ConfigError::invalid(
                         origin,
                         value,

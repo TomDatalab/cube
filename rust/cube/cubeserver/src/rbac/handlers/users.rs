@@ -183,6 +183,120 @@ pub async fn update(
     Ok(Json(view(&user)))
 }
 
+/// The kinds of SpiceDB resource that relate users directly.
+const USER_RELATED: [&str; 5] = ["platform", "organization", "workspace", "group", "rule"];
+
+/// Deletes a user and every access they have: 204. Not oneself, not a user
+/// `CUBE_RBAC_ADMINS` or `CUBE_SYNC_USER` names, and not the only owner of
+/// an organization (409 naming them: give them another owner first).
+///
+/// The user is disabled first, so a failure half-way leaves them locked
+/// out rather than half-deleted; deleting again finishes the job.
+pub async fn delete(
+    State(state): State<AppState>,
+    Extension(ctx): Extension<RequestContext>,
+    Path(id): Path<String>,
+) -> Result<StatusCode, ApiError> {
+    let rbac = require_admin(&state, &ctx)?;
+    let user = named_user(rbac, &id).await?;
+    // The path may name the caller by username: compare ids.
+    if ctx.user.as_deref() == Some(user.id.as_str()) {
+        return Err(ApiError::bad_request("You cannot delete your own account"));
+    }
+    refuse_configured(rbac, &user.username, "delete the user")?;
+
+    let subject = || Some(crate::rbac::ObjectRef::new("user", user.id.clone()));
+    let owned = rbac
+        .authz
+        .read(&RelationshipFilter {
+            kind: "organization",
+            id: None,
+            relation: Some("owner"),
+            subject: subject(),
+        })
+        .await
+        .map_err(authz_error)?;
+    let mut alone = Vec::new();
+    for rel in &owned {
+        let owners = rbac
+            .authz
+            .read(&RelationshipFilter {
+                kind: "organization",
+                id: Some(rel.resource.id.clone()),
+                relation: Some("owner"),
+                subject: None,
+            })
+            .await
+            .map_err(authz_error)?;
+        if owners.iter().all(|o| o.subject.id == user.id) {
+            let name = match rel.resource.id.parse::<Uuid>() {
+                Ok(org) => rbac
+                    .store
+                    .organization(org)
+                    .await
+                    .map_err(|e| store_error(e, "Conflict"))?
+                    .map(|o| o.name),
+                Err(_) => None,
+            };
+            alone.push(name.unwrap_or_else(|| rel.resource.id.clone()));
+        }
+    }
+    if !alone.is_empty() {
+        alone.sort();
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "{} is the only owner of {}: give {} another owner first",
+                user.username,
+                alone.join(", "),
+                if alone.len() == 1 { "it" } else { "them" },
+            ),
+        ));
+    }
+
+    rbac.store
+        .update_user(&user.id, None, None, None, Some(true))
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?;
+    for kind in USER_RELATED {
+        rbac.authz
+            .delete_matching(&RelationshipFilter {
+                kind,
+                id: None,
+                relation: None,
+                subject: subject(),
+            })
+            .await
+            .map_err(authz_error)?;
+    }
+    if !rbac
+        .store
+        .delete_user(&user.id)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?
+    {
+        return Err(user_not_found());
+    }
+    tracing::info!(user = %user.id, username = %user.username, "User deleted");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// 409 when `CUBE_RBAC_ADMINS` or `CUBE_SYNC_USER` names `username`: the
+/// next start would create the user again.
+fn refuse_configured(rbac: &Rbac, username: &str, what: &str) -> Result<(), ApiError> {
+    let variable = if rbac.config.admins.iter().any(|a| a == username) {
+        "CUBE_RBAC_ADMINS"
+    } else if rbac.config.sync_user == username {
+        "CUBE_SYNC_USER"
+    } else {
+        return Ok(());
+    };
+    Err(ApiError::new(
+        StatusCode::CONFLICT,
+        format!("{username} is listed in {variable}: remove it from {variable} and restart, then {what}"),
+    ))
+}
+
 /// `CUBE_RBAC_ADMINS` and `CUBE_SYNC_USER` name users by username: renamed,
 /// the next start would create a new admin under the old name, and the sync
 /// routes would refuse the renamed user (and serve whoever takes the old

@@ -102,17 +102,32 @@ pub async fn create(
         .filter(|o| !o.disabled)
         .ok_or_else(|| ApiError::bad_request("The owner must be an existing, enabled user"))?;
 
+    let org = create_owned(&state, rbac, &name, request.slug.as_deref(), &owner.id, super::actor(&ctx)?).await?;
+    Ok((StatusCode::CREATED, Json(view(&org))))
+}
+
+/// A new organization owned by `owner` (a UUID), with its default roles.
+/// `slug` is derived from `name` when not given.
+pub(crate) async fn create_owned(
+    state: &AppState,
+    rbac: &Rbac,
+    name: &str,
+    slug: Option<&str>,
+    owner: &str,
+    actor: &str,
+) -> Result<Organization, ApiError> {
+    let explicit = slug;
     // An explicit slug that is taken is a 409. A derived one is recomputed
     // and retried when a concurrent create took it first.
-    if let Some(s) = &request.slug {
+    if let Some(s) = slug {
         validate_slug(s).map_err(ApiError::bad_request)?;
     }
-    let base = slugify(&name);
+    let base = slugify(name);
     let mut attempt = 0;
     let (tx, org) = loop {
         attempt += 1;
-        let slug = match &request.slug {
-            Some(s) => s.clone(),
+        let slug = match explicit {
+            Some(s) => s.to_string(),
             None => {
                 let used = rbac
                     .store
@@ -127,15 +142,15 @@ pub async fn create(
             .transaction()
             .await
             .map_err(|e| store_error(e, "Conflict"))?;
-        match tx.create_organization(&name, &slug, super::actor(&ctx)?).await {
+        match tx.create_organization(name, &slug, actor).await {
             Ok(org) => break (tx, org),
             Err(StoreError::Conflict(c))
-                if request.slug.is_none() && attempt < 5 && c.contains("organizations_slug") => {}
+                if explicit.is_none() && attempt < 5 && c.contains("organizations_slug") => {}
             Err(e) => return Err(store_error(e, "Conflict")),
         }
     };
     let roles = tx
-        .seed_default_roles(org.id, super::actor(&ctx)?)
+        .seed_default_roles(org.id, actor)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     let resource = organization_ref(org.id);
@@ -148,7 +163,7 @@ pub async fn create(
         Relationship {
             resource,
             relation: "owner",
-            subject: user_ref(&owner.id),
+            subject: user_ref(owner),
         },
     ];
     for role in &roles {
@@ -161,8 +176,8 @@ pub async fn create(
         .map_err(authz_error)?;
     tx.commit().await.map_err(|e| store_error(e, "Conflict"))?;
     // Its folder is owned from now on.
-    crate::rbac::ownership::refresh_after_commit(&state).await;
-    Ok((StatusCode::CREATED, Json(view(&org))))
+    crate::rbac::ownership::refresh_after_commit(state).await;
+    Ok(org)
 }
 
 /// → `{organizations: [...]}`: those the caller can view, plus `total` when
