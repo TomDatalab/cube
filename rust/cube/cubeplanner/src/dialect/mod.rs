@@ -130,7 +130,7 @@ pub enum Dialect {
 /// The REST catalog's connectors (cubedriver's `files::rest`): all DuckDB.
 pub const REST_DB_TYPES: &[&str] = &include!("../../../rest_db_types.in");
 
-pub const DB_TYPE_DIALECTS: [(&str, Dialect); 75] = [
+pub const DB_TYPE_DIALECTS: [(&str, Dialect); 76] = [
     ("postgres", Dialect::Postgres),
     ("redshift", Dialect::Redshift),
     ("mysql", Dialect::MySql),
@@ -185,6 +185,7 @@ pub const DB_TYPE_DIALECTS: [(&str, Dialect); 75] = [
     ("sharepoint", Dialect::DuckDb),
     ("sharepointfolders", Dialect::DuckDb),
     ("kaggle", Dialect::DuckDb),
+    ("gem", Dialect::DuckDb),
     ("huggingface", Dialect::DuckDb),
     // ERP data read into NDJSON files, read by DuckDB.
     ("sap_s4hana", Dialect::DuckDb),

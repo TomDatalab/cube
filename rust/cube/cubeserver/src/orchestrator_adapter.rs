@@ -263,7 +263,9 @@ fn make_driver(env: Arc<dyn EnvSource>, data_source: &str) -> Result<Arc<dyn Dri
         return Ok(Arc::new(driver));
     }
 
-    let driver: Arc<dyn Driver> = DriverBuilder::create(&db_type, config)
+    // The connector's own settings come from what RBAC declares too (the
+    // process environment no longer holds them), falling back to the process.
+    let driver: Arc<dyn Driver> = DriverBuilder::create_with_env(&db_type, config, env.as_ref())
         .map_err(|e| OrchError::Driver(e.to_string()))?;
 
     Ok(driver)
@@ -681,6 +683,34 @@ mod federated_tests {
         )]
         .into();
         declared(&config, HashMap::new(), &federated, true)
+    }
+
+    /// A connector's own settings (`CUBEJS_DB_GEM_*`), which RBAC holds and the
+    /// process environment does not, reach its driver.
+    #[test]
+    fn a_connector_reads_its_own_settings_from_what_rbac_declares() {
+        let env = Env::new().with("CUBEJS_DB_TYPE", "sqlite").with("CUBEJS_DB_NAME", ":memory:");
+        let mut config = CubeConfig::from_env_with(&env).unwrap();
+        let mut ds = config.data_sources.shift_remove("default").unwrap();
+        ds.name = "gem_x".to_string();
+        ds.db_type = "gem".to_string();
+        config.data_sources.insert("gem_x".to_string(), ds);
+        let use_case = "x".repeat(120);
+        let extra: HashMap<String, String> = [
+            ("CUBEJS_DB_GEM_NAME", "Ada"),
+            ("CUBEJS_DB_GEM_EMAIL", "ada@example.org"),
+            ("CUBEJS_DB_GEM_ORGANIZATION", "example"),
+            ("CUBEJS_DB_GEM_SECTOR", "Other"),
+            ("CUBEJS_DB_GEM_COUNTRY", "Brazil"),
+            ("CUBEJS_DB_GEM_USE_CASE", use_case.as_str()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (key_by_data_source(k, "gem_x"), v.to_string()))
+        .collect();
+        let env: Arc<dyn EnvSource> = Arc::new(Over(declared(&config, extra, &BTreeMap::new(), true)));
+        if let Err(e) = make_driver(env, "gem_x") {
+            panic!("{e}");
+        }
     }
 
     #[test]

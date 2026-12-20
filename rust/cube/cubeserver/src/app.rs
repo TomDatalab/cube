@@ -330,6 +330,11 @@ pub fn build_app(state: AppState) -> Router {
             &format!("{base}/v1/connectors"),
             get(handlers::connectors::list),
         )
+        // A tile of a public map layer whose server a browser cannot read (no CORS).
+        .route(
+            &format!("{base}/v1/map-layers/:key"),
+            get(handlers::map_layers::tile),
+        )
         .route(
             &format!("{base}/v1/load"),
             get(handlers::query::load_get).post(handlers::query::load_post),

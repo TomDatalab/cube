@@ -721,6 +721,98 @@ mod cloud {
         assert_eq!(tables(&driver, "kaggle").await, ["wine_reviews_wine"]);
         assert_eq!(count(&driver, "kaggle.wine_reviews_wine").await, 2);
     }
+
+    const GEM_USE: &str = "I'm need using this data to apply in one open source academic project, the main objective is monitoring oil instalations";
+
+    fn gem_env(endpoint: &str, cache: &std::path::Path, use_case: &str) -> HashMap<String, String> {
+        env(&[
+            ("CUBEJS_DB_TYPE", "gem"),
+            ("CUBEJS_DB_GEM_NAME", "Ada Lovelace"),
+            ("CUBEJS_DB_GEM_EMAIL", "ada@example.org"),
+            ("CUBEJS_DB_GEM_ORGANIZATION", "example"),
+            ("CUBEJS_DB_GEM_SECTOR", "Academic/Research"),
+            ("CUBEJS_DB_GEM_COUNTRY", "United States"),
+            ("CUBEJS_DB_GEM_USE_CASE", use_case),
+            ("CUBEJS_DB_GEM_API_URL", endpoint),
+            ("CUBEJS_DB_GEM_KEY", "pub-key"),
+            ("CUBEJS_API_CACHE_DIR", &cache.display().to_string()),
+        ])
+    }
+
+    #[tokio::test]
+    async fn gem_fills_in_the_download_form_once_and_reads_the_tracker_workbook() {
+        let book = scratch("gem-book").join("goget.xlsx");
+        write_xlsx(&book, &[
+            ("About", vec![vec!["note"], vec!["CC BY 4.0"]]),
+            ("Field-level main data", vec![vec!["Unit ID", "Latitude", "Longitude"], vec!["F1", "-22.5", "-40.1"], vec!["F2", "-23.0", "-41.2"]]),
+        ]);
+        let xlsx = std::fs::read(&book).unwrap();
+        let forms = Arc::new(StdMutex::new(Vec::<serde_json::Value>::new()));
+        let seen = forms.clone();
+        let server = MockServer::start(move |r| {
+            let endpoint = format!("http://{}", r.header("host").unwrap_or_default());
+            match (r.method.as_str(), path_of(r)) {
+                ("POST", "/rest/v1/rpc/mint_submission") => {
+                    if r.header("apikey") != Some("pub-key") {
+                        return MockResponse::json(401, "application/json", json!({"message": "no key"}));
+                    }
+                    seen.lock().unwrap().push(serde_json::from_slice(&r.body).unwrap());
+                    ok_json(json!({"mode": "slugs", "submission_id": "s1", "capability_token": "cap"}))
+                }
+                ("POST", "/functions/v1/presign") if r.header("authorization") == Some("Bearer cap") => ok_json(json!({"urls": [
+                    {"slug": "oil-gas-extraction-tracker", "filename": "Global-Oil-and-Gas-Extraction-Tracker-March-2026.xlsx", "url": format!("{endpoint}/files/goget.xlsx?sig=1")},
+                ]})),
+                ("GET", "/files/goget.xlsx") => bytes(xlsx.clone()),
+                (_, other) => MockResponse::json(404, "application/json", json!({"message": other})),
+            }
+        })
+        .await;
+        let cache = scratch("gem-cache");
+        let env = gem_env(&server.endpoint, &cache, GEM_USE);
+        let cfg = DriverConfig::from_env_source(&env, None, false).unwrap();
+        let remote = super::super::gem::GemRemote::new(super::super::gem::GemConfig::from_env_source(&cfg, &env).unwrap());
+        let driver = build(&env, "gem", Layout::Files, remote);
+        // Named by the tracker, not by its release, so a model outlives the next release.
+        assert_eq!(tables(&driver, "gem").await, ["oil_gas_extraction_tracker_about", "oil_gas_extraction_tracker_field_level_main_data"]);
+        assert_eq!(count(&driver, "gem.oil_gas_extraction_tracker_field_level_main_data").await, 2);
+
+        // Another driver of the same connection lists from what the form gave.
+        let again = super::super::gem::GemRemote::new(super::super::gem::GemConfig::from_env_source(&cfg, &env).unwrap());
+        assert_eq!(again.list().await.unwrap()[0].modified.as_deref(), Some("Global-Oil-and-Gas-Extraction-Tracker-March-2026.xlsx"));
+
+        let forms = forms.lock().unwrap();
+        assert_eq!(forms.len(), 1, "the form is sent once");
+        let form = &forms[0];
+        assert_eq!(form["name"], "Ada Lovelace");
+        assert_eq!(form["email"], "ada@example.org");
+        assert_eq!(form["organization"], "example");
+        assert_eq!(form["sector"], "Academic / Research");
+        assert_eq!(form["country"], "United States");
+        assert_eq!(form["use_case"], GEM_USE);
+        assert_eq!(form["email_optin"], true);
+        assert_eq!(form["custom_fields"], json!({"inside_gas": "on"}));
+        assert_eq!(form["requested_slugs"], json!(["oil-gas-extraction-tracker"]));
+        assert_eq!(form["request_mode"], "slugs");
+        assert!(form["license_text"].as_str().unwrap().contains("CC BY 4.0"));
+    }
+
+    #[test]
+    fn gem_wants_the_whole_form() {
+        let cache = scratch("gem-cfg");
+        let short = gem_env("http://x", &cache, "monitoring");
+        let cfg = DriverConfig::from_env_source(&short, None, false).unwrap();
+        let err = super::super::gem::GemConfig::from_env_source(&cfg, &short).unwrap_err().to_string();
+        assert!(err.contains("100"), "{err}");
+        let mut odd = gem_env("http://x", &cache, GEM_USE);
+        odd.insert("CUBEJS_DB_GEM_SECTOR".into(), "Astrology".into());
+        let cfg = DriverConfig::from_env_source(&odd, None, false).unwrap();
+        let err = super::super::gem::GemConfig::from_env_source(&cfg, &odd).unwrap_err().to_string();
+        assert!(err.contains("Academic / Research"), "{err}");
+        let mut no_mail = gem_env("http://x", &cache, GEM_USE);
+        no_mail.remove("CUBEJS_DB_GEM_EMAIL");
+        let cfg = DriverConfig::from_env_source(&no_mail, None, false).unwrap();
+        assert!(super::super::gem::GemConfig::from_env_source(&cfg, &no_mail).is_err());
+    }
 }
 
 /// Against real servers (`cargo test -- --ignored live_`): an FTP server at

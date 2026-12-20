@@ -116,7 +116,7 @@ default = [
     "materialize", "minio", "mongobi", "mysqlauroraserverless", "oracle", "pinot",
     "federation", "prestodb", "questdb", "sqlite", "trino", "vertica", "ga4", "youtube",
     "searchconsole", "piwebapi", "meta", "metaads", "googleads", "linkedin", "tiktok", "gbp", "threads",
-    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "huggingface", "hana", "erp", "sybase", "teradata", "rest",
+    "whatsapp", "pinterest", "microsoftads", "azurestorage", "criteo", "excel", "ftp", "sftp", "gdrive", "msgraph", "kaggle", "gem", "huggingface", "hana", "erp", "sybase", "teradata", "rest",
 ]
 prestodb = []
 trino = ["prestodb"]
@@ -159,6 +159,7 @@ sftp = ["files", "dep:russh", "dep:russh-sftp"]
 gdrive = ["files"]
 msgraph = ["files"]
 kaggle = ["files"]
+gem = ["files"]
 huggingface = ["files"]
 hana = ["dep:hdbconnect_async"]
 # SAP S/4HANA and extractors (OData), Oracle ERP Cloud (REST), NetSuite (SuiteQL), Salesforce (SOQL)

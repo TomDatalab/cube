@@ -75,6 +75,8 @@ pub const KNOWN_DB_TYPES: &[&str] = &[
     "sharepoint",
     "sharepointfolders",
     "kaggle",
+    // Global Energy Monitor's trackers, each sheet a table (`files::gem`).
+    "gem",
     // Hugging Face datasets, each config and split a table
     // (`files::huggingface`).
     "huggingface",
@@ -235,6 +237,8 @@ pub const IMPLEMENTED_DB_TYPES: &[&str] = &[
     "sharepointfolders",
     #[cfg(feature = "kaggle")]
     "kaggle",
+    #[cfg(feature = "gem")]
+    "gem",
     #[cfg(feature = "huggingface")]
     "huggingface",
     #[cfg(feature = "erp")]
@@ -542,6 +546,11 @@ impl DriverFactory {
                 let remote = crate::files::kaggle::KaggleRemote::new(crate::files::kaggle::KaggleConfig::from_env_source(&config, env)?);
                 files_driver(config, remote, "kaggle", db_type, env)
             }
+            #[cfg(feature = "gem")]
+            "gem" => {
+                let remote = crate::files::gem::GemRemote::new(crate::files::gem::GemConfig::from_env_source(&config, env)?);
+                files_driver(config, remote, "gem", db_type, env)
+            }
             #[cfg(feature = "teradata")]
             "teradata" => Ok(Arc::new(crate::teradata::TeradataDriver::new(crate::teradata::TeradataConfig::from_env_source(config, env)?)?)),
             #[cfg(feature = "sybase")]
@@ -823,6 +832,7 @@ mod tests {
         ("sharepoint", "CUBEJS_DB_MS_TENANT_ID"),
         ("sharepointfolders", "CUBEJS_DB_MS_TENANT_ID"),
         ("kaggle", "CUBEJS_DB_KAGGLE_USERNAME"),
+        ("gem", "CUBEJS_DB_GEM_EMAIL"),
         ("huggingface", "CUBEJS_DB_HF_DATASETS"),
         ("hana", "CUBEJS_DB_HOST"),
         ("sybase", "CUBEJS_DB_HOST"),

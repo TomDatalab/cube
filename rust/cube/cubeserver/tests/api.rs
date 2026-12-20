@@ -682,3 +682,20 @@ async fn metrics_record_every_request_their_own_included() {
     // The Server Monitor's own polling counts like any other request.
     assert!(full || routes.contains(&"/cube-system/v1/metrics"), "{routes:?}");
 }
+
+#[tokio::test]
+async fn map_layer_tiles_need_a_token_a_listed_layer_and_a_box() {
+    let a = || app(Arc::new(UnimplementedQueryService), Arc::new(AlwaysHealthy));
+    let bbox = "bbox=-5009377,-2504688,-3757032,-1252344";
+
+    let (status, _) = call(a(), get(&format!("/cube/v1/map-layers/wind?{bbox}"), None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(a(), get(&format!("/cube/v1/map-layers/elsewhere?{bbox}"), Some("valid"))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, body) = call(a(), get("/cube/v1/map-layers/wind?bbox=1,2,3", Some("valid"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = call(a(), get("/cube/v1/map-layers/wind", Some("valid"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}

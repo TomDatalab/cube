@@ -33,6 +33,8 @@ pub mod gdrive;
 pub mod msgraph;
 #[cfg(feature = "kaggle")]
 pub mod kaggle;
+#[cfg(feature = "gem")]
+pub mod gem;
 #[cfg(feature = "huggingface")]
 pub mod huggingface;
 #[cfg(feature = "erp")]
