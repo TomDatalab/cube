@@ -169,6 +169,9 @@ export const SECTIONS: Section[] = [
       { method: 'DELETE', path: '/v1/data-sources/:name', summary: 'Delete a data source', who: 'data_sources scope, platform admin' },
       { method: 'GET', path: '/v1/connectors', summary: 'The database types this server can connect to', who: 'meta scope' },
       {
+        method: 'GET', path: '/v1/map-layers/:key', summary: 'A 256px PNG of a public map layer whose server a browser cannot read (ANEEL: wind, solar, power-plants, transmission), for a Web Mercator box', who: 'any signed-in user', query: '?bbox=-5009377,-2504688,-3757032,-1252344',
+      },
+      {
         method: 'POST', path: '/v1/execute', summary: 'Run a statement on a connection (DDL, tables, views...)', who: 'execute scope, workspace owner', body: { connection: 'default', query: 'SELECT 1' },
       },
       {

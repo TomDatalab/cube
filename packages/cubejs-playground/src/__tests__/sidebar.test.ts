@@ -107,7 +107,7 @@ describe('Sidebar', () => {
     expect(explorer()?.textContent).toBe('Data Explorer');
     expect(explorer()?.getAttribute('aria-expanded')).toBe('false');
     act(() => explorer()!.click());
-    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/playground', '/explorer/playground/sql', '/explorer/dashboards', '/explorer/forms']);
+    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href'))).toEqual(['/explorer/dashboards', '/explorer/forms', '/explorer/playground', '/explorer/playground/sql']);
   });
 
   const storage = () => host.querySelector('[data-testid="nav-group-storage"]') as HTMLButtonElement | null;

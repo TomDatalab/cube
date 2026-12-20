@@ -92,12 +92,12 @@ export const NAV_PAGES: NavPage[] = [
     icon: <CompassOutlined />,
     section: 'explorer',
     children: [
+      { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
+      { path: '/explorer/forms', label: 'Forms', icon: <FormOutlined /> },
       // the cubes and, beside each connection, its SQL runner
       { path: '/explorer/playground', label: 'Playground', icon: <CaretRightOutlined /> },
       // SELECTs on any connection of the organization, saved as they are written
       { path: '/explorer/playground/sql', label: 'SQL Runner', icon: <ConsoleSqlOutlined /> },
-      { path: '/explorer/dashboards', label: 'Dashboards', icon: <LayoutOutlined /> },
-      { path: '/explorer/forms', label: 'Forms', icon: <FormOutlined /> },
     ],
   },
   {

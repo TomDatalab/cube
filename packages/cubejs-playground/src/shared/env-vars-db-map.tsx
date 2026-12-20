@@ -30,6 +30,7 @@ import logoGsheets from '../img/db/gsheets.svg';
 import logoOnedrive from '../img/db/onedrive.svg';
 import logoSharepoint from '../img/db/sharepoint.svg';
 import logoKaggle from '../img/db/kaggle.svg';
+import logoGem from '../img/db/gem.svg';
 import logoHuggingface from '../img/db/huggingface.svg';
 import logoTeradata from '../img/db/teradata.svg';
 import logoSap from '../img/db/sap.svg';
@@ -477,6 +478,32 @@ The files of Kaggle datasets, each a table (<code>dataset_file</code>). Use the 
       { env: 'CUBEJS_DB_KAGGLE_USERNAME', title: 'Username' },
       { env: 'CUBEJS_DB_KAGGLE_KEY', title: 'API key' },
       { env: 'CUBEJS_DB_KAGGLE_DATASETS', title: 'Datasets (owner/dataset or URLs, comma-separated)' },
+    ],
+  },
+  {
+    databases: [
+      {
+        title: 'Global Energy Monitor',
+        driver: 'gem',
+        logo: logoGem,
+        instructions: `
+The workbooks of Global Energy Monitor's trackers (CC BY 4.0, credit "Global Energy Monitor"), each sheet a table
+(<code>oil_gas_extraction_tracker_field_level_main_data</code>): oil and gas fields with their location, onshore or offshore,
+status, operator and production. The server fills in GEM's download form with these answers (once a week, for new releases)
+and downloads the files. Sector: Academic / Research, Civil Society / NGO, Financial / Investor, Government, Industry,
+Journalism / Media or Other.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_GEM_NAME', title: 'Full name' },
+      { env: 'CUBEJS_DB_GEM_EMAIL', title: 'E-mail address' },
+      { env: 'CUBEJS_DB_GEM_ORGANIZATION', title: 'Organization' },
+      { env: 'CUBEJS_DB_GEM_SECTOR', title: 'Sector' },
+      { env: 'CUBEJS_DB_GEM_COUNTRY', title: 'Country' },
+      { env: 'CUBEJS_DB_GEM_USE_CASE', title: 'How do you plan to use the data? (100 characters at least)' },
+      { env: 'CUBEJS_DB_GEM_TRACKERS', title: 'Trackers (oil-gas-extraction-tracker by default, comma-separated)' },
+      { env: 'CUBEJS_DB_GEM_EMAIL_UPDATES', title: 'E-mail updates and newsletter (true by default)' },
     ],
   },
   {

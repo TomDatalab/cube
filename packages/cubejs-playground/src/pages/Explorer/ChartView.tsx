@@ -413,7 +413,11 @@ function Sunburst({ data, half, tooltip }: { data: ReturnType<typeof sunburstRin
 }
 
 // `load` runs another query in the chart's workspace (a point map's route layer).
-type Props = { chart: ChartSpec; rows: Row[]; look: Lookup; syncId?: string; load?: (query: Record<string, any>) => Promise<Row[]> };
+// `onFormat` changes the chart's format from the visual itself (a map's layers), where it can change.
+type Props = {
+  chart: ChartSpec; rows: Row[]; look: Lookup; syncId?: string; load?: (query: Record<string, any>) => Promise<Row[]>;
+  onFormat?: (patch: Partial<ChartFormat>) => void;
+};
 
 const legendLayout = (position: ChartFormat['legend']) => (position === 'right'
   ? { layout: 'vertical' as const, align: 'right' as const, verticalAlign: 'middle' as const }
@@ -427,7 +431,7 @@ export function ChartBody(props: Props) {
   if (props.chart.visual === 'filledMap' || props.chart.visual === 'pointMap') {
     return (
       <Suspense fallback={<div className="tw:flex tw:h-full tw:items-center tw:justify-center"><Spinner /></div>}>
-        <MapVisual chart={props.chart} rows={props.rows} look={props.look} load={props.load} />
+        <MapVisual chart={props.chart} rows={props.rows} look={props.look} load={props.load} onFormat={props.onFormat} />
       </Suspense>
     );
   }
@@ -1133,8 +1137,11 @@ function Gauge({
 
 /** A chart with its data: loading, its error, a hint while it asks nothing. */
 export function ChartView({
-  basePath, workspaceId, chart, cubes, syncId,
-}: { basePath: string; workspaceId: string; chart: ChartSpec; cubes: CubeMeta[] | null; syncId?: string }) {
+  basePath, workspaceId, chart, cubes, syncId, onFormat,
+}: {
+  basePath: string; workspaceId: string; chart: ChartSpec; cubes: CubeMeta[] | null; syncId?: string;
+  onFormat?: (patch: Partial<ChartFormat>) => void;
+}) {
   const {
     query, rows, error, loading, look,
   } = useChartRows(basePath, workspaceId, chart, cubes);
@@ -1170,7 +1177,7 @@ export function ChartView({
   } else if (!rows.length) {
     body = <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-xs">No data</div>;
   } else {
-    body = seen ? <ChartBody chart={chart} rows={rows} look={look} syncId={syncId} load={load} /> : null;
+    body = seen ? <ChartBody chart={chart} rows={rows} look={look} syncId={syncId} load={load} onFormat={onFormat} /> : null;
   }
   return (
     <div ref={ref} className="tw:relative tw:h-full">

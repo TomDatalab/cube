@@ -20,6 +20,7 @@ import {
   EFFECT_SPEEDS, FILLS, Granularity, GRANULARITIES, IMAGE_FITS, TEXT_EFFECTS, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS,
   TEXT_SIZES, TONES, TREND_STYLES,
 } from './dashboards';
+import { BASEMAP_OPTIONS, MAP_OVERLAYS } from './basemaps';
 import { CubeMeta, Member } from './meta';
 import {
   joinKey, queryCubes, reachCount, slicerFields,
@@ -356,6 +357,36 @@ function Toggle({
       {label}
       <Switch checked={checked} disabled={disabled} onCheckedChange={onChange} data-testid={testid} />
     </label>
+  );
+}
+
+// The layers a map lays over its basemap, by group: on or off here, their
+// opacity set on the map (its layers button) and saved from there.
+function MapOverlayToggles({ value, disabled, onChange }: {
+  value: Record<string, number>; disabled?: boolean; onChange: (v: Record<string, number>) => void;
+}) {
+  const groups = [...new Set(MAP_OVERLAYS.map((o) => o.group))];
+  return (
+    <div data-testid="format-map-overlays">
+      {groups.map((g) => (
+        <div key={g} className="tw:pt-1">
+          <div className="tw:text-[11px] tw:font-medium tw:uppercase tw:tracking-wide tw:text-muted-foreground">{g}</div>
+          {MAP_OVERLAYS.filter((o) => o.group === g).map((o) => (
+            <Toggle
+              key={o.key}
+              label={o.label}
+              checked={o.key in value}
+              disabled={disabled}
+              onChange={(on) => {
+                const next = { ...value };
+                if (on) next[o.key] = o.opacity; else delete next[o.key];
+                onChange(next);
+              }}
+            />
+          ))}
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -949,7 +980,16 @@ function FormatPane({
       ) : null}
       {v === 'filledMap' || v === 'pointMap' ? (
         <Section title="Map">
-          <Choice label="Basemap" value={f.basemap} disabled={off} testid="format-basemap" options={[['map', 'Streets'], ['none', 'None (offline)']] as const} onChange={(x) => set({ basemap: x })} />
+          <Choice
+            label="Basemap"
+            value={f.basemap}
+            disabled={off}
+            testid="format-basemap"
+            options={BASEMAP_OPTIONS.map((b) => [b.key, b.label] as const)}
+            onChange={(x) => set({ basemap: x })}
+          />
+          <Toggle label="Layer switcher on the map" checked={f.mapLayerSwitch} disabled={off} onChange={(x) => set({ mapLayerSwitch: x })} />
+          <MapOverlayToggles value={f.mapOverlays} disabled={off} onChange={(x) => set({ mapOverlays: x })} />
           {v === 'filledMap' ? (
             <Choice label="Region" value={f.mapRegion} disabled={off} testid="format-map-region" options={[['auto', 'Automatic'], ['world', 'World'], ['brazil', 'Brazil']] as const} onChange={(x) => set({ mapRegion: x })} />
           ) : (

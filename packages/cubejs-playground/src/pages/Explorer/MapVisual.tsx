@@ -6,6 +6,7 @@ import {
   RefObject, useEffect, useId, useMemo, useRef, useState,
 } from 'react';
 import type { FeatureCollection, Point } from 'geojson';
+import type { RequestTransformFunction } from 'maplibre-gl';
 
 import {
   Map, MapClusterLayer, MapControls, MapGeoJSON, MapPopup, MapRoute, useMap,
@@ -21,6 +22,12 @@ import {
   boundsOf, Boundaries, filledFeatures, PointProps, pointFeatures, PopupField, routeLines,
 } from './maps';
 import type { Lookup } from './shape';
+import {
+  Basemap, BasemapProps, basemapStyle, MAP_OVERLAYS, MapOverlay, overlayTiles,
+} from './basemaps';
+import { usePlaygroundContext } from '../../hooks';
+import { authHeaders } from '../../shared/auth';
+import { MapLayerSwitcher, Overlay } from './MapLayerSwitcher';
 
 let boundaries: Promise<Boundaries> | null = null;
 /** The countries and Brazil's states, fetched once (a chunk of their own). */
@@ -68,6 +75,93 @@ function CollapsedAttribution() {
   return null;
 }
 
+/** A layer laid over the basemap (labels, a basemap blended in, ANEEL's or ANM's data), always under
+ * the map's own data: before the first layer drawn from GeoJSON, the source every data layer uses.
+ * Re-added after a basemap change; its opacity changes in place. */
+function RasterOverlay({ overlay, opacity, basePath }: { overlay: MapOverlay; opacity: number; basePath: string }) {
+  const { map, isLoaded } = useMap();
+  const id = `overlay-${overlay.key}`;
+  useEffect(() => {
+    if (!map || !isLoaded) return undefined;
+    if (!map.getSource(id)) {
+      map.addSource(id, {
+        type: 'raster',
+        tiles: overlayTiles(overlay, basePath),
+        tileSize: 256,
+        attribution: overlay.attribution,
+        maxzoom: overlay.maxzoom,
+        ...(overlay.minzoom ? { minzoom: overlay.minzoom } : {}),
+      });
+    }
+    const data = map.getStyle().layers.find((l: any) => l.source && (map.getSource(l.source) as any)?.type === 'geojson');
+    if (!map.getLayer(id)) map.addLayer({ id, type: 'raster', source: id, paint: { 'raster-opacity': opacity } }, data?.id);
+    return () => {
+      if (map.getLayer(id)) map.removeLayer(id);
+      if (map.getSource(id)) map.removeSource(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, isLoaded, id, overlay, basePath]);
+  useEffect(() => {
+    if (map?.getLayer(id)) map.setPaintProperty(id, 'raster-opacity', opacity);
+  }, [map, id, opacity]);
+  // A mark for the tests (MapLibre draws the tiles).
+  return <span hidden data-testid={`map-overlay-layer-${overlay.key}`} data-opacity={opacity} />;
+}
+
+const FIELD_DIMENSIONS = ['unit_name', 'latitude', 'longitude', 'location', 'status', 'operator', 'fuel_type', 'country'];
+
+/** A layer drawn from a cube of the model (GEM's oil and gas fields): its points, colored by
+ * offshore, onshore or unknown, with a tooltip. Read once per map. */
+function ModelOverlay({
+  overlay, opacity, load, palette, stroke, onTip,
+}: {
+  overlay: MapOverlay; opacity: number; load: NonNullable<MapVisualProps['load']>; palette: readonly string[]; stroke: string; onTip: (t: Tip) => void;
+}) {
+  const cube = overlay.cube!;
+  const [rows, setRows] = useState<Row[] | null>(null);
+  useEffect(() => {
+    let live = true;
+    const dimensions = FIELD_DIMENSIONS.map((d) => `${cube}.${d}`);
+    load({ dimensions, limit: 50000 }).then((r) => live && setRows(r), () => live && setRows([]));
+    return () => { live = false; };
+  }, [cube, load]);
+  const data = useMemo(() => {
+    const at = (r: Row, d: string) => r[`${cube}.${d}`];
+    const features: FeatureCollection<Point, PointProps>['features'] = [];
+    (rows ?? []).forEach((r) => {
+      const lat = Number(at(r, 'latitude'));
+      const lng = Number(at(r, 'longitude'));
+      if (at(r, 'latitude') == null || at(r, 'longitude') == null || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+      const where = String(at(r, 'location') ?? '');
+      const color = where === 'offshore' ? palette[0] : where === 'onshore' ? palette[1 % palette.length] : palette[2 % palette.length];
+      const text = [where, at(r, 'fuel_type'), at(r, 'status'), at(r, 'operator'), at(r, 'country')].filter((v) => v != null && v !== '').join(' · ');
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Point', coordinates: [lng, lat] },
+        properties: {
+          label: String(at(r, 'unit_name') ?? ''), group: '', color, radius: 5, size: null, text, index: -1, route: '', order: 0, mark: '', fields: [],
+        },
+      });
+    });
+    return { type: 'FeatureCollection' as const, features };
+  }, [rows, cube, palette]);
+  return (
+    <>
+      {data.features.length ? <Circles data={data} onTip={onTip} onPick={() => undefined} stroke={stroke} opacity={opacity} /> : null}
+      <span hidden data-testid={`map-overlay-layer-${overlay.key}`} data-points={data.features.length} data-opacity={opacity} />
+    </>
+  );
+}
+
+/** MapLibre's requests to this server's map layers carry the login, as every other call does. */
+function withLogin(basePath: string): RequestTransformFunction {
+  const prefix = `${basePath.replace(/\/$/, '')}/v1/map-layers/`;
+  return (url: string) => {
+    const path = url.startsWith('http') ? new URL(url).pathname : url;
+    return path.startsWith(prefix) ? { url, headers: authHeaders() as Record<string, string> } : { url };
+  };
+}
+
 /** Frames the map on a box once it is loaded, and again when the box changes. */
 function Frame({ bounds }: { bounds: [[number, number], [number, number]] | null }) {
   const { map, isLoaded } = useMap();
@@ -88,8 +182,8 @@ function Frame({ bounds }: { bounds: [[number, number], [number, number]] | null
 
 /** Circles sized and colored per point (MapLibre data-driven paint), with a hover tooltip. */
 function Circles({
-  data, onTip, onPick, stroke,
-}: { data: FeatureCollection<Point, PointProps>; onTip: (t: Tip) => void; onPick: (index: number) => void; stroke: string }) {
+  data, onTip, onPick, stroke, opacity = 0.8,
+}: { data: FeatureCollection<Point, PointProps>; onTip: (t: Tip) => void; onPick: (index: number) => void; stroke: string; opacity?: number }) {
   const { map, isLoaded } = useMap();
   const id = `points-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   useEffect(() => {
@@ -105,7 +199,7 @@ function Circles({
         'circle-radius': ['interpolate', ['linear'], ['zoom'],
           2, ['*', ['get', 'radius'], 0.33], 6, ['*', ['get', 'radius'], 0.66], 9, ['get', 'radius']],
         'circle-color': ['get', 'color'],
-        'circle-opacity': 0.8,
+        'circle-opacity': opacity,
         'circle-stroke-color': stroke,
         'circle-stroke-width': ['interpolate', ['linear'], ['zoom'], 3, 0, 7, 1],
       },
@@ -141,6 +235,9 @@ function Circles({
     const source: any = map?.getSource(id);
     source?.setData?.(data);
   }, [map, id, data]);
+  useEffect(() => {
+    if (map?.getLayer(id)) map.setPaintProperty(id, 'circle-opacity', opacity);
+  }, [map, id, opacity]);
   return null;
 }
 
@@ -252,11 +349,16 @@ function Markers({
   return null;
 }
 
-export type MapVisualProps = { chart: ChartSpec; rows: Row[]; look: Lookup; load?: (query: Record<string, any>) => Promise<Row[]> };
+export type MapVisualProps = {
+  chart: ChartSpec; rows: Row[]; look: Lookup; load?: (query: Record<string, any>) => Promise<Row[]>;
+  // Keeps the basemap and layers chosen on the map as the chart's; absent where it cannot change.
+  onFormat?: (patch: Partial<ChartSpec['format']>) => void;
+};
 
 export default function MapVisual({
-  chart, rows, look, load,
+  chart, rows, look, load, onFormat,
 }: MapVisualProps) {
+  const basePath = (usePlaygroundContext()?.basePath || '').replace(/\/$/, '');
   const { format } = chart;
   const surface = useThemeColor('--pg-surface');
   // Areas without data: the card's color, a step darker (light theme) or lighter (dark).
@@ -266,21 +368,112 @@ export default function MapVisual({
   const [tip, setTip] = useState<Tip>(null);
   const showTip = format.tooltip !== 'none' ? setTip : () => undefined;
   const box = useRef<HTMLDivElement>(null);
-  const mapStyle = format.basemap === 'none' ? { blank: true } : {};
+  // The basemap: the chart's, until whoever looks picks another on the map.
+  const [basemap, setBasemap] = useState<Basemap>(format.basemap);
+  useEffect(() => setBasemap(format.basemap), [format.basemap]);
+  const transformRequest = useMemo(() => withLogin(basePath), [basePath]);
+  const mapStyle = useMemo(() => ({ ...basemapStyle(basemap), transformRequest }), [basemap, transformRequest]);
+  // The layers on, at their opacity: the chart's, until whoever looks changes them.
+  const savedOverlays = JSON.stringify(format.mapOverlays);
+  const [rasterOn, setRasterOn] = useState<Record<string, number>>(format.mapOverlays);
+  useEffect(() => setRasterOn(format.mapOverlays), [savedOverlays]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The last opacity of a layer turned off, for when it comes back.
+  const lastOpacity = useRef<Record<string, number>>({});
+  // A layer of the model needs the map's queries.
+  const offered = MAP_OVERLAYS.filter((o) => !o.cube || load);
+  const rasters: Rasters = {
+    on: offered.filter((o) => o.key in rasterOn).map((o) => ({ overlay: o, opacity: rasterOn[o.key] })),
+    entries: offered.map((o) => ({
+      key: o.key, label: o.label, group: o.group, visible: o.key in rasterOn, opacity: rasterOn[o.key] ?? o.opacity,
+    })),
+    toggle: (key, visible) => setRasterOn((on) => {
+      const next = { ...on };
+      if (visible) {
+        next[key] = lastOpacity.current[key] ?? MAP_OVERLAYS.find((o) => o.key === key)!.opacity;
+      } else {
+        lastOpacity.current[key] = next[key];
+        delete next[key];
+      }
+      return next;
+    }),
+    opacity: (key, value) => setRasterOn((on) => (key in on ? { ...on, [key]: value } : on)),
+    basePath,
+    load,
+    palette,
+    stroke: surface,
+    onTip: showTip,
+  };
+  const switcher = format.mapLayerSwitch
+    ? {
+      basemap,
+      onBasemap: setBasemap,
+      onSave: onFormat ? () => onFormat({ basemap, mapOverlays: rasterOn }) : undefined,
+    }
+    : null;
 
   if (chart.visual === 'filledMap') {
-    return <FilledMap chart={chart} rows={rows} look={look} base={palette[0]} empty={empty} stroke={surface} mapStyle={mapStyle} tip={tip} onTip={showTip} box={box} />;
+    return <FilledMap chart={chart} rows={rows} look={look} base={palette[0]} empty={empty} stroke={surface} mapStyle={mapStyle} switcher={switcher} rasters={rasters} tip={tip} onTip={showTip} box={box} />;
   }
 
-  return <PointMap chart={chart} rows={rows} look={look} palette={palette} surface={surface} mapStyle={mapStyle} tip={tip} onTip={showTip} box={box} load={load} />;
+  return <PointMap chart={chart} rows={rows} look={look} palette={palette} surface={surface} mapStyle={mapStyle} switcher={switcher} rasters={rasters} tip={tip} onTip={showTip} box={box} load={load} />;
+}
+
+type Switcher = { basemap: Basemap; onBasemap: (b: Basemap) => void; onSave?: () => void } | null;
+type Rasters = {
+  on: { overlay: MapOverlay; opacity: number }[];
+  entries: Overlay[];
+  toggle: (key: string, visible: boolean) => void;
+  opacity: (key: string, value: number) => void;
+  basePath: string;
+  load?: MapVisualProps['load'];
+  palette: readonly string[];
+  stroke: string;
+  onTip: (t: Tip) => void;
+};
+
+/** The layers laid over the basemap, in the catalog's order (later ones above). */
+function Rasters({ rasters }: { rasters: Rasters }) {
+  return (
+    <>
+      {rasters.on.map(({ overlay, opacity }) => (overlay.cube
+        ? (rasters.load ? <ModelOverlay key={overlay.key} overlay={overlay} opacity={opacity} load={rasters.load} palette={rasters.palette} stroke={rasters.stroke} onTip={rasters.onTip} /> : null)
+        : <RasterOverlay key={overlay.key} overlay={overlay} opacity={opacity} basePath={rasters.basePath} />))}
+    </>
+  );
+}
+
+/** The layers button, over the map's top right corner, under its zoom buttons: the map's data
+ * layers, then what can lie over the basemap. */
+function LayersButton({
+  switcher, rasters, overlays = [], onOverlay = () => undefined,
+}: {
+  switcher: Switcher; rasters: Rasters; overlays?: Overlay[]; onOverlay?: (key: string, visible: boolean) => void;
+}) {
+  if (!switcher) return null;
+  const isRaster = (key: string) => rasters.entries.some((e) => e.key === key);
+  return (
+    <div className="tw:absolute tw:right-2.5 tw:top-[92px] tw:z-10">
+      <MapLayerSwitcher
+        basemap={switcher.basemap}
+        onBasemap={switcher.onBasemap}
+        overlays={[...overlays, ...rasters.entries]}
+        onOverlay={(key, visible) => (isRaster(key) ? rasters.toggle(key, visible) : onOverlay(key, visible))}
+        onOpacity={rasters.opacity}
+        onSave={switcher.onSave}
+      />
+    </div>
+  );
 }
 
 function PointMap({
-  chart, rows, look, palette, surface, mapStyle, tip, onTip, box, load,
+  chart, rows, look, palette, surface, mapStyle, switcher, rasters, tip, onTip, box, load,
 }: MapVisualProps & {
-  palette: readonly string[]; surface: string; mapStyle: { blank?: boolean }; tip: Tip; onTip: (t: Tip) => void; box: RefObject<HTMLDivElement>;
+  palette: readonly string[]; surface: string; mapStyle: BasemapProps & { transformRequest?: RequestTransformFunction }; switcher: Switcher; rasters: Rasters; tip: Tip; onTip: (t: Tip) => void; box: RefObject<HTMLDivElement>;
 }) {
   const { format } = chart;
+  // The data layers hidden from the layers button.
+  const [hidden, setHidden] = useState<Set<string>>(() => new Set());
+  const shows = (key: string) => !hidden.has(key);
   const [popup, setPopup] = useState<Popup>(null);
   const [hovered, setHovered] = useState<string | null>(null);
   const { features, groups } = useMemo(() => pointFeatures(rows, chart, look, palette, format.bubbleMax), [rows, chart, look, palette, format.bubbleMax]);
@@ -314,7 +507,19 @@ function PointMap({
     () => ({ ...features, features: features.features.filter((f) => !f.properties.mark) }),
     [features],
   );
-  const showPoints = format.mapDraw !== 'routes' || !lines.length;
+  const drawsPoints = format.mapDraw !== 'routes' || !lines.length;
+  const showPoints = drawsPoints && shows('points');
+  const overlays: Overlay[] = [
+    ...(layerLines.length ? [{ key: 'layer', label: 'Route layer', visible: shows('layer') }] : []),
+    ...(lines.length ? [{ key: 'routes', label: 'Routes', visible: shows('routes') }] : []),
+    ...(drawsPoints && plain.features.length ? [{ key: 'points', label: format.clusters ? 'Clusters' : 'Points', visible: shows('points') }] : []),
+    ...(marked.length ? [{ key: 'markers', label: 'Markers', visible: shows('markers') }] : []),
+  ];
+  const toggle = (key: string, visible: boolean) => setHidden((h) => {
+    const next = new Set(h);
+    if (visible) next.delete(key); else next.add(key);
+    return next;
+  });
   const open = (index: number) => {
     if (!format.mapPopup) return;
     const f = features.features[index];
@@ -334,7 +539,8 @@ function PointMap({
         <MapControls position="top-right" />
         <CollapsedAttribution />
         <Frame bounds={boundsOf(features)} />
-        {layerLines.map((l) => (
+        <Rasters rasters={rasters} />
+        {(shows('layer') ? layerLines : []).map((l) => (
           <MapRoute
             key={`layer-${l.name}`}
             id={`layer-route-${l.name}`}
@@ -361,7 +567,7 @@ function PointMap({
             }}
           />
         ))}
-        {lines.map((l) => (
+        {(shows('routes') ? lines : []).map((l) => (
           <MapRoute
             key={l.name}
             id={`route-${l.name}`}
@@ -399,7 +605,7 @@ function PointMap({
         ) : (
           <Circles data={plain} onTip={onTip} onPick={open} stroke={surface} />
         )) : null}
-        {marked.length ? (
+        {marked.length && shows('markers') ? (
           <Markers
             data={markedData}
             onTip={onTip}
@@ -415,6 +621,7 @@ function PointMap({
           </MapPopup>
         ) : null}
       </Map>
+      <LayersButton switcher={switcher} rasters={rasters} overlays={overlays} onOverlay={toggle} />
       {hovered ? (
         <div className="tw:pointer-events-none tw:absolute tw:left-2 tw:top-2 tw:rounded-md tw:border tw:border-border tw:bg-popover/90 tw:px-2 tw:py-1 tw:text-xs tw:text-popover-foreground">{hovered}</div>
       ) : null}
@@ -437,10 +644,11 @@ function PointMap({
 }
 
 function FilledMap({
-  chart, rows, look, base, empty, stroke, mapStyle, tip, onTip, box,
+  chart, rows, look, base, empty, stroke, mapStyle, switcher, rasters, tip, onTip, box,
 }: MapVisualProps & {
-  base: string; empty: string; stroke: string; mapStyle: { blank?: boolean }; tip: Tip; onTip: (t: Tip) => void; box: RefObject<HTMLDivElement>;
+  base: string; empty: string; stroke: string; mapStyle: BasemapProps & { transformRequest?: RequestTransformFunction }; switcher: Switcher; rasters: Rasters; tip: Tip; onTip: (t: Tip) => void; box: RefObject<HTMLDivElement>;
 }) {
+  const [areasShown, setAreasShown] = useState(true);
   const [geo, setGeo] = useState<Boundaries | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
@@ -462,6 +670,8 @@ function FilledMap({
         {filled ? (
           <>
             <Frame bounds={'bounds' in view ? view.bounds : [[-150, -55], [170, 75]]} />
+            <Rasters rasters={rasters} />
+            {areasShown ? (
             <MapGeoJSON
               data={filled.features as any}
               fillPaint={{ 'fill-color': ['get', 'fill'], 'fill-opacity': 0.88 }}
@@ -474,9 +684,16 @@ function FilledMap({
                 } : null);
               }}
             />
+            ) : null}
           </>
         ) : null}
       </Map>
+      <LayersButton
+        switcher={switcher}
+        rasters={rasters}
+        overlays={filled ? [{ key: 'areas', label: 'Areas', visible: areasShown }] : []}
+        onOverlay={(_, visible) => setAreasShown(visible)}
+      />
       {filled?.unmatched.length ? (
         <div className="tw:absolute tw:bottom-2 tw:left-2 tw:max-w-[70%] tw:truncate tw:rounded-md tw:border tw:border-border tw:bg-popover/90 tw:px-2 tw:py-1 tw:text-xs tw:text-muted-foreground" title={filled.unmatched.join(', ')} data-testid="map-unmatched">
           {`Not on the map: ${filled.unmatched.slice(0, 5).join(', ')}${filled.unmatched.length > 5 ? ` and ${filled.unmatched.length - 5} more` : ''}`}

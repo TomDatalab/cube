@@ -36,7 +36,7 @@ export const CONNECTOR_CATEGORIES: ConnectorCategory[] = [
     title: 'Files & drives',
     drivers: [
       'excel', 'gsheets', 'gdrive', 'gdrivefolders', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders',
-      'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'kaggle', 'huggingface',
+      'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'kaggle', 'gem', 'huggingface',
     ],
   },
   {

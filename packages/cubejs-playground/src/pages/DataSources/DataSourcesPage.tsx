@@ -233,8 +233,9 @@ export function DataSourcesPage() {
   }, [rbac, basePath, dataSources, organizations]);
 
   const cubeCounts = useMemo(() => cubeCountByDataSource(metaGroups || []), [metaGroups]);
-  // Only what the top bar's scope shows: the connections released to the
-  // chosen workspace, or those of the chosen organization.
+  // Only what the top bar's scope shows: the connections of the chosen
+  // workspace's organization (those released to it marked), or those of the
+  // chosen organization.
   const scope = useScope(basePath);
   const [released, setReleased] = useState<{ workspace: string; names: string[] } | null>(null);
   const [scopeWorkspaceOrg, setScopeWorkspaceOrg] = useState<string | null>(null);
@@ -258,9 +259,14 @@ export function DataSourcesPage() {
   }, [rbac, api, scope.workspace, dataSources]);
   const shownSources = useMemo(() => {
     if (!rbac) return dataSources;
-    const names = released && released.workspace === scope.workspace ? released.names : null;
-    return scopeDataSources(dataSources, scope, names);
-  }, [rbac, dataSources, scope.workspace, scope.organizationId, released]); // eslint-disable-line react-hooks/exhaustive-deps
+    return scopeDataSources(dataSources, scope, scopeWorkspaceOrg);
+  }, [rbac, dataSources, scope.workspace, scope.organizationId, scopeWorkspaceOrg]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The names released to the chosen workspace (its queries and data model
+  // use only these), null without a workspace.
+  const releasedHere = useMemo(
+    () => (scope.workspace && released?.workspace === scope.workspace ? new Set(released.names) : null),
+    [scope.workspace, released],
+  );
   const shownOrganizations = useMemo(() => {
     if (!rbac) return organizations;
     return scopeOrganizations(organizations, scope, scopeWorkspaceOrg);
@@ -466,6 +472,11 @@ export function DataSourcesPage() {
           {rbac ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               {statusTag(ds)}
+              {releasedHere?.has(name) ? (
+                <Tooltip title="Released to the chosen workspace: its queries and data model use it">
+                  <Tag color="green" data-testid={`released-${name}`}>Released</Tag>
+                </Tooltip>
+              ) : null}
               {ds.id ? (
                 <Text
                   type="secondary"

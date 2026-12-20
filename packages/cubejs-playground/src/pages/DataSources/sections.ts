@@ -74,19 +74,17 @@ export function scopeOrganizations<T extends { id: string }>(list: T[], scope: S
   return list;
 }
 
-// The data sources the top bar's scope shows: a workspace's are the
-// connections released to it (`released`: their names; null while they
-// load, when none show rather than every one), an organization's
-// ("All workspaces") are its own; without a scope, all of them.
+// The data sources the top bar's scope shows: a workspace's are those of
+// its organization (`workspaceOrg`; none while it is not known, or when the
+// workspace is gone), as the SQL Runner and the forms reach them; an
+// organization's ("All workspaces") are its own; without a scope, all.
 export function scopeDataSources<T extends { name: string; organization?: { id: string } | null }>(
   list: T[],
   scope: Scope,
-  released: string[] | null,
+  workspaceOrg: string | null,
 ): T[] {
   if (scope.workspace) {
-    if (!released) return [];
-    const names = new Set(released);
-    return list.filter((d) => names.has(d.name));
+    return workspaceOrg ? list.filter((d) => d.organization?.id === workspaceOrg) : [];
   }
   if (scope.organizationId) {
     return list.filter((d) => d.organization?.id === scope.organizationId);

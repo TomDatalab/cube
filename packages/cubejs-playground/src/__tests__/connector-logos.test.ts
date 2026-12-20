@@ -11,7 +11,7 @@ const CONNECTORS = [
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
   'threads', 'whatsapp', 'pinterest', 'microsoftads', 'sofiadb', 's3', 'ozone', 'azurestorage', 'ceph', 'criteo',
-  'excel', 'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'gdrive', 'gdrivefolders', 'gsheets', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders', 'kaggle', 'huggingface', 'hana', 'sap_s4hana', 'sap_extractors', 'oracle_erp', 'netsuite', 'salesforce', 'sybase', 'sybaseiq', 'teradata', 'piwebapi', 'gcs',
+  'excel', 'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'gdrive', 'gdrivefolders', 'gsheets', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders', 'kaggle', 'gem', 'huggingface', 'hana', 'sap_s4hana', 'sap_extractors', 'oracle_erp', 'netsuite', 'salesforce', 'sybase', 'sybaseiq', 'teradata', 'piwebapi', 'gcs',
   ...REST_CONNECTORS.map((c) => c.id),
 ];
 
@@ -24,6 +24,15 @@ describe('connector logos', () => {
       const logo = mapped.get(driver) ?? CONNECTOR_LOGOS[driver]?.logo;
       expect(logo, driver).toBeTruthy();
     }
+  });
+
+  it('Global Energy Monitor asks for what its download form asks', () => {
+    const entry = envVarsDbMap.find((g: any) => g.databases.some((db: any) => db.driver === 'gem')) as any;
+    expect(entry.settings.map((x: any) => x.env)).toEqual([
+      'CUBEJS_DB_GEM_NAME', 'CUBEJS_DB_GEM_EMAIL', 'CUBEJS_DB_GEM_ORGANIZATION', 'CUBEJS_DB_GEM_SECTOR', 'CUBEJS_DB_GEM_COUNTRY',
+      'CUBEJS_DB_GEM_USE_CASE', 'CUBEJS_DB_GEM_TRACKERS', 'CUBEJS_DB_GEM_EMAIL_UPDATES',
+    ]);
+    expect(entry.databases[0].instructions).toContain('CC BY 4.0');
   });
 
   it('SofiaDB has the owl, and the storage forms ask for what each needs', () => {

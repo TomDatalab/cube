@@ -57,11 +57,11 @@ describe('scopeDataSources', () => {
     { name: 'default', organization: null },
   ];
 
-  it('keeps the connections released to the chosen workspace', () => {
-    expect(scopeDataSources(all, { workspace: 'w1', organizationId: null }, ['ops_ch']).map((d) => d.name)).toEqual(['ops_ch']);
+  it('keeps every connection of the chosen workspace\'s organization', () => {
+    expect(scopeDataSources(all, { workspace: 'w1', organizationId: null }, 'o1').map((d) => d.name)).toEqual(['sales_pg', 'ops_ch']);
   });
 
-  it('shows none while the workspace\'s connections load', () => {
+  it('shows none while the workspace\'s organization is not known, or when the workspace is gone', () => {
     expect(scopeDataSources(all, { workspace: 'w1', organizationId: null }, null)).toEqual([]);
   });
 

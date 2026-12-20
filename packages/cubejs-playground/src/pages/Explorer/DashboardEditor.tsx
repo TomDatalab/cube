@@ -434,7 +434,16 @@ export function DashboardEditor({
           {isFilter(chart.visual) ? <SlicerView chart={chart} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} /> : null}
           {isFilter(chart.visual) ? null : isElement(chart.visual)
             ? <ElementView chart={chart} readOnly={readOnly} onChange={updateChart} onError={(m) => notify.error(m)} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} />
-            : <ChartView basePath={basePath} workspaceId={dashboard.workspaceId} chart={chart} cubes={cubes} syncId={settings.sync ? `dash-${dashboard.id}` : undefined} />}
+            : (
+              <ChartView
+                basePath={basePath}
+                workspaceId={dashboard.workspaceId}
+                chart={chart}
+                cubes={cubes}
+                syncId={settings.sync ? `dash-${dashboard.id}` : undefined}
+                onFormat={readOnly ? undefined : (patch) => updateChart({ ...chart, format: { ...chart.format, ...patch } })}
+              />
+            )}
         </div>
         {/* With a filter selected, the other visuals can be dragged whole onto its "Applies to"
             (a click still selects; the toolbar stays above). The grid ignores the drag. */}

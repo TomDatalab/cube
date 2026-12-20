@@ -9,6 +9,7 @@ import {
   isElement, isFilter, PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
 } from './visuals';
 import { Source, parseSource } from './sources';
+import { parseOverlays } from './basemaps';
 
 export const OBJECT_TYPE = 'dashboard';
 export const SCHEMA = 2;
@@ -44,7 +45,10 @@ export const TREND_STYLES = ['area', 'line', 'bar'] as const;
 // XAxis `interval` (the Tick Interval example): what hides labels that do not fit, or every N+1-th.
 export const X_INTERVALS = ['preserveStart', 'preserveEnd', 'preserveStartEnd', 'equidistantPreserveStart', 'equidistantPreserveEnd', 0, 1, 2, 3] as const;
 export type XInterval = (typeof X_INTERVALS)[number];
-export const BASEMAPS = ['map', 'none'] as const;
+export const BASEMAPS = [
+  'map', 'light', 'lightNoLabels', 'dark', 'darkNoLabels', 'voyager', 'voyagerNoLabels',
+  'canvas', 'ocean', 'satellite', 'topo', 'none',
+] as const;
 export const MAP_REGIONS = ['auto', 'world', 'brazil'] as const;
 export const MAP_DRAWS = ['points', 'routes', 'both'] as const;
 
@@ -99,6 +103,10 @@ export type ChartFormat = {
   // Maps: the basemap (CARTO tiles, or none: no internet needed), what a filled map covers,
   // points grouped into clusters, and the largest bubble's radius (px).
   basemap: (typeof BASEMAPS)[number];
+  // A layers button on the map: its basemap and data layers, for whoever looks at it.
+  mapLayerSwitch: boolean;
+  // The layers laid over the basemap (see `MAP_OVERLAYS`), by key, at their opacity.
+  mapOverlays: Record<string, number>;
   mapRegion: (typeof MAP_REGIONS)[number];
   clusters: boolean;
   bubbleMax: number;
@@ -294,6 +302,8 @@ export const defaultFormat = (): ChartFormat => ({
   easing: 'ease-out',
   animateOnScroll: true,
   basemap: 'map',
+  mapLayerSwitch: true,
+  mapOverlays: {},
   mapRegion: 'auto',
   clusters: false,
   bubbleMax: 24,
@@ -458,6 +468,10 @@ export function parseFormat(raw: unknown, legacy?: Record<string, any>): ChartFo
     const v = f[key];
     const d = out[key];
     if (v === undefined) return;
+    if (key === 'mapOverlays') {
+      out[key] = parseOverlays(v);
+      return;
+    }
     const allowed = ONE_OF[key];
     if (allowed) {
       if (allowed.includes(v)) out[key] = v;
