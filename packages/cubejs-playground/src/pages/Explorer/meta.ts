@@ -10,7 +10,8 @@ export type Member = { name: string; title: string; type: string };
 export type CubeMeta = {
   name: string;
   title: string;
-  kind: 'cube' | 'view';
+  // 'source': a table or statement of a connection (sources.ts).
+  kind: 'cube' | 'view' | 'source';
   // The cubes joined to each other share it (dashboard filters reach across them).
   component?: number;
   measures: Member[];

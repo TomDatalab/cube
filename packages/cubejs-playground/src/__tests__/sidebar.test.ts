@@ -57,50 +57,45 @@ describe('Sidebar', () => {
 
   const group = () => host.querySelector('[data-testid="nav-group-admin"]') as HTMLButtonElement | null;
 
+  const engineering = () => host.querySelector('[data-testid="nav-group-data-engineering"]') as HTMLButtonElement | null;
+  const engineeringLinks = () => [...host.querySelectorAll('#nav-group-data-engineering a')].map((a) => a.getAttribute('title'));
+
   it('shows Data Model, and nothing of the admin, to an organization owner', () => {
     rbac = { enabled: true, isAdmin: false, canModel: true, session: { token: 't', user: { id: 'u' } } } as any;
     render();
+    act(() => engineering()!.click());
     expect(labels()).toContain('Data Model');
     expect(labels()).not.toContain('Data Source');
     expect(group()).toBeNull();
   });
 
-  it('lists every page, the Admin group under its divider, for a platform admin', () => {
+  it('lists every page for a platform admin, with no Administration section (it is in Settings)', () => {
     rbac = ADMIN;
     render();
 
-    expect(labels()).toEqual(['Server Monitor', 'Data Model', 'Data Source', 'API']);
-    expect(host.textContent).toContain('Administration');
-    expect(group()?.getAttribute('aria-expanded')).toBe('false');
+    expect(labels()).toEqual(['Server Monitor']);
+    expect(host.textContent).not.toContain('Administration');
+    expect(group()).toBeNull();
+    expect(host.querySelector('a[href^="/settings"]')).toBeNull();
+    expect(host.querySelector('a[href="/api"]')).toBeNull();
   });
 
-  it('opens the Admin group onto its six pages', () => {
+  it('puts Data Model and Data Source under the Data Engineering section, closed', () => {
     rbac = ADMIN;
     render();
 
-    act(() => group()!.click());
-
-    expect(group()?.getAttribute('aria-expanded')).toBe('true');
-    expect(labels().slice(4)).toEqual(['Organizations', 'Workspaces', 'Roles', 'Rules', 'Groups', 'Users']);
-    expect([...host.querySelectorAll('[role="group"] a')].map((a) => a.getAttribute('href')))
-      .toEqual(['/admin/organizations', '/admin/workspaces', '/admin/roles', '/admin/rules', '/admin/groups', '/admin/users']);
-
-    act(() => group()!.click());
-    expect(labels()).toHaveLength(4);
+    expect(engineering()?.textContent).toBe('Data Engineering');
+    expect(engineering()?.getAttribute('aria-expanded')).toBe('false');
+    act(() => engineering()!.click());
+    expect(engineeringLinks()).toEqual(['Data Source', 'Data Model']);
+    expect([...host.querySelectorAll('#nav-group-data-engineering a')].map((a) => a.getAttribute('href')))
+      .toEqual(['/data-sources', '/schema']);
   });
 
-  it('puts the admin pages right under the Administration divider, closed, with no Admin row', () => {
+  it('opens Data Engineering on a model page', () => {
     rbac = ADMIN;
-    render();
-
-    expect(group()?.textContent).toBe('Administration');
-    expect(group()?.getAttribute('aria-expanded')).toBe('false');
-    expect(host.querySelector('[title="Admin"]')).toBeNull();
-
-    act(() => group()!.click());
-    const pad = (el: Element | null) => getComputedStyle(el as Element).paddingLeft;
-    expect(pad(host.querySelector('[role="group"] a'))).toBe('23px');
-    expect(pad(host.querySelector('nav a[title="API"]'))).toBe('5px');
+    render('/schema/orders');
+    expect(engineering()?.getAttribute('aria-expanded')).toBe('true');
   });
 
   const explorer = () => host.querySelector('[data-testid="nav-group-explorer"]') as HTMLButtonElement | null;
@@ -166,28 +161,30 @@ describe('Sidebar', () => {
     expect(host.querySelector('[aria-current="page"]')?.getAttribute('title')).toBe('Dashboards');
   });
 
-  it('opens the group of the current page and marks the page', () => {
+  it('marks no sidebar page on the Settings pages', () => {
     rbac = ADMIN;
-    render('/admin/users');
+    render('/settings/users');
 
-    expect(group()?.getAttribute('aria-expanded')).toBe('true');
-    expect(host.querySelector('[aria-current="page"]')?.getAttribute('title')).toBe('Users');
+    expect(host.querySelector('[aria-current="page"]')).toBeNull();
   });
 
   it('hides the admin pages from other users', () => {
     rbac = USER;
     render();
 
-    expect(labels()).toEqual(['API']);
+    expect(labels()).toEqual([]);
     expect(host.textContent).not.toContain('Administration');
     expect(group()).toBeNull();
+    expect(engineering()).toBeNull();
   });
 
   it('has no Admin page without RBAC', () => {
     rbac = NO_RBAC;
     render();
 
-    expect(labels()).toEqual(['Server Monitor', 'Data Model', 'Data Source', 'API']);
+    expect(labels()).toEqual(['Server Monitor']);
+    act(() => engineering()!.click());
+    expect(engineeringLinks()).toEqual(['Data Source', 'Data Model']);
     expect(group()).toBeNull();
   });
 
@@ -223,15 +220,17 @@ describe('pageFor', () => {
     expect(pageFor('/schema/x')?.label).toBe('Data Model');
     expect(pageFor('/buildings')).toBeUndefined();
     expect(pageFor('/')).toBeUndefined();
-    expect(pageFor('/admin/workspaces')?.label).toBe('Workspaces');
+    expect(pageFor('/settings/workspaces')?.label).toBe('Workspaces');
   });
 
   it('gives the group and the page inside it', () => {
-    expect(pageTrail('/admin/users').map((p) => p.label)).toEqual(['Admin', 'Users']);
-    expect(pageTrail('/admin').map((p) => p.label)).toEqual(['Admin']);
+    expect(pageTrail('/settings/users').map((p) => p.label)).toEqual(['Settings', 'Users']);
+    expect(pageTrail('/settings').map((p) => p.label)).toEqual(['Settings']);
     expect(pageTrail('/explorer/playground').map((p) => p.label)).toEqual(['Data Explorer', 'Playground']);
     expect(pageTrail('/explorer/playground/sql/sofiadb').map((p) => p.label)).toEqual(['Data Explorer', 'SQL Runner']);
-    expect(pageTrail('/api').map((p) => p.label)).toEqual(['API']);
+    expect(pageTrail('/settings/api').map((p) => p.label)).toEqual(['Settings', 'API']);
+    expect(pageTrail('/schema/orders').map((p) => p.label)).toEqual(['Data Engineering', 'Data Model']);
+    expect(pageTrail('/data-sources').map((p) => p.label)).toEqual(['Data Engineering', 'Data Source']);
     expect(pageTrail('/dashboard').map((p) => p.label)).toEqual(['Server Monitor']);
     expect(pageTrail('/explorer/dashboards/abc').map((p) => p.label)).toEqual(['Data Explorer', 'Dashboards']);
     expect(pageTrail('/storage').map((p) => p.label)).toEqual(['Storage', 'Monitor']);

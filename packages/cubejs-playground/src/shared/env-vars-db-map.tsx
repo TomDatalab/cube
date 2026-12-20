@@ -36,6 +36,7 @@ import logoSap from '../img/db/sap.svg';
 import logoSalesforce from '../img/db/salesforce.svg';
 import logoGa4 from '../img/db/ga4.svg';
 import logoYoutube from '../img/db/youtube.svg';
+import logoPiwebapi from '../img/db/piwebapi.svg';
 import logoSearchconsole from '../img/db/searchconsole.svg';
 import logoMeta from '../img/db/meta.svg';
 import logoMetaads from '../img/db/metaads.svg';
@@ -47,6 +48,7 @@ import logoThreads from '../img/db/threads.svg';
 import logoWhatsapp from '../img/db/whatsapp.svg';
 import logoPinterest from '../img/db/pinterest.svg';
 import logoMicrosoftads from '../img/db/microsoftads.svg';
+import { connectorLogo, restConnectorGroups } from './rest-connectors';
 
 const BASE_SERVER = [
   { env: 'CUBEJS_DB_HOST', title: 'Hostname' },
@@ -693,8 +695,14 @@ tables. Give an access key, a SAS token in its place, or "cli" as the authentica
 Azure CLI login of the server's machine (Blob only, nothing stored).
 With a query connection (a ClickHouse one, such as SofiaDB) it also runs SELECTs on the account's
 files: azureBlobStorage('<container>', 'folder/*.parquet', 'Parquet') reads them with the
-connection's credential, and h5_ls('<container>', 'path/file.h5') lists what an HDF5 file holds
-(groups, datasets, shapes, types and attributes), read from its header only.
+connection's credential, blob_ls('<container>', 'folder/') lists the files under a folder at every level (path,
+size, last_modified; 1,000 at most), and h5_ls('<container>', 'path/file.h5') lists what an HDF5 file holds
+(groups, datasets, shapes, types and attributes), read from its header only. h5_sample('<container>',
+'path/file.h5', '/Acquisition/data', 5000, '2024-07-16 23:16:30', '2024-07-16 23:16:31') reads every n-th value of a
+dataset (the largest when the name is empty), between two UTC times when given, a row each with its sample,
+channel, value and time. h5_slice('<container>', 'path/file.h5', '/Acquisition/data', '12000:14000', '100:120')
+reads a slice as it is, without thinning: each axis start:end[:step], the samples also as two UTC times
+('2024-04-07 03:00:13 : 2024-04-07 03:00:14'); 15,000 values at most.
     `,
       },
     ],
@@ -1057,9 +1065,61 @@ secret and a refresh token of the channel owner, granted for <code>https://www.g
     ],
   },
   {
+    databases: [
+      {
+        title: 'AVEVA PI (PI Web API)',
+        driver: 'piwebapi',
+        logo: logoPiwebapi,
+        instructions: `
+Reads a PI Data Archive through PI Web API as tables of the <code>pi</code> schema: <code>points</code> (the tags the
+filters match, with their descriptor, type and units), <code>snapshot</code> (each tag's current value),
+<code>recorded</code> (the archived values) and <code>interpolated</code> (one value per interval). The first refresh
+reads the last days of history; later ones only what is new. Refreshed every 15 minutes.
+Authentication: <code>basic</code> (a domain user and password), <code>bearer</code> (an access token from AVEVA Identity
+or your identity provider) or <code>kerberos</code> (a keytab on the server's machine, its first principal; it needs
+/etc/krb5.conf for the domain). Tags are names or PI name filters, comma-separated (<code>SINUSOID, BA:*.1</code>); 500 tags at most.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_PI_URL', title: 'PI Web API URL (https://host/piwebapi)' },
+      { env: 'CUBEJS_DB_PI_AUTH', title: 'Authentication: basic, bearer or kerberos' },
+      { env: 'CUBEJS_DB_USER', title: 'User (basic: DOMAIN\\user)' },
+      { env: 'CUBEJS_DB_PASS', title: 'Password (basic)' },
+      { env: 'CUBEJS_DB_PI_TOKEN', title: 'Access token (bearer)' },
+      { env: 'CUBEJS_DB_PI_KEYTAB', title: 'Keytab path on the server (kerberos)' },
+      { env: 'CUBEJS_DB_PI_DATA_SERVER', title: 'Data Archive (empty: the first)' },
+      { env: 'CUBEJS_DB_PI_TAGS', title: 'Tags or name filters, comma-separated' },
+      { env: 'CUBEJS_DB_PI_DAYS', title: 'Days of history read the first time (7)' },
+      { env: 'CUBEJS_DB_PI_INTERVAL', title: 'Interpolation interval (1h)' },
+      { env: 'CUBEJS_DB_PI_VERIFY_TLS', title: 'Verify the TLS certificate (true/false)' },
+    ],
+  },
+  {
     databases: [{ title: 'Druid', driver: 'druid', logo: logoDruid }],
     settings: [{ env: 'CUBEJS_DB_URL', title: 'URL' }, ...BASE_CRED],
   },
+  {
+    databases: [
+      {
+        title: 'Google Cloud Storage',
+        driver: 'gcs',
+        logo: connectorLogo('gcs', '#4285F4', 'GCS'),
+        instructions: `
+Each folder of the bucket is a table, as with Amazon S3, through Cloud Storage's S3-compatible XML API: create an
+<b>HMAC key</b> (Cloud Storage → Settings → Interoperability) for a service account that can read the bucket.
+Leave the bucket empty to list every bucket of the project.
+    `,
+      },
+    ],
+    settings: [
+      { env: 'CUBEJS_DB_NAME', title: 'Bucket' },
+      { env: 'CUBEJS_DB_USER', title: 'HMAC access ID' },
+      { env: 'CUBEJS_DB_PASS', title: 'HMAC secret' },
+      { env: 'CUBEJS_DB_HOST', title: 'Endpoint (empty for https://storage.googleapis.com)' },
+    ],
+  },
+  ...restConnectorGroups(),
 ];
 
 export default envVarsDbMap;

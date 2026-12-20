@@ -36,11 +36,13 @@ import { authHeaders, ORGANIZATION_HEADER, onUnauthorized } from '../../shared/a
 import { cubeCountByDataSource, fetchMetaGroups, MetaGroup, mergeMetaGroups } from '../../shared/meta-groups';
 import { adminApi, Organization } from '../Admin/api';
 import envVarsDbMap from '../../shared/env-vars-db-map';
+import { byCategory } from '../../shared/connector-categories';
 import { playgroundKeyHeaders, setPlaygroundKey } from '../../shared/helpers';
 import Base64Upload from '../ConnectionWizard/components/Base64Upload';
 import { connectionLabel, DATA_SOURCE_DRAG_TYPE, deleteConfirmation } from './organizationDrop';
 import { OrganizationDropPanel } from './OrganizationDropPanel';
-import { dataSourceSections } from './sections';
+import { dataSourceSections, scopeDataSources, scopeOrganizations } from './sections';
+import { useScope } from '../../hooks/scope';
 import { Content, Header } from '../components/Ui';
 import { CONNECTOR_LOGOS } from '../../shared/connector-logos';
 import { isSecretSetting } from '../../shared/secret-setting';
@@ -231,9 +233,41 @@ export function DataSourcesPage() {
   }, [rbac, basePath, dataSources, organizations]);
 
   const cubeCounts = useMemo(() => cubeCountByDataSource(metaGroups || []), [metaGroups]);
+  // Only what the top bar's scope shows: the connections released to the
+  // chosen workspace, or those of the chosen organization.
+  const scope = useScope(basePath);
+  const [released, setReleased] = useState<{ workspace: string; names: string[] } | null>(null);
+  const [scopeWorkspaceOrg, setScopeWorkspaceOrg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!rbac || !scope.workspace) return undefined;
+    let live = true;
+    const ws = scope.workspace;
+    setScopeWorkspaceOrg(null);
+    Promise.all([
+      api.releasedConnections(ws).catch(() => [] as string[]),
+      api.workspace(ws).then((w) => w.organizationId ?? null).catch(() => null),
+    ]).then(([names, org]) => {
+      if (live) {
+        setReleased({ workspace: ws, names });
+        setScopeWorkspaceOrg(org);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [rbac, api, scope.workspace, dataSources]);
+  const shownSources = useMemo(() => {
+    if (!rbac) return dataSources;
+    const names = released && released.workspace === scope.workspace ? released.names : null;
+    return scopeDataSources(dataSources, scope, names);
+  }, [rbac, dataSources, scope.workspace, scope.organizationId, released]); // eslint-disable-line react-hooks/exhaustive-deps
+  const shownOrganizations = useMemo(() => {
+    if (!rbac) return organizations;
+    return scopeOrganizations(organizations, scope, scopeWorkspaceOrg);
+  }, [rbac, organizations, scope.workspace, scope.organizationId, scopeWorkspaceOrg]);
   const sections = useMemo(
-    () => dataSourceSections(dataSources, organizations, metaGroups),
-    [dataSources, organizations, metaGroups]
+    () => dataSourceSections(shownSources, shownOrganizations, metaGroups),
+    [shownSources, shownOrganizations, metaGroups]
   );
 
   useEffect(() => {
@@ -579,26 +613,31 @@ export function DataSourcesPage() {
     return (
       <>
         <Paragraph>Choose the database to connect to.</Paragraph>
-        <Row gutter={[16, 16]}>
-          {databases.map((db) => (
-            <Col key={db.driver} xs={24} sm={12} md={8} lg={6}>
-              <Card
-                hoverable
-                size="small"
-                data-testid={`data-source-db-${db.driver}`}
-                onClick={() => {
-                  setSelected(db);
-                  setFormTest({});
-                }}
-              >
-                <Space>
-                  <DatabaseLogo db={db} size={28} />
-                  <Text strong>{db.title}</Text>
-                </Space>
-              </Card>
-            </Col>
-          ))}
-        </Row>
+        {byCategory(databases).map(({ category, items }) => (
+          <section key={category.key} data-testid={`data-source-category-${category.key}`} style={{ marginBottom: 24 }}>
+            <Title level={5} style={{ marginBottom: 12 }}>{category.title}</Title>
+            <Row gutter={[16, 16]}>
+              {items.map((db) => (
+                <Col key={db.driver} xs={24} sm={12} md={8} lg={6}>
+                  <Card
+                    hoverable
+                    size="small"
+                    data-testid={`data-source-db-${db.driver}`}
+                    onClick={() => {
+                      setSelected(db);
+                      setFormTest({});
+                    }}
+                  >
+                    <Space>
+                      <DatabaseLogo db={db} size={28} />
+                      <Text strong>{db.title}</Text>
+                    </Space>
+                  </Card>
+                </Col>
+              ))}
+            </Row>
+          </section>
+        ))}
       </>
     );
   }

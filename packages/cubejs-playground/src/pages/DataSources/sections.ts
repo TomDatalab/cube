@@ -1,3 +1,4 @@
+import type { Scope } from '../../shared/scope';
 import type { MetaGroup } from '../../shared/meta-groups';
 import { PLATFORM_GROUP } from '../../shared/meta-groups';
 
@@ -17,8 +18,8 @@ export type DataSourceSection<T extends Owned> = {
 export const PLATFORM_SECTION = 'platform';
 
 // The data sources by owner, as the Data Model page splits the model:
-// Platform first, then every organization by name, those without data
-// sources too. A data source whose organization is not in `organizations`
+// every organization by name, those without data sources too (the ones
+// without an organization, Platform's, are not shown). A data source whose organization is not in `organizations`
 // (the list is still loading) gets a section of its own all the same.
 export function dataSourceSections<T extends Owned>(
   dataSources: T[],
@@ -51,10 +52,44 @@ export function dataSourceSections<T extends Owned>(
     errors: errorsOf(key),
   });
 
+  // Platform (the data sources without an organization: `default`) is not
+  // shown: only the organizations are.
   return [
-    section(PLATFORM_SECTION, 'Platform'),
     ...[...orgs.entries()]
       .sort((a, b) => a[1].localeCompare(b[1]))
       .map(([id, name]) => section(id, name)),
   ];
+}
+
+// The organizations the top bar's scope shows: the chosen workspace's
+// (`workspaceOrg`; none while it is not known, or when the workspace is gone),
+// the chosen organization, or all of them.
+export function scopeOrganizations<T extends { id: string }>(list: T[], scope: Scope, workspaceOrg: string | null): T[] {
+  if (scope.workspace) {
+    return workspaceOrg ? list.filter((o) => o.id === workspaceOrg) : [];
+  }
+  if (scope.organizationId) {
+    return list.filter((o) => o.id === scope.organizationId);
+  }
+  return list;
+}
+
+// The data sources the top bar's scope shows: a workspace's are the
+// connections released to it (`released`: their names; null while they
+// load, when none show rather than every one), an organization's
+// ("All workspaces") are its own; without a scope, all of them.
+export function scopeDataSources<T extends { name: string; organization?: { id: string } | null }>(
+  list: T[],
+  scope: Scope,
+  released: string[] | null,
+): T[] {
+  if (scope.workspace) {
+    if (!released) return [];
+    const names = new Set(released);
+    return list.filter((d) => names.has(d.name));
+  }
+  if (scope.organizationId) {
+    return list.filter((d) => d.organization?.id === scope.organizationId);
+  }
+  return list;
 }

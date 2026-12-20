@@ -13,6 +13,11 @@ const EXCEPTIONS: [string, string][] = [
   ['variables.ts', ''],
   // brand logo, not used in the UI chrome
   ['shared/icons/CubejsIcon.tsx', ''],
+  // connector logos: monograms on each brand's colour, the same in both themes
+  ['shared/rest-connectors.ts', ''],
+  ['shared/env-vars-db-map.tsx', "connectorLogo('gcs', '#4285F4', 'GCS')"],
+  // the sign-in providers' own marks on their buttons
+  ['pages/Login/providerIcons.tsx', ''],
   // chart series palettes, they read well on both backgrounds
   ['QueryBuilderV2/utils/chart-colors.ts', ''],
   // mapcn's map component, copied as its registry intends (MapLibre paint takes concrete colors)

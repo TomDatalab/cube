@@ -3,7 +3,7 @@
 // Anyone but a platform admin may run on every connection of their workspace's organization;
 // the statements they write are saved for them (`/v1/sql-queries`).
 
-import { authHeaders, onUnauthorized, workspaceHeaders } from '../../shared/auth';
+import { authHeaders, onUnauthorized, WORKSPACE_HEADER, workspaceHeaders } from '../../shared/auth';
 
 export const SQL_RUNNER_PATH = '/explorer/playground/sql';
 
@@ -65,12 +65,13 @@ export type SavedSqlQuery = {
 
 export type ApiError = Error & { status?: number };
 
-async function call<T>(url: string, init: RequestInit): Promise<T> {
+// `workspaceId`: the workspace to run in (a dashboard's), instead of the session's.
+async function call<T>(url: string, init: RequestInit, workspaceId?: string): Promise<T> {
   const response = await fetch(url, {
     ...init,
     headers: {
       ...authHeaders(),
-      ...workspaceHeaders(),
+      ...(workspaceId ? { [WORKSPACE_HEADER]: workspaceId } : workspaceHeaders()),
       ...(init.body ? { 'Content-Type': 'application/json' } : {}),
     },
   });
@@ -89,22 +90,22 @@ async function call<T>(url: string, init: RequestInit): Promise<T> {
 
 const url = (basePath: string, connection: string, tail: string) => `${basePath.replace(/\/$/, '')}/v1/connections/${encodeURIComponent(connection)}/${tail}`;
 
-export function fetchSqlTables(basePath: string, connection: string): Promise<SqlTables> {
-  return call(url(basePath, connection, 'sql-tables'), { method: 'GET' });
+export function fetchSqlTables(basePath: string, connection: string, workspaceId?: string): Promise<SqlTables> {
+  return call(url(basePath, connection, 'sql-tables'), { method: 'GET' }, workspaceId);
 }
 
-export function runSql(basePath: string, connection: string, sql: string, limit?: number): Promise<SqlResult> {
+export function runSql(basePath: string, connection: string, sql: string, limit?: number, workspaceId?: string): Promise<SqlResult> {
   return call(url(basePath, connection, 'sql'), {
     method: 'POST',
     body: JSON.stringify({ sql, limit }),
-  });
+  }, workspaceId);
 }
 
 const root = (basePath: string) => basePath.replace(/\/$/, '');
 
 // The connections the user may run a statement on.
-export function fetchSqlConnections(basePath: string): Promise<SqlConnections> {
-  return call(`${root(basePath)}/v1/sql-connections`, { method: 'GET' });
+export function fetchSqlConnections(basePath: string, workspaceId?: string): Promise<SqlConnections> {
+  return call(`${root(basePath)}/v1/sql-connections`, { method: 'GET' }, workspaceId);
 }
 
 export async function listSqlQueries(basePath: string, connection: string): Promise<SavedSqlQuery[]> {
@@ -156,14 +157,19 @@ function formatOf(name: string): string | null {
 }
 
 // An entry of an Azure Storage account (`container.folder/` or `container.file`):
-// a statement through azureBlobStorage (its files, or their rows when they are data
-// files of one format) or h5_ls (what an HDF5 file holds). A folder of folders gets
-// a commented template: reading it would list the whole tree below it.
+// a statement that runs as it is. A folder of data files of one format reads their
+// rows (azureBlobStorage); an HDF5 file shows what it holds (h5_ls); anything else
+// lists its files at every level (blob_ls, a quick listing on any tree).
 function azureStarter(table: SqlTable): string {
   const dot = table.table.indexOf('.');
   const container = chString(table.table.slice(0, dot));
   const entry = table.table.slice(dot + 1);
-  const listing = (glob: string) => `SELECT _path, _size\nFROM azureBlobStorage(${container}, ${chString(glob)}, 'One')\nLIMIT 100`;
+  const listing = (prefix: string) => [
+    'SELECT path, size, last_modified',
+    `FROM blob_ls(${container}, ${chString(prefix)})`,
+    'ORDER BY path',
+    'LIMIT 100',
+  ].join('\n');
   if (!entry.endsWith('/')) {
     if (/\.(h5|hdf5|he5)$/i.test(entry)) {
       return `SELECT path, kind, shape, dtype, attributes\nFROM h5_ls(${container}, ${chString(entry)})`;
@@ -174,26 +180,12 @@ function azureStarter(table: SqlTable): string {
       : listing(entry);
   }
   const files = table.columns.filter((c) => !c.endsWith('/'));
-  const folders = table.columns.filter((c) => c.endsWith('/'));
   const formats = new Set(files.map(formatOf));
   if (files.length && formats.size === 1 && !formats.has(null)) {
     const extension = /\.[^./]+$/.exec(files[0])?.[0] ?? '';
     return `SELECT *\nFROM azureBlobStorage(${container}, ${chString(`${entry}*${extension}`)}, '${[...formats][0]}')\nLIMIT 100`;
   }
-  if (!files.length && folders.length) {
-    // Reading a folder of folders lists everything below it: on a large tree that times out.
-    // A template instead, to narrow down to the files wanted.
-    const shown = folders.slice(0, 3).join(', ') + (folders.length > 3 ? ', …' : '');
-    return [
-      `-- ${entry} holds only folders (${shown}). Reading it lists every file below it,`,
-      '-- too slow on a large tree: name the files, for example:',
-      `-- SELECT _path, _size FROM azureBlobStorage(${container}, ${chString(`${entry}${folders[0]}<folder>/*.h5`)}, 'One') LIMIT 100`,
-      '-- and open an HDF5 file with:',
-      `-- SELECT * FROM h5_ls(${container}, ${chString(`${entry}${folders[0]}<path>.h5`)})`,
-      '',
-    ].join('\n');
-  }
-  return listing(`${entry}*`);
+  return listing(entry);
 }
 
 // A starting statement for a table: its columns, a few rows. On an Azure Storage

@@ -9,9 +9,7 @@ import {
   ConnectionWizardPage,
   SchemaPage,
   IndexPage,
-  ApiPage,
   DataSourcesPage,
-  AdminPage,
   DashboardPage,
   DashboardsPage,
   FormsPage,
@@ -25,6 +23,8 @@ import { OwnerOrAdmin } from './components/AdminOnly/OwnerOrAdmin';
 import { PLAYGROUND_PATH } from './shared/paths';
 import { SQL_RUNNER_PATH } from './pages/Explorer/sqlRunner';
 import { SqlRunnerPage } from './pages/Explorer/SqlRunnerPage';
+import { legacyAdminRedirect, SETTINGS_API_PATH, SETTINGS_PATH } from './pages/Admin/sections';
+import { SettingsPage } from './pages/Settings/SettingsPage';
 
 const history = createHashHistory();
 history.listen((location) => {
@@ -109,20 +109,29 @@ ReactDOM.render(
           render={() => <AdminOnly><ConnectionWizardPage history={history} /></AdminOnly>}
         />
         <Route
+          key="settings"
+          path={SETTINGS_PATH}
+          component={SettingsPage}
+        />
+        {/* Administration's old address, in saved links. */}
+        <Route
           key="admin"
           path="/admin"
-          render={() => <AdminOnly><AdminPage /></AdminOnly>}
+          render={({ location }) => (
+            <Redirect to={{ pathname: legacyAdminRedirect(location.pathname), search: location.search }} />
+          )}
         />
+        {/* The API reference moved into Settings. */}
         <Route
           key="api"
           path="/api"
-          component={ApiPage}
+          render={() => <Redirect to={SETTINGS_API_PATH} />}
         />
         {/* The page's old address, in saved links. */}
         <Route
           key="frontend-integrations"
           path="/frontend-integrations"
-          render={() => <Redirect to="/api" />}
+          render={() => <Redirect to={SETTINGS_API_PATH} />}
         />
       </App>
     </AppContextProvider>

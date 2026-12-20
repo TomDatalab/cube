@@ -5,7 +5,7 @@ import { Redirect, useHistory, useLocation } from 'react-router-dom';
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert';
 
 import { usePlaygroundContext, useRbac } from '../../hooks';
-import { Content, Header } from '../components/Ui';
+import { SettingsLayout } from '../Settings/SettingsLayout';
 import { adminApi } from './api';
 import { GroupsTab } from './GroupsTab';
 import { OrganizationsTab } from './OrganizationsTab';
@@ -17,8 +17,8 @@ import { WorkspacesTab } from './WorkspacesTab';
 
 // With RBAC on: organizations, workspaces (with their members and connection
 // releases), roles (what an organization's rules may grant), rules (named
-// roles in a workspace), groups (users placed in rules together) and users, each at its own /admin/<section> path, listed under
-// Admin in the sidebar, through the management API. A section loads when
+// roles in a workspace), groups (users placed in rules together) and users, each at its own /settings/<section> path, listed in
+// the page's own menu (the page opens from the gear of the top bar), through the management API. A section loads when
 // shown, so it sees what the others changed. Platform admins only
 // (`AdminOnly`).
 export function AdminPage() {
@@ -39,11 +39,7 @@ export function AdminPage() {
   const title = ADMIN_SECTIONS.find((s) => s.key === section)!.label;
 
   return (
-    <div className="tw:text-foreground">
-      <Header>
-        <h1 className="tw:text-3xl tw:font-semibold">{title}</h1>
-      </Header>
-      <Content className="tw:pb-8">
+    <SettingsLayout active={section} title={title}>
         {enabled ? (
           <>
             {section === 'organizations' ? (
@@ -81,7 +77,6 @@ export function AdminPage() {
             </AlertDescription>
           </Alert>
         )}
-      </Content>
-    </div>
+    </SettingsLayout>
   );
 }

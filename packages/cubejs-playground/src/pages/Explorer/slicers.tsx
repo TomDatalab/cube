@@ -14,7 +14,7 @@ import { cn } from '@/lib/utils';
 
 import { formatValue, Row } from '../Schema/preview';
 import { lookup } from './ChartView';
-import { loadQuery } from './load';
+import { useLoader } from './sourceLoad';
 import {
   ChartSpec, DATE_RANGES, DateRange, Selection,
 } from './dashboards';
@@ -34,6 +34,7 @@ const isEmpty = (s: Selection | undefined) => !s || !(
 /** A query's rows with the other filters applied, again whenever it or they change. */
 function useRows(basePath: string, workspaceId: string, query: Record<string, any> | null, except: string) {
   const { filtered } = useDashboardFilters();
+  const loader = useLoader(basePath, workspaceId);
   const key = JSON.stringify(query);
   const [state, setState] = useState<{ rows: Row[] | null; error: string | null }>({ rows: null, error: null });
   useEffect(() => {
@@ -42,13 +43,13 @@ function useRows(basePath: string, workspaceId: string, query: Record<string, an
       return undefined;
     }
     let live = true;
-    filtered(query, except, except).then((q) => loadQuery(basePath, workspaceId, q)).then(
+    filtered(query, except, except).then(loader).then(
       (rows) => live && setState({ rows, error: null }),
       (e) => live && setState({ rows: null, error: e?.message || 'The query failed' }),
     );
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [basePath, workspaceId, key, filtered]);
+  }, [loader, key, filtered]);
   return state;
 }
 

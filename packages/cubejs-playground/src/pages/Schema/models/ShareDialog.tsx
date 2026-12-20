@@ -5,6 +5,8 @@ import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
 } from '@/components/ui/dialog';
 
+import { adminPath } from '../../Admin/sections';
+
 export type ShareDialogProps = {
   open: boolean;
   onOpenChange(open: boolean): void;
@@ -33,7 +35,7 @@ export function ShareDialog({
             className="tw:self-start tw:px-0"
             onClick={() => {
               onOpenChange(false);
-              history.push('/admin/organizations');
+              history.push(adminPath('organizations'));
             }}
           >
             Manage owners

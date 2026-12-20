@@ -219,6 +219,22 @@ describe('the Admin page API client', () => {
     expect(JSON.parse(init.body)).toEqual({ workspaceId: 'w2' });
   });
 
+  it('deletes a user', async () => {
+    fetchMock.mockReturnValueOnce(answer(204, null));
+    await adminApi('/cube').deleteUser('u/1');
+
+    const { url, init } = lastCall();
+    expect(url).toBe('/cube/v1/users/u%2F1');
+    expect(init.method).toBe('DELETE');
+  });
+
+  it('names the connections released to a workspace', async () => {
+    fetchMock.mockReturnValueOnce(answer(200, { connections: [{ name: 'sales_pg' }, { name: 'ops' }] }));
+
+    expect(await adminApi('/cube').releasedConnections('w/1')).toEqual(['sales_pg', 'ops']);
+    expect(lastCall().url).toBe('/cube/v1/workspaces/w%2F1/connections');
+  });
+
   it('lists and adds rule members', async () => {
     fetchMock.mockReturnValueOnce(answer(200, { members: [{ user: 'ana' }, { user: 'bia' }] }));
 

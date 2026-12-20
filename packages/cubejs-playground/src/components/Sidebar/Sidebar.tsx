@@ -2,6 +2,7 @@ import {
   ApartmentOutlined,
   ApiOutlined,
   AppstoreOutlined,
+  BuildOutlined,
   CaretRightOutlined,
   CloudServerOutlined,
   CodeOutlined,
@@ -18,7 +19,7 @@ import {
   LineChartOutlined,
   NodeIndexOutlined,
   RightOutlined,
-  SafetyOutlined,
+  SettingOutlined,
   TeamOutlined,
   UsergroupAddOutlined,
 } from '@ant-design/icons';
@@ -28,7 +29,9 @@ import { Link, useHistory } from 'react-router-dom';
 import styled, { css } from 'styled-components';
 
 import { useRbac } from '../../hooks';
-import { ADMIN_SECTIONS, AdminSection, adminPath } from '../../pages/Admin/sections';
+import {
+  ADMIN_SECTIONS, AdminSection, adminPath, SETTINGS_API_PATH, SETTINGS_PATH,
+} from '../../pages/Admin/sections';
 
 // The bossa-arq-dashboard sidebar: 196px open, 64px collapsed.
 const OPEN = 196;
@@ -36,12 +39,12 @@ const COLLAPSED = 64;
 const STORAGE_KEY = 'playground:sidebar-collapsed';
 
 // The sidebar's sections: a divider standing in for a group's own row.
-export type Section = 'explorer' | 'storage' | 'admin';
+export type Section = 'engineering' | 'explorer' | 'storage';
 
 export const SECTION_LABELS: Record<Section, string> = {
+  engineering: 'Data Engineering',
   explorer: 'Data Explorer',
   storage: 'Storage',
-  admin: 'Administration',
 };
 
 export type NavPage = {
@@ -60,7 +63,7 @@ export type NavPage = {
 };
 
 // Typed by section, so a new Admin page cannot go without an icon.
-const ADMIN_ICONS: Record<AdminSection, ReactNode> = {
+export const ADMIN_ICONS: Record<AdminSection, ReactNode> = {
   organizations: <ApartmentOutlined />,
   workspaces: <AppstoreOutlined />,
   roles: <IdcardOutlined />,
@@ -71,9 +74,18 @@ const ADMIN_ICONS: Record<AdminSection, ReactNode> = {
 
 export const NAV_PAGES: NavPage[] = [
   { path: '/dashboard', label: 'Server Monitor', icon: <DashboardOutlined />, admin: true },
-  { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
-  { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
-  { path: '/api', label: 'API', icon: <CodeOutlined /> },
+  {
+    // Not a page: the section's key. Its pages have their own paths.
+    path: '/data-engineering',
+    label: 'Data Engineering',
+    icon: <BuildOutlined />,
+    section: 'engineering',
+    children: [
+      // The connections first: the model is built on them.
+      { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
+      { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
+    ],
+  },
   {
     path: '/explorer',
     label: 'Data Explorer',
@@ -98,26 +110,33 @@ export const NAV_PAGES: NavPage[] = [
       { path: '/storage/files', label: 'Files', icon: <FolderOpenOutlined /> },
     ],
   },
-  {
-    path: '/admin',
-    label: 'Admin',
-    icon: <SafetyOutlined />,
-    admin: true,
-    section: 'admin',
-    children: ADMIN_SECTIONS.map((s) => ({
+];
+
+// The Settings page: opened by the gear of the top bar, not listed in the
+// sidebar; its sections are in its own menu. Known here for the page title.
+export const SETTINGS_PAGE: NavPage = {
+  path: SETTINGS_PATH,
+  label: 'Settings',
+  icon: <SettingOutlined />,
+  children: [
+    ...ADMIN_SECTIONS.map((s) => ({
       path: adminPath(s.key),
       label: s.label,
       icon: ADMIN_ICONS[s.key],
+      admin: true,
     })),
-  },
-];
+    { path: SETTINGS_API_PATH, label: 'API', icon: <CodeOutlined /> },
+  ],
+};
 
 const within = (pathname: string, path: string) => pathname === path || pathname.startsWith(`${path}/`);
 
 // The pages a path is in, outermost first: /admin/users gives Admin, Users;
 // /explorer/playground?query=... and /schema/x count as the Playground and /schema.
 export function pageTrail(pathname: string): NavPage[] {
-  const page = NAV_PAGES.find((p) => within(pathname, p.path));
+  // A group is found by its path, or (Data Engineering) by its pages'.
+  const page = [...NAV_PAGES, SETTINGS_PAGE].find((p) => within(pathname, p.path)
+    || p.children?.some((c) => within(pathname, c.path)));
   if (!page) {
     return [];
   }
@@ -367,10 +386,13 @@ export function Sidebar({ pathname }: Props) {
     }
   }, [pathname]);
 
+  // Whether this user sees a page: admin ones for platform admins, model
+  // ones for those who model.
+  const sees = (p: NavPage) => (p.model ? canModel : !p.admin || isAdmin);
+
   const visible = NAV_PAGES.filter((page) => {
-    if (page.section === 'admin') {
-      // The Admin pages manage logins: there are none without RBAC.
-      return session != null && isAdmin;
+    if (page.section === 'engineering') {
+      return page.children!.some(sees);
     }
     if (page.section === 'explorer' || page.section === 'storage') {
       // Dashboards are workspace objects: RBAC decides who reads and writes
@@ -394,7 +416,7 @@ export function Sidebar({ pathname }: Props) {
   }
 
   // A group's pages this user sees: the admin ones only for platform admins.
-  const shown = (pages: NavPage[]) => pages.filter((p) => !p.admin || isAdmin);
+  const shown = (pages: NavPage[]) => pages.filter(sees);
 
   // A section's divider opens and closes its pages; Storage's also takes a
   // platform admin to its monitor (opening the group, never closing it there).

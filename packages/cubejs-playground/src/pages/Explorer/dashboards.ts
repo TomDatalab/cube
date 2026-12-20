@@ -8,6 +8,7 @@ import { sessionFetchJson } from '../../shared/helpers';
 import {
   isElement, isFilter, PALETTE_IDS, PaletteId, VISUAL_BY_ID, VISUAL_IDS, VisualId, WellId,
 } from './visuals';
+import { Source, parseSource } from './sources';
 
 export const OBJECT_TYPE = 'dashboard';
 export const SCHEMA = 2;
@@ -302,8 +303,9 @@ export const defaultFormat = (): ChartFormat => ({
   mapBlink: true,
 });
 
-export type DashboardSettings = { sync: boolean };
-export const defaultSettings = (): DashboardSettings => ({ sync: true });
+// `sources`: the connection tables and statements its visuals may read (sources.ts).
+export type DashboardSettings = { sync: boolean; sources: Source[] };
+export const defaultSettings = (): DashboardSettings => ({ sync: true, sources: [] });
 
 let counter = 0;
 export function newChartId(existing: { id: string }[]): string {
@@ -550,7 +552,9 @@ export function parseContent(text: string): { charts: ChartSpec[]; settings: Das
   if (!isObject(raw) || !Array.isArray(raw.charts)) {
     return { charts: [], settings: defaultSettings(), warning: 'The saved dashboard could not be read; it opens empty.' };
   }
-  const settings: DashboardSettings = { sync: !(isObject(raw.settings) && raw.settings.sync === false) };
+  const rawSources: unknown[] = isObject(raw.settings) && Array.isArray(raw.settings.sources) ? raw.settings.sources : [];
+  const sources = rawSources.map(parseSource).filter((x): x is Source => x != null);
+  const settings: DashboardSettings = { sync: !(isObject(raw.settings) && raw.settings.sync === false), sources };
   const charts = raw.charts.map(parseChart);
   const kept = charts.filter((c): c is ChartSpec => c != null);
   const ids = new Set<string>();
@@ -558,7 +562,11 @@ export function parseContent(text: string): { charts: ChartSpec[]; settings: Das
     if (ids.has(c.id)) c.id = `${c.id}-${i}`;
     ids.add(c.id);
   });
-  const warning = kept.length < charts.length ? `${charts.length - kept.length} chart(s) could not be read and were left out.` : undefined;
+  const lost = [
+    kept.length < charts.length ? `${charts.length - kept.length} chart(s) could not be read and were left out.` : '',
+    sources.length < rawSources.length ? `${rawSources.length - sources.length} data source(s) could not be read and were left out.` : '',
+  ].filter(Boolean);
+  const warning = lost.length ? lost.join(' ') : undefined;
   return warning ? { charts: kept, settings, warning } : { charts: kept, settings };
 }
 

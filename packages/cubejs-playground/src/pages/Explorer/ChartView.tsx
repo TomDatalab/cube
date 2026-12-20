@@ -11,13 +11,14 @@ import { Spinner } from '@/components/kit';
 
 import { DASHBOARD_PALETTES, onColor, readablePalette } from '../../QueryBuilderV2/utils/chart-colors';
 import { useThemeColor } from '../../shared/useThemeColor';
-import { formatValue, loadRows, Row } from '../Schema/preview';
+import { formatValue, Row } from '../Schema/preview';
 import {
-  ChartFormat, ChartSpec, chartFields, dataHeaders, DURATIONS, MemberKind, rowKey, TEXT_VALUES, textFields, textQueries,
+  ChartFormat, ChartSpec, chartFields, DURATIONS, MemberKind, rowKey, TEXT_VALUES, textFields, textQueries,
   toCubeQuery,
 } from './dashboards';
 import { CubeMeta, findMember } from './meta';
-import { doFetch, loadQuery } from './load';
+import { loadQuery } from './load';
+import { useLoader } from './sourceLoad';
 import { useDashboardFilters } from './filterContext';
 import {
   bestFit, boxes, candles, cartesian, compact, fitLine, hierarchy, label, Lookup, pairs, points, ranges, referenceAt,
@@ -63,6 +64,7 @@ export function lookup(cubes: CubeMeta[] | null): Lookup {
 export function useChartRows(basePath: string, workspaceId: string, chart: ChartSpec, cubes: CubeMeta[] | null) {
   const look = useMemo(() => lookup(cubes), [cubes]);
   const { filtered } = useDashboardFilters();
+  const loader = useLoader(basePath, workspaceId);
   // Until the model arrives a field's kind is unknown: ask nothing yet.
   const query = useMemo(() => (cubes ? toCubeQuery(chart, look.kind) : null), [chart.visual, chart.wells, chart.time, cubes]);
   const key = JSON.stringify(query);
@@ -78,7 +80,7 @@ export function useChartRows(basePath: string, workspaceId: string, chart: Chart
     let live = true;
     setState((s) => ({ ...s, loading: true, error: null }));
     // With the dashboard's filters that reach it.
-    filtered(query, undefined, chart.id).then((q) => loadQuery(basePath, workspaceId, q)).then(
+    filtered(query, undefined, chart.id).then(loader).then(
       (rows) => live && setState({ rows, error: null, loading: false }),
       (e) => live && setState({ rows: null, error: e?.message || 'The query failed', loading: false })
     );
@@ -86,7 +88,7 @@ export function useChartRows(basePath: string, workspaceId: string, chart: Chart
       live = false;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [basePath, workspaceId, key, filtered]);
+  }, [loader, key, filtered]);
 
   return { query, look, ...state };
 }
@@ -98,6 +100,7 @@ export function useTextValues(basePath: string, workspaceId: string, chart: Char
   const look = useMemo(() => lookup(cubes), [cubes]);
   const text = chart.element?.text ?? '';
   const { filtered } = useDashboardFilters();
+  const loader = useLoader(basePath, workspaceId);
   const queries = useMemo(
     () => (cubes ? textQueries(chart, look.kind) : []),
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -113,9 +116,8 @@ export function useTextValues(basePath: string, workspaceId: string, chart: Char
     const start = new Map<string, string | null>();
     if (cubes) textFields(text).filter((f) => !asked.has(f)).forEach((f) => start.set(f, null));
     setValues(start);
-    const url = `${basePath.replace(/\/$/, '')}/v1/load`;
     queries.forEach(({ fields, query }) => {
-      filtered(query, undefined, chart.id).then((q) => loadRows(url, dataHeaders(workspaceId), q as any, doFetch)).then(
+      filtered(query, undefined, chart.id).then(loader).then(
         (rows) => {
           if (!live) return;
           const got = new Map<string, string | null>();
@@ -136,7 +138,7 @@ export function useTextValues(basePath: string, workspaceId: string, chart: Char
     };
     // `key` is the queries; `filtered` changes with the dashboard's filters.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [basePath, workspaceId, key, cubes, filtered]);
+  }, [loader, key, cubes, filtered]);
 
   return values;
 }
@@ -1138,10 +1140,11 @@ export function ChartView({
   } = useChartRows(basePath, workspaceId, chart, cubes);
   const [ref, seen] = useSeen<HTMLDivElement>(chart.format.animate && chart.format.animateOnScroll);
   const { filtered } = useDashboardFilters();
+  const loader = useLoader(basePath, workspaceId);
   // The route layer's query, narrowed by the filters that reach it too.
   const load = useMemo(
-    () => (q: Record<string, any>) => filtered(q, undefined, chart.id).then((fq) => loadQuery(basePath, workspaceId, fq)),
-    [basePath, workspaceId, filtered, chart.id],
+    () => (q: Record<string, any>) => filtered(q, undefined, chart.id).then(loader),
+    [loader, filtered, chart.id],
   );
   const spec = VISUAL_BY_ID[chart.visual];
 

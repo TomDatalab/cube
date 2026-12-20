@@ -4,6 +4,7 @@
 import {
   ChartSpec, DashboardSettings, DashboardSettings as Settings, MAX_IMAGE_BYTES, parseContent, parseDataUrl, SCHEMA,
 } from './dashboards';
+import { Source, parseSource } from './sources';
 
 export function escapeXml(value: unknown): string {
   return String(value ?? '')
@@ -79,6 +80,16 @@ export function dashboardXml(d: {
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<dashboard${attrs({ schema: SCHEMA, name: d.name, workspace: d.workspaceId, exportedAt: at })}>`,
     `  <settings${attrs({ sync: d.settings.sync })}/>`,
+    ...(d.settings.sources.length ? [
+      '  <sources>',
+      ...d.settings.sources.map((s) => {
+        const head = `    <source${attrs({ id: s.id, name: s.name, connection: s.connection, table: s.table })}>`;
+        const cols = s.columns.map((c) => `      <column${attrs({ name: c.name, kind: c.kind })}/>`);
+        const sql = s.sql !== undefined ? [`      <sql>${escapeXml(s.sql)}</sql>`] : [];
+        return [head, ...cols, ...sql, '    </source>'].join('\n');
+      }),
+      '  </sources>',
+    ] : []),
     '  <visuals>',
     ...d.charts.map((c) => chartXml(c, '    ')),
     '  </visuals>',
@@ -195,9 +206,19 @@ export function parseDashboardXml(text: string): { name: string; settings: Setti
     if (want && !got) warnings.push(`An image of "${r.title ?? ''}" is not a PNG, JPEG, GIF, WebP or SVG and was left out.`);
   });
   const sync = child(root, 'settings')?.getAttribute('sync');
+  const rawSources = children(child(root, 'sources'), 'source').map((s) => ({
+    id: s.getAttribute('id') ?? undefined,
+    name: s.getAttribute('name') ?? undefined,
+    connection: s.getAttribute('connection') ?? undefined,
+    table: s.getAttribute('table') ?? undefined,
+    sql: child(s, 'sql')?.textContent ?? undefined,
+    columns: children(s, 'column').map((c) => ({ name: c.getAttribute('name') ?? '', kind: c.getAttribute('kind') ?? 'text' })),
+  }));
+  const sources = rawSources.map(parseSource).filter((x): x is Source => x != null);
+  if (sources.length < rawSources.length) warnings.push(`${rawSources.length - sources.length} data source(s) could not be read and were left out.`);
   return {
     name: (root.getAttribute('name') ?? '').trim() || 'Imported dashboard',
-    settings: { sync: sync !== 'false' },
+    settings: { sync: sync !== 'false', sources },
     charts,
     warnings,
   };

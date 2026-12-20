@@ -77,9 +77,21 @@ describe('DashboardEditor', () => {
 
   const q = (sel: string) => host.querySelector(sel) as HTMLElement | null;
 
+  // A dashboard opens with its panes closed; the toolbar buttons open them.
+  async function openPanes() {
+    for (const label of ['Visualizations pane', 'Data pane']) {
+      const button = q(`button[aria-label="${label}"]`) as HTMLButtonElement;
+      if (button.getAttribute('aria-pressed') !== 'true') await act(async () => button.click());
+    }
+  }
+
   it('adds a visual from the Visualizations pane and saves it with the opened version', async () => {
     await render(object(true));
     expect(q('[data-testid="unsaved"]')).toBeNull();
+    // Both panes start closed.
+    expect(q('[data-testid="pane-visualizations"]')).toBeNull();
+    expect(q('[data-testid="pane-data"]')).toBeNull();
+    await openPanes();
     expect(q('[data-testid="pane-visualizations"]')).not.toBeNull();
     expect(q('[data-testid="pane-data"]')).not.toBeNull();
 
@@ -100,6 +112,7 @@ describe('DashboardEditor', () => {
   it('says so when someone saved first, without overwriting', async () => {
     saveStatus = 409;
     await render(object(true));
+    await openPanes();
     await act(async () => q('[data-testid="visual-column"]')!.click());
     await act(async () => q('[data-testid="save-dashboard"]')!.click());
     expect(q('[data-testid="save-conflict"]')?.textContent).toContain('Nothing was overwritten');
@@ -121,6 +134,7 @@ describe('DashboardEditor', () => {
     const chart = newChart('column', { x: 0, y: 0 }, []);
     chart.cube = 'Orders';
     await render(object(true, serialize([chart])));
+    await openPanes();
 
     await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
     expect(q('[data-testid="pane-build"]')).not.toBeNull();
@@ -138,6 +152,9 @@ describe('DashboardEditor', () => {
     const chart = newChart('column', { x: 0, y: 0 }, []);
     await render(object(true, serialize([chart])));
     const toggle = () => q('button[aria-label="Visualizations pane"]') as HTMLButtonElement;
+    expect(q('[data-testid="pane-visualizations"]')).toBeNull();
+    expect(toggle().getAttribute('aria-pressed')).toBe('false');
+    await act(async () => toggle().click());
     expect(q('[data-testid="pane-visualizations"]')).not.toBeNull();
     expect(toggle().getAttribute('aria-pressed')).toBe('true');
 
@@ -161,6 +178,7 @@ describe('DashboardEditor', () => {
     chart.cube = 'Orders';
     chart.wells = { axis: ['Orders.status'], values: ['Orders.count'] };
     await render(object(true, serialize([chart])));
+    await openPanes();
     await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
     await act(async () => q('[data-testid="visual-donut"]')!.click());
     expect(q('[data-testid="visual-donut"]')?.getAttribute('aria-selected')).toBe('true');
@@ -171,6 +189,7 @@ describe('DashboardEditor', () => {
   it('turns the selected visual into a gallery example', async () => {
     const chart = newChart('column', { x: 0, y: 0 }, []);
     await render(object(true, serialize([chart])));
+    await openPanes();
     await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
     await act(async () => q('[data-testid="gallery-examples"]')!.click());
     expect(q('[data-testid="example-group-Line"]')?.getAttribute('title')).toBe('Line');
@@ -185,6 +204,7 @@ describe('DashboardEditor', () => {
 
   it('adds a text box, styles it in Format, and exports the dashboard as XML', async () => {
     await render(object(true));
+    await openPanes();
     await act(async () => q('[data-testid="visual-text"]')!.click());
     expect(q('[data-testid="pane-format"]')).not.toBeNull();
     const input = q('[data-testid="element-text-input"]') as HTMLTextAreaElement;
@@ -217,6 +237,7 @@ describe('DashboardEditor', () => {
   it('formats a visual in the Format tab', async () => {
     const chart = newChart('line', { x: 0, y: 0 }, []);
     await render(object(true, serialize([chart])));
+    await openPanes();
     await act(async () => q(`[data-testid="chart-${chart.id}"]`)!.click());
     await act(async () => q('[data-testid="tab-format"]')!.click());
     const animate = q('[data-testid="format-animate"]') as HTMLButtonElement;

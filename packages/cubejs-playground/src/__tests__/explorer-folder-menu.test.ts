@@ -19,6 +19,8 @@ vi.mock('../hooks', () => ({
   useIsMounted: () => () => true,
 }));
 
+vi.mock('../hooks/scope', () => ({ useScope: () => ({ workspace: null, organizationId: null }) }));
+
 // eslint-disable-next-line import/first
 import { DashboardsPage } from '../pages/Explorer/DashboardsPage';
 // eslint-disable-next-line import/first

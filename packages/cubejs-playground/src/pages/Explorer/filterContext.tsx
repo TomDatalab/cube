@@ -5,7 +5,7 @@ import {
   createContext, ReactNode, useCallback, useContext, useMemo, useRef, useState,
 } from 'react';
 
-import { loadQuery } from './load';
+import { useLoader } from './sourceLoad';
 import type { ChartSpec, Selection } from './dashboards';
 import {
   ActiveFilter, activeFilters, applyFilters, joinKey, joinsToCheck, probeQuery,
@@ -36,6 +36,7 @@ export const useDashboardFilters = () => useContext(FilterContext);
 export function FilterProvider({
   charts, basePath, workspaceId, cubes, children,
 }: { charts: ChartSpec[]; basePath: string; workspaceId: string; cubes: CubeMeta[] | null; children: ReactNode }) {
+  const loader = useLoader(basePath, workspaceId);
   // Only what the viewer changed; the rest comes from the defaults.
   const [chosen, setChosen] = useState<Record<string, Selection | null>>({});
   const selections = useMemo(() => {
@@ -72,13 +73,13 @@ export function FilterProvider({
     if (!p) {
       const probe = probeQuery(qc, member, memberOf);
       p = probe
-        ? loadQuery(basePath, workspaceId, probe).then(() => true, () => false)
+        ? loader(probe).then(() => true, () => false)
         : Promise.resolve(false);
       p.then((ok) => answers.current.set(key, ok));
       probes.current.set(key, p);
     }
     return p;
-  }, [basePath, workspaceId, memberOf]);
+  }, [loader, memberOf]);
   const filtered = useCallback(async (query: Query, except?: string, chartId?: string) => {
     const checks = joinsToCheck(query, active, cubes, except, chartId);
     await Promise.all(checks.map((c) => joins(c.cubes, c.member)));

@@ -107,11 +107,11 @@ describe('dashboard content', () => {
       settings: { sync: false },
       charts: [{ visual: 'line', format: { curve: 'step', dots: 'stars', yMax: 50, yMin: 'x', smooth: false, minBarHeight: -3, brush: true } }],
     }));
-    expect(settings).toEqual({ sync: false });
+    expect(settings).toEqual({ sync: false, sources: [] });
     expect(charts[0].format).toMatchObject({ curve: 'step', dots: 'none', yMax: 50, yMin: null, minBarHeight: 0, brush: true, animate: true });
     // The first schema 2 format's `smooth: false` is a linear curve.
     expect(parseContent(JSON.stringify({ charts: [{ visual: 'line', format: { smooth: false } }] })).charts[0].format.curve).toBe('linear');
-    expect(parseContent(JSON.stringify({ charts: [] })).settings).toEqual({ sync: true });
+    expect(parseContent(JSON.stringify({ charts: [] })).settings).toEqual({ sync: true, sources: [] });
   });
 
   it('scopes data requests to the dashboard workspace', () => {

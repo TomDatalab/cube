@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 
 import { Button } from '@/components/ui/button';
 import { Checkbox } from '@/components/ui/checkbox';
+import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Separator } from '@/components/ui/separator';
 import {
@@ -10,8 +11,9 @@ import {
 
 import { useIsMounted } from '../../hooks';
 import {
-  AdminApi, Connection, Member, memberName, Role, ROLES, Workspace,
+  AdminApi, Connection, Member, memberName, PendingInvitation, Role, ROLES, Workspace,
 } from './api';
+import { emailProblem } from '../../shared/accounts';
 import { RemoteSelect, userOptions } from './RemoteSelect';
 
 type Props = {
@@ -30,6 +32,20 @@ export function WorkspacePanel({
   const [newMember, setNewMember] = useState<string | undefined>();
   const [newMemberName, setNewMemberName] = useState<string | undefined>();
   const [newRole, setNewRole] = useState<Role>('viewer');
+  const [invitations, setInvitations] = useState<PendingInvitation[] | null>(null);
+  const [inviteEmail, setInviteEmail] = useState('');
+  const [inviteRole, setInviteRole] = useState<Role>('viewer');
+
+  async function loadInvitations() {
+    try {
+      const loaded = await api.invitations(workspace.id);
+      if (isMounted()) {
+        setInvitations(loaded);
+      }
+    } catch (e: any) {
+      notify.error(e.message);
+    }
+  }
 
   async function loadMembers() {
     try {
@@ -44,6 +60,7 @@ export function WorkspacePanel({
 
   useEffect(() => {
     loadMembers();
+    loadInvitations();
   }, [workspace.id]);
 
   async function act(action: () => Promise<unknown>, done: string, reload: () => Promise<void>) {
@@ -147,6 +164,75 @@ export function WorkspacePanel({
           Add member
         </Button>
       </div>
+
+      <Separator className="tw:mt-4 tw:mb-2" />
+
+      <span className="tw:font-semibold">Invitations</span>
+      <p className="tw:text-muted-foreground tw:m-0 tw:text-sm">
+        Invite someone by e-mail: they join with this role when they sign up or sign in with that address.
+      </p>
+      {invitations != null && invitations.length > 0 && (
+        <DataTable<PendingInvitation>
+          className="tw:mt-2"
+          rowKey="id"
+          rows={invitations}
+          columns={[
+            { key: 'email', title: 'E-mail' },
+            { key: 'role', title: 'Role' },
+            {
+              key: 'actions',
+              title: '',
+              align: 'right',
+              render: (_, inv) => (
+                <Confirm
+                  title={`Withdraw the invitation of ${inv.email}?`}
+                  onConfirm={() => act(
+                    () => api.withdrawInvitation(inv.id),
+                    `Invitation of ${inv.email} withdrawn`,
+                    loadInvitations
+                  )}
+                >
+                  <Button size="sm" variant="outline" className="tw:text-destructive">Withdraw</Button>
+                </Confirm>
+              ),
+            },
+          ]}
+        />
+      )}
+      <form
+        className="tw:mt-2 tw:flex tw:flex-wrap tw:items-center tw:gap-2"
+        onSubmit={(e) => {
+          e.preventDefault();
+          const address = inviteEmail.trim();
+          act(
+            () => api.invite(workspace.id, address, inviteRole),
+            `Invitation sent to ${address}`,
+            async () => {
+              setInviteEmail('');
+              await loadInvitations();
+            }
+          );
+        }}
+      >
+        <Input
+          type="email"
+          aria-label="E-mail to invite"
+          placeholder="name@example.com"
+          className="tw:h-8 tw:w-[220px]"
+          value={inviteEmail}
+          onChange={(e) => setInviteEmail(e.target.value)}
+        />
+        <SimpleSelect
+          size="sm"
+          className="tw:w-[120px]"
+          value={inviteRole}
+          options={roleOptions}
+          onChange={(role) => role && setInviteRole(role as Role)}
+        />
+        <Button size="sm" type="submit" disabled={emailProblem(inviteEmail) != null}>
+          Invite by e-mail
+        </Button>
+      </form>
 
       <Separator className="tw:mt-4 tw:mb-2" />
 

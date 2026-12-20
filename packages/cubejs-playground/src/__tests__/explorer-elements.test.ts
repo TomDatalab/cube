@@ -54,7 +54,7 @@ describe('the XML export', () => {
     image.element = { ...image.element!, image: { src: `data:image/png;base64,${long}`, name: 'logo.png', mime: 'image/png' }, alt: 'Bossa' };
 
     const xml = dashboardXml({
-      name: 'Sales & Co', workspaceId: 'w1', charts: [chart, text, image], settings: { sync: true }, exportedAt: new Date('2026-12-03T00:00:00Z'),
+      name: 'Sales & Co', workspaceId: 'w1', charts: [chart, text, image], settings: { sync: true, sources: [] }, exportedAt: new Date('2026-12-03T00:00:00Z'),
     });
     const doc = new DOMParser().parseFromString(xml, 'application/xml');
     expect(doc.getElementsByTagName('parsererror')).toHaveLength(0);
@@ -92,10 +92,10 @@ describe('the XML import', () => {
     const image = newChart('image', { x: 6, y: 9 }, [chart, text]);
     image.element = { ...image.element!, image: { src: `data:image/png;base64,${PNG}`, name: 'logo.png', mime: 'image/png' }, alt: 'Bossa', fit: 'cover', link: 'https://bossa.example' };
 
-    const xml = dashboardXml({ name: 'Sales', charts: [chart, text, image], settings: { sync: false } });
+    const xml = dashboardXml({ name: 'Sales', charts: [chart, text, image], settings: { sync: false, sources: [] } });
     const back = parseDashboardXml(xml);
     expect(back.name).toBe('Sales');
-    expect(back.settings).toEqual({ sync: false });
+    expect(back.settings).toEqual({ sync: false, sources: [] });
     expect(back.warnings).toEqual([]);
     expect(back.charts).toEqual([chart, text, image]);
   });

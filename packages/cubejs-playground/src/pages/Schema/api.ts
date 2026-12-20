@@ -128,7 +128,10 @@ export function modelApi(rbac: Rbac, basePath = '/cube') {
         params.set('q', q);
       }
       const result = await legacy(`?${params}`);
-      return { organizations: result.organizations || [], total: result.total || 0 };
+      // Platform is hidden in the interface: only organizations are listed.
+      const all: OrgSummary[] = result.organizations || [];
+      const organizations = all.filter((o) => o.slug !== PLATFORM);
+      return { organizations, total: Math.max(0, (result.total || 0) - (all.length - organizations.length)) };
     },
 
     detail(org: OrgNode): Promise<OrgDetail> {

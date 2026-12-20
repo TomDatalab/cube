@@ -20,6 +20,9 @@ vi.mock('../hooks', () => ({
 }));
 vi.mock('../components/kit', async (load) => ({ ...(await load<any>()), notify: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
+let scope: { workspace: string | null; organizationId: string | null } = { workspace: null, organizationId: null };
+vi.mock('../hooks/scope', () => ({ useScope: () => scope }));
+
 // eslint-disable-next-line import/first
 import { StoragePage } from '../pages/Storage/StoragePage';
 
@@ -99,6 +102,20 @@ describe('StoragePage', () => {
     await flush();
     await flush();
   }
+
+  it('shows only the workspace chosen in the top bar', async () => {
+    sessionFetchJson.mockResolvedValue({ workspaces: [...WS, { id: 'w9', name: 'Ops', organizationId: 'o2', organizationName: 'Acme' }] });
+    scope = { workspace: 'w1', organizationId: null };
+    try {
+      await open();
+      expect(titled('Marketing')).toBeTruthy();
+      expect(titled('Ops')).toBeFalsy();
+      expect(titled('Acme')).toBeFalsy();
+      expect(host.textContent).not.toContain('Acme');
+    } finally {
+      scope = { workspace: null, organizationId: null };
+    }
+  });
 
   it('shows the public and private folders of a workspace, with their hints', async () => {
     await openWorkspace();

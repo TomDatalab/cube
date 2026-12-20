@@ -56,11 +56,15 @@ describe('model API client', () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it('admin list comes from /playground/tree', async () => {
-    fetchMock.mockReturnValueOnce(answer(200, { organizations: [{ slug: '_platform', name: 'Platform' }], total: 1 }));
+  it('admin list comes from /playground/tree, without Platform', async () => {
+    fetchMock.mockReturnValueOnce(answer(200, {
+      organizations: [{ slug: '_platform', name: 'Platform' }, { id: 'o1', slug: 'bossa', name: 'bossa' }],
+      total: 2,
+    }));
 
     const result = await modelApi(adminRbac()).list('a b', 50);
 
+    expect(result.organizations.map((o) => o.slug)).toEqual(['bossa']);
     expect(result.total).toBe(1);
     expect(lastCall().url).toBe('playground/tree?limit=50&offset=50&q=a+b');
   });

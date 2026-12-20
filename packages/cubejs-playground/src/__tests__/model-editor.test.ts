@@ -3476,6 +3476,6 @@ describe('ModelEditor', () => {
     await act(async () => tool('Share').click());
     expect(text()).not.toContain('Ask a platform admin');
     await act(async () => button('Manage owners').click());
-    expect(share.push).toHaveBeenCalledWith('/admin/organizations');
+    expect(share.push).toHaveBeenCalledWith('/settings/organizations');
   });
 });

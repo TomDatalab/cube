@@ -207,12 +207,26 @@ export const SECTIONS: Section[] = [
     key: 'auth',
     title: 'Authentication',
     description:
-      'With RBAC on, a user logs in with username and password and sends the token as '
-      + '"Authorization: Bearer <token>". Service tokens are for programs.',
+      'With RBAC on, a user logs in with username (or e-mail) and password and sends the token as '
+      + '"Authorization: Bearer <token>". Service tokens are for programs. New people sign up with a '
+      + 'code e-mailed to them; a forgotten password is reset the same way.',
     endpoints: [
       {
-        method: 'POST', path: '/v1/auth/login', summary: 'Log in: a token, its expiry and the user', who: 'anyone', body: { username: 'ana', password: 'her-password' },
+        method: 'POST', path: '/v1/auth/login', summary: 'Log in: a token, its expiry and the user ("remember" for a 30-day token)', who: 'anyone', body: { username: 'ana@example.com', password: 'her-password', remember: false },
       },
+      { method: 'GET', path: '/v1/auth/options', summary: 'What the sign-in page offers: sign up, providers, links', who: 'anyone' },
+      { method: 'POST', path: '/v1/auth/signup/start', summary: 'E-mail a sign-up code', who: 'anyone', body: { email: 'ana@example.com' } },
+      { method: 'POST', path: '/v1/auth/signup/verify', summary: 'Check the code: a ticket and the pending invitations', who: 'anyone', body: { email: 'ana@example.com', code: '123456' } },
+      { method: 'POST', path: '/v1/auth/signup/complete', summary: 'Create the account and log in', who: 'anyone with a ticket', body: { ticket: '', name: 'Ana', password: 'a-long-password', remember: false } },
+      { method: 'POST', path: '/v1/auth/password/forgot', summary: 'E-mail a password reset code', who: 'anyone', body: { email: 'ana@example.com' } },
+      { method: 'POST', path: '/v1/auth/password/verify', summary: 'Check the reset code: a ticket', who: 'anyone', body: { email: 'ana@example.com', code: '123456' } },
+      { method: 'POST', path: '/v1/auth/password/reset', summary: 'Set a new password; older tokens stop working', who: 'anyone with a ticket', body: { ticket: '', newPassword: 'a-new-long-password' } },
+      { method: 'GET', path: '/v1/auth/oauth/:provider/start', summary: 'Sign in with Google, Microsoft or GitHub (a redirect)', who: 'anyone' },
+      { method: 'GET', path: '/v1/auth/oauth/:provider/callback', summary: 'Where the provider sends the browser back', who: 'the provider' },
+      { method: 'POST', path: '/v1/auth/oauth/exchange', summary: 'Trade the one-time ticket of an OAuth sign-in for a token', who: 'anyone with a ticket', body: { ticket: '' } },
+      { method: 'GET', path: '/v1/me/invitations', summary: 'Invitations waiting for one\'s e-mail', who: 'the user' },
+      { method: 'POST', path: '/v1/invitations/:id/accept', summary: 'Join the invitation\'s workspace', who: 'the invited user' },
+      { method: 'POST', path: '/v1/onboarding/organization', summary: 'Create one\'s first organization and workspace', who: 'a user in no organization', body: { name: 'Acme', industry: 'Energy', workspace: 'Analytics' } },
       {
         method: 'PUT', path: '/v1/auth/password', summary: 'Change one\'s own password', who: 'the user', body: { currentPassword: 'old-password', newPassword: 'a-new-long-password' },
       },
@@ -232,6 +246,9 @@ export const SECTIONS: Section[] = [
       },
       {
         method: 'PATCH', path: '/v1/users/:id', summary: 'Edit or disable a user', who: 'platform admin', body: { name: 'Ana Maria', disabled: false },
+      },
+      {
+        method: 'DELETE', path: '/v1/users/:id', summary: 'Delete a user and every access they have (not oneself, not an organization\'s only owner)', who: 'platform admin',
       },
       {
         method: 'PUT', path: '/v1/users/:id/password', summary: 'Set a user\'s password', who: 'platform admin', body: { password: 'a-new-long-password' },
@@ -293,6 +310,9 @@ export const SECTIONS: Section[] = [
       { method: 'GET', path: '/v1/workspaces/:id/members', summary: 'Members and their roles', who: 'workspace member' },
       { method: 'PUT', path: '/v1/workspaces/:id/members/:user', summary: 'Give a user a role', who: 'workspace owner', body: { role: 'viewer' } },
       { method: 'DELETE', path: '/v1/workspaces/:id/members/:user', summary: 'Remove a member', who: 'workspace owner' },
+      { method: 'GET', path: '/v1/workspaces/:id/invitations', summary: 'Pending invitations by e-mail', who: 'workspace owner' },
+      { method: 'POST', path: '/v1/workspaces/:id/invitations', summary: 'Invite an e-mail with a role', who: 'workspace owner', body: { email: 'bia@example.com', role: 'viewer' } },
+      { method: 'DELETE', path: '/v1/invitations/:id', summary: 'Withdraw a pending invitation', who: 'workspace owner' },
       { method: 'GET', path: '/v1/workspaces/:id/connections', summary: 'Connections released to the workspace', who: 'workspace member' },
       { method: 'PUT', path: '/v1/workspaces/:id/connections/:name', summary: 'Release a connection to the workspace', who: 'org owner' },
       { method: 'DELETE', path: '/v1/workspaces/:id/connections/:name', summary: 'Withdraw a connection', who: 'org owner' },

@@ -18,6 +18,9 @@ vi.mock('../hooks', () => ({
   useRbac: () => ({ session: { token: 't', user: { id: 'u' } } }),
 }));
 
+let scope: { workspace: string | null; organizationId: string | null } = { workspace: null, organizationId: null };
+vi.mock('../hooks/scope', () => ({ useScope: () => scope }));
+
 // eslint-disable-next-line import/first
 import { byOrganization, DashboardsPage } from '../pages/Explorer/DashboardsPage';
 
@@ -76,6 +79,30 @@ describe('DashboardsPage', () => {
     });
     await flush();
   }
+
+  it('shows only the workspace chosen in the top bar, opened', async () => {
+    scope = { workspace: 'w1', organizationId: null };
+    try {
+      await render();
+      expect(titled('Acme')).toBeFalsy();
+      expect(titled('Sales')).toBeFalsy();
+      expect(titled('Marketing')).toBeTruthy();
+      expect(host.querySelector('[data-testid="dashboard-list"]')?.textContent).toContain('Dashboards of Bossa / Marketing (1)');
+    } finally {
+      scope = { workspace: null, organizationId: null };
+    }
+  });
+
+  it('shows every workspace of the organization chosen as "All workspaces"', async () => {
+    scope = { workspace: null, organizationId: 'o2' };
+    try {
+      await render();
+      expect(titled('Bossa')).toBeFalsy();
+      expect(titled('Acme')).toBeTruthy();
+    } finally {
+      scope = { workspace: null, organizationId: null };
+    }
+  });
 
   it('draws the Data Model tree: organizations, then workspaces', async () => {
     await render();

@@ -48,6 +48,8 @@ export type Role = typeof ROLES[number];
 // has a user (show `user` then).
 export type Member = { user: string; username: string | null; role: Role };
 export type RuleMember = { user: string; username: string | null };
+// Someone asked by e-mail to join a workspace, who has not accepted yet.
+export type PendingInvitation = { id: string; email: string; role: Role; createdAt: string };
 
 // What to show for a member.
 export const memberName = (m: { user: string; username: string | null }) => m.username ?? m.user;
@@ -340,6 +342,9 @@ export function adminApi(basePath: string) {
     updateUser: (user: string, patch: { username?: string; name?: string; email?: string; disabled?: boolean }) => call(
       'PATCH', `/v1/users/${id(user)}`, patch
     ),
+    // With every access the user has; the server refuses oneself and the
+    // only owner of an organization.
+    deleteUser: (user: string) => call('DELETE', `/v1/users/${id(user)}`),
     userAttributes: async (user: string): Promise<Attributes> => (
       await call('GET', `/v1/users/${id(user)}/attributes`)
     ).attributes,
@@ -388,6 +393,13 @@ export function adminApi(basePath: string) {
     removeMember: (ws: string, user: string) => call(
       'DELETE', `/v1/workspaces/${id(ws)}/members/${id(user)}`
     ),
+    invitations: async (ws: string): Promise<PendingInvitation[]> => (
+      await call('GET', `/v1/workspaces/${id(ws)}/invitations`)
+    ).invitations,
+    invite: (ws: string, email: string, role: Role) => call(
+      'POST', `/v1/workspaces/${id(ws)}/invitations`, { email, role }
+    ),
+    withdrawInvitation: (invitation: string) => call('DELETE', `/v1/invitations/${id(invitation)}`),
 
     rulesOf: async (ws: string): Promise<Rule[]> => (
       await call('GET', `/v1/workspaces/${id(ws)}/rules`)
@@ -444,6 +456,10 @@ export function adminApi(basePath: string) {
     dataSources: async (): Promise<DataSource[]> => (
       (await call('GET', '/v1/data-sources')).dataSources || []
     ).map((ds) => ({ name: ds.name, type: ds.type ?? null })),
+    // The names of the connections released to a workspace.
+    releasedConnections: async (ws: string): Promise<string[]> => (
+      (await call('GET', `/v1/workspaces/${id(ws)}/connections`)).connections || []
+    ).map((c: { name: string }) => c.name),
     // Every connection that belongs to an organization.
     trackedConnections: async (): Promise<TrackedConnection[]> => (
       await call('GET', '/v1/connections')

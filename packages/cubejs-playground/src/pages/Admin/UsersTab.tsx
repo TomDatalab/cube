@@ -1,6 +1,6 @@
 import { FormEvent, ReactElement, ReactNode, useState } from 'react';
 import {
-  Check, CircleAlert, Copy, Eye, EyeOff, GripVertical, Lock, Pencil, ShieldCheck, Tags,
+  Check, CircleAlert, Copy, Eye, EyeOff, GripVertical, Lock, Pencil, ShieldCheck, Tags, Trash2,
 } from 'lucide-react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
@@ -17,7 +17,7 @@ import {
   Tooltip, TooltipContent, TooltipProvider, TooltipTrigger,
 } from '@/components/ui/tooltip';
 import {
-  EmptyState, Field, FormDialog, notify, Pager, SearchInput, Spinner, Tag,
+  Confirm, EmptyState, Field, FormDialog, notify, Pager, SearchInput, Spinner, Tag,
 } from '@/components/kit';
 
 import { IdText } from './IdText';
@@ -187,6 +187,16 @@ export function UsersTab({ api, currentUser }: Props) {
     try {
       await api.updateUser(user.id, { disabled: !enabled });
       notify.success(`${user.username} ${enabled ? 'enabled' : 'disabled'}`);
+      reload();
+    } catch (e: any) {
+      notify.error(e.message);
+    }
+  }
+
+  async function remove(user: User) {
+    try {
+      await api.deleteUser(user.id);
+      notify.success(`${user.username} deleted`);
       reload();
     } catch (e: any) {
       notify.error(e.message);
@@ -390,6 +400,34 @@ export function UsersTab({ api, currentUser }: Props) {
                               <Lock />
                             </Button>
                           </Tip>
+                          {/* A platform admin cannot delete themselves. */}
+                          {isCurrentUser(user, currentUser) ? null : (
+                            <Confirm
+                              title={(
+                                <>
+                                  Delete
+                                  {' '}
+                                  <strong>{user.username}</strong>
+                                  ? They lose every access and cannot sign in again. This cannot be undone.
+                                </>
+                              )}
+                              okText="Delete"
+                              onConfirm={() => remove(user)}
+                            >
+                              <span className="tw:inline-flex">
+                                <Tip title="Delete">
+                                  <Button
+                                    size="icon-sm"
+                                    variant="outline"
+                                    aria-label={`Delete ${user.username}`}
+                                    className="tw:text-destructive tw:hover:text-destructive"
+                                  >
+                                    <Trash2 />
+                                  </Button>
+                                </Tip>
+                              </span>
+                            </Confirm>
+                          )}
                         </span>
                       </TableCell>
                     </TableRow>

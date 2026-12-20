@@ -57,13 +57,11 @@ describe('SQL runner: starting statements on an Azure Storage account', () => {
       .toBe("SELECT *\nFROM azureBlobStorage('curated', 'metadata/*.parquet', 'Parquet')\nLIMIT 100");
   });
 
-  it('lists the files of a folder of other files; a folder of folders gets a commented template', () => {
+  it('lists the files of any other folder, at every level, with blob_ls', () => {
     expect(starterSql(entry('curated._pipeline/', ['pipeline.tgz', 'state.tgz']), 'azurestorage'))
-      .toBe("SELECT _path, _size\nFROM azureBlobStorage('curated', '_pipeline/*', 'One')\nLIMIT 100");
-    const tree = starterSql(entry('curated.h5/', ['das_a/', 'das_b/']), 'azurestorage');
-    expect(tree.split('\n').filter((line) => line && !line.startsWith('--'))).toEqual([]);
-    expect(tree).toContain("azureBlobStorage('curated', 'h5/das_a/<folder>/*.h5', 'One')");
-    expect(tree).toContain("h5_ls('curated', 'h5/das_a/<path>.h5')");
+      .toBe("SELECT path, size, last_modified\nFROM blob_ls('curated', '_pipeline/')\nORDER BY path\nLIMIT 100");
+    expect(starterSql(entry('curated.h5/', ['das_a/', 'das_b/']), 'azurestorage'))
+      .toBe("SELECT path, size, last_modified\nFROM blob_ls('curated', 'h5/')\nORDER BY path\nLIMIT 100");
   });
 
   it('opens an HDF5 file with h5_ls, quoting as ClickHouse does', () => {

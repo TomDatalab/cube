@@ -2,7 +2,7 @@ import { useEffect, useReducer } from 'react';
 import { Button, Modal, Select, Space, Typography, message } from 'antd';
 
 import { Alert } from '../../atoms';
-import { FileContent, OrgNode, PLATFORM, modelApi } from './api';
+import { FileContent, OrgNode, modelApi } from './api';
 import { CodeEditor, CodeView } from './NumberedCode';
 import { initialEditor, problemLines, readOnlyReason, reduce } from './editor';
 import type { OrgDetail, OrgSummary } from './tree';
@@ -92,7 +92,6 @@ export function FileDetail({
           style={{ width: '100%' }}
           placeholder="Escolha o destino"
           options={[
-            ...(org.slug === PLATFORM ? [] : [{ value: '', label: 'Plataforma' }]),
             ...orgs.filter((o) => o.id && o.slug !== org.slug).map((o) => ({ value: o.id!, label: o.name })),
           ]}
           onChange={(value: string) => {

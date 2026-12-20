@@ -35,6 +35,8 @@ import {
   listStorageFolders, rootHint, sortStorageRoots, STORAGE_PATH, StorageFile, updateFile, uploadFile,
 } from './storageApi';
 import { StorageOverview } from './StorageOverview';
+import { useScope } from '../../hooks/scope';
+import { scopeWorkspaces } from '../../shared/scope';
 
 const { Content, Sider } = Layout;
 
@@ -176,7 +178,18 @@ export function StoragePage() {
 
   const [treeCollapsed, toggleTree] = useCollapsed('cubePlayground.storageTreeCollapsed');
   const [treeWidth, setTreeWidth] = useResizable('cubePlayground.storageTreeWidth', TREE_WIDTH.initial, TREE_WIDTH.min, TREE_WIDTH.max);
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
+  const [allWorkspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
+  // Only what the top bar's scope shows: a workspace, or an organization.
+  const scope = useScope(basePath);
+  const workspaces = useMemo(
+    () => allWorkspaces && scopeWorkspaces(allWorkspaces, scope),
+    [allWorkspaces, scope.workspace, scope.organizationId], // eslint-disable-line react-hooks/exhaustive-deps
+  );
+  // One organization shown: its workspaces show at once.
+  useEffect(() => {
+    const orgs = [...new Set((workspaces ?? []).map((w) => w.organizationId))];
+    if (orgs.length === 1) setExpandedKeys((k) => [...new Set([...k, `org:${orgs[0]}`])]);
+  }, [workspaces]);
   const [error, setError] = useState<string | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
   const [listings, setListings] = useState<Record<string, Listing>>({});
@@ -207,8 +220,6 @@ export function StoragePage() {
       (ws) => {
         if (!live) return;
         setWorkspaces(ws);
-        const orgs = [...new Set(ws.map((w) => w.organizationId))];
-        if (orgs.length === 1) setExpandedKeys((k) => [...new Set([...k, `org:${orgs[0]}`])]);
       },
       (e) => live && setError(e?.message || 'Could not list the workspaces')
     );

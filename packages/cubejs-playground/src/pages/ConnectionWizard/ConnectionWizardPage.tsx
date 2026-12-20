@@ -4,6 +4,7 @@ import styled from 'styled-components';
 import { usePlaygroundContext } from '../../hooks';
 
 import envVarsDatabaseMap from '../../shared/env-vars-db-map';
+import { byCategory } from '../../shared/connector-categories';
 import { onUnauthorized } from '../../shared/auth';
 import { playgroundKeyHeaders } from '../../shared/helpers';
 import { fetchPoll, fetchWithTimeout } from '../../utils';
@@ -358,15 +359,20 @@ export function ConnectionWizardPage({ history }) {
         <>
           <Paragraph>Select a database type</Paragraph>
 
-          <Row gutter={[12, 12]}>
-            {databases.map((databaseOption) => (
-              <Col xl={8} lg={8} md={12} sm={24} xs={24} key={databaseOption.title}>
-                <DatabaseCardWrapper onClick={handleDatabaseSelect(databaseOption)}>
-                  <DatabaseCard db={databaseOption} />
-                </DatabaseCardWrapper>
-              </Col>
-            ))}
-          </Row>
+          {byCategory(databases).map(({ category, items }) => (
+            <section key={category.key} data-testid={`wizard-category-${category.key}`} style={{ marginBottom: 24 }}>
+              <Title level={5} style={{ marginBottom: 12 }}>{category.title}</Title>
+              <Row gutter={[12, 12]}>
+                {items.map((databaseOption) => (
+                  <Col xl={8} lg={8} md={12} sm={24} xs={24} key={databaseOption.title}>
+                    <DatabaseCardWrapper onClick={handleDatabaseSelect(databaseOption)}>
+                      <DatabaseCard db={databaseOption} />
+                    </DatabaseCardWrapper>
+                  </Col>
+                ))}
+              </Row>
+            </section>
+          ))}
         </>
       )}
     </Layout>

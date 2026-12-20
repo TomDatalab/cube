@@ -47,6 +47,8 @@ import {
   workspaceMenu,
 } from './folderTree';
 import { readTextFile } from './xml';
+import { useScope } from '../../hooks/scope';
+import { scopeWorkspaces } from '../../shared/scope';
 
 const { Content, Sider } = Layout;
 
@@ -449,7 +451,13 @@ function ObjectsPageBody() {
 
   const [treeCollapsed, toggleTree] = useCollapsed('cubePlayground.dashboardsTreeCollapsed');
   const [treeWidth, setTreeWidth] = useResizable('cubePlayground.dashboardsTreeWidth', TREE_WIDTH.initial, TREE_WIDTH.min, TREE_WIDTH.max);
-  const [workspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
+  const [allWorkspaces, setWorkspaces] = useState<WorkspaceSummary[] | null>(null);
+  // Only what the top bar's scope shows: a workspace, or an organization.
+  const scope = useScope(basePath);
+  const workspaces = useMemo(
+    () => allWorkspaces && scopeWorkspaces(allWorkspaces, scope),
+    [allWorkspaces, scope.workspace, scope.organizationId], // eslint-disable-line react-hooks/exhaustive-deps
+  );
   const [error, setError] = useState<string | null>(null);
   const [expandedKeys, setExpandedKeys] = useState<string[]>([]);
   const [listings, setListings] = useState<Record<string, Listing>>({});
@@ -489,9 +497,6 @@ function ObjectsPageBody() {
       (ws) => {
         if (!live) return;
         setWorkspaces(ws);
-        // One organization: its workspaces show at once.
-        const orgs = [...new Set(ws.map((w) => w.organizationId))];
-        if (orgs.length === 1) setExpandedKeys([`org:${orgs[0]}`]);
       },
       (e) => live && setError(e?.message || 'Could not list the workspaces')
     );
@@ -612,6 +617,18 @@ function ObjectsPageBody() {
   const selectedKey = id ? `dash:${id}` : (selectedWs ? `ws:${selectedWs}` : null);
 
   const expand = (...keys: string[]) => setExpandedKeys((k) => [...new Set([...k, ...keys])]);
+
+  // One organization shown: its workspaces show at once; one workspace
+  // shown (the one the top bar chose): it opens.
+  useEffect(() => {
+    if (!workspaces) return;
+    const orgs = [...new Set(workspaces.map((w) => w.organizationId))];
+    if (orgs.length === 1) expand(`org:${orgs[0]}`);
+    if (workspaces.length === 1 && !id) {
+      setSelectedWs((current) => current ?? workspaces[0].id);
+      expand(`ws:${workspaces[0].id}`);
+    }
+  }, [workspaces]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // The handlers that make an element a drop target for the dragged dashboard: `folderId` in
   // `workspaceId` (null = its root). Native drag and drop, the same in the panel and the tree

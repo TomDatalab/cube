@@ -14,6 +14,7 @@ const inAnHour = () => new Date(Date.now() + 3600_000).toISOString();
 describe('Playground login', () => {
   beforeEach(() => {
     sessionStorage.clear();
+    localStorage.clear();
   });
 
   afterEach(() => {
@@ -37,11 +38,28 @@ describe('Playground login', () => {
 
     expect(fetchMock).toHaveBeenCalledWith('/cube/v1/auth/login', expect.objectContaining({
       method: 'POST',
-      body: JSON.stringify({ username: 'admin', password: 'secret' }),
+      body: JSON.stringify({ username: 'admin', password: 'secret', remember: false }),
     }));
     expect(session.user.id).toBe('admin');
     expect(getSession()?.token).toBe('jwt');
     expect(authHeaders()).toEqual({ Authorization: 'jwt' });
+  });
+
+  it('keeps me signed in across browser restarts only when asked', async () => {
+    vi.stubGlobal('fetch', vi.fn(() => answer(200, {
+      token: 'long', expiresAt: inAnHour(), user: { id: 'u1', username: 'ann', platformAdmin: false },
+    })));
+    await login('/cube', 'ann@example.com', 'secret', true);
+    expect(localStorage.getItem('cubePlaygroundSession')).toContain('long');
+    // A new tab: nothing in its sessionStorage, the kept session signs it in.
+    sessionStorage.clear();
+    expect(getSession()?.token).toBe('long');
+    logout();
+    expect(localStorage.getItem('cubePlaygroundSession')).toBeNull();
+    expect(getSession()).toBeNull();
+
+    await login('/cube', 'ann', 'secret');
+    expect(localStorage.getItem('cubePlaygroundSession')).toBeNull();
   });
 
   it('shows the server message for a wrong password', async () => {

@@ -2,13 +2,13 @@ import {
   ReactNode, useEffect, useRef, useState,
 } from 'react';
 import {
-  CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Sigma, Type, Wrench, X,
+  CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Pencil, Plus, Sigma, Trash2, Type, Wrench, X,
 } from 'lucide-react';
 
 import { Checkbox } from '@/components/ui/checkbox';
 import { Input } from '@/components/ui/input';
 import { Switch } from '@/components/ui/switch';
-import { EmptyState, Field, SearchInput, SimpleSelect } from '@/components/kit';
+import { Confirm, EmptyState, Field, SearchInput, SimpleSelect } from '@/components/kit';
 import { cn } from '@/lib/utils';
 
 import { DASHBOARD_PALETTES, TEXT_SWATCHES } from '../../QueryBuilderV2/utils/chart-colors';
@@ -25,6 +25,10 @@ import {
   joinKey, queryCubes, reachCount, slicerFields,
 } from './filters';
 import { useDashboardFilters } from './filterContext';
+import { SourceDialog } from './SourceDialog';
+import {
+  Agg, AGGS, ColumnKind, COUNT_MEMBER, measureName, measureTitle, Source, sourceCubeName,
+} from './sources';
 import { Button } from '@/components/ui/button';
 import {
   isElement, isFilter, LIST_FILTERS, TREE_FILTERS, PALETTE_IDS, PaletteId, VISUALS, VISUAL_BY_ID, VisualId, WellId, WellSpec,
@@ -1003,14 +1007,142 @@ type DataProps = {
   readOnly: boolean;
   onChange: (chart: ChartSpec) => void;
   onClose: () => void;
+  // The dashboard's connection sources (sources.ts), and how to change them.
+  basePath?: string;
+  workspaceId?: string;
+  sources?: Source[];
+  onAddSource?: (source: Source) => void;
+  onUpdateSource?: (source: Source) => void;
+  onRemoveSource?: (id: string) => void;
+  // How many visuals read a source.
+  sourceUses?: (id: string) => number;
 };
 
+const nativeSelect = 'tw:h-6 tw:rounded tw:border tw:border-border tw:bg-background tw:px-1 tw:text-xs';
+
+/** A source's fields: each column with its kind, and a measure per number column with its aggregation. */
+function SourceFields({
+  source, chart, readOnly, term, onChange, onUpdateSource,
+}: {
+  source: Source;
+  chart: ChartSpec | null;
+  readOnly: boolean;
+  term: string;
+  onChange: (chart: ChartSpec) => void;
+  onUpdateSource?: (source: Source) => void;
+}) {
+  const cube = sourceCubeName(source.id);
+  const used = new Set(chart ? chartFields(chart) : []);
+  const [aggs, setAggs] = useState<Record<string, Agg>>({});
+  const shown = source.columns.filter((c) => !term || c.name.toLowerCase().includes(term));
+  // The aggregation of a column in the chart, else the one picked, else sum.
+  const aggOf = (column: string): Agg => (
+    AGGS.find((a) => used.has(measureName(source.id, column, a))) ?? aggs[column] ?? 'sum'
+  );
+  const toggle = (member: string, kind: MemberKind, on: boolean) => {
+    if (chart) onChange(on ? addField({ ...chart, cube }, member, kind) : removeField(chart, member));
+  };
+  const row = (key: string, testid: string, member: string, kind: MemberKind, label: ReactNode, extra?: ReactNode) => (
+    <div
+      key={key}
+      draggable={!readOnly}
+      onDragStart={(e) => {
+        e.dataTransfer.setData(FIELD_DRAG, member);
+        e.dataTransfer.setData('text/plain', member);
+      }}
+      className="tw:group tw:flex tw:items-center tw:gap-1.5 tw:rounded tw:px-1 tw:py-0.5 tw:text-sm tw:hover:bg-accent"
+      data-testid={testid}
+    >
+      <GripVertical className="tw:size-3 tw:cursor-grab tw:text-muted-foreground/50 tw:group-hover:text-muted-foreground" />
+      <Checkbox
+        checked={used.has(member)}
+        disabled={readOnly || !chart}
+        aria-label={`Use ${member}`}
+        onCheckedChange={(v) => toggle(member, kind, v === true)}
+      />
+      {kindIcon(kind)}
+      <span className="schema-tree-label tw:truncate" title={member}>{label}</span>
+      {extra ? <span className="tw:ml-auto tw:flex-none">{extra}</span> : null}
+    </div>
+  );
+  const heading = (title: string) => (
+    <div className="tw:px-1 tw:py-1 tw:text-[11px] tw:font-semibold tw:uppercase tw:tracking-wide tw:text-primary">{title}</div>
+  );
+  const numbers = shown.filter((c) => c.kind === 'number');
+  return (
+    <>
+      <div className="tw:mb-2">
+        {heading('Measures')}
+        {!term || 'count of rows'.includes(term)
+          ? row('__count', `field-${cube}.${COUNT_MEMBER}`, `${cube}.${COUNT_MEMBER}`, 'measure', 'Count of rows')
+          : null}
+        {numbers.map((c) => {
+          const agg = aggOf(c.name);
+          const member = measureName(source.id, c.name, agg);
+          return row(`m-${c.name}`, `measure-${c.name}`, member, 'measure', measureTitle(c.name, agg), (
+            <select
+              className={nativeSelect}
+              value={agg}
+              disabled={readOnly}
+              aria-label={`Aggregation of ${c.name}`}
+              data-testid={`agg-${c.name}`}
+              onChange={(e) => {
+                const next = e.target.value as Agg;
+                setAggs((a) => ({ ...a, [c.name]: next }));
+                // In the chart already: the field takes the new aggregation in place.
+                if (chart && used.has(member)) {
+                  const wells = Object.fromEntries(Object.entries(chart.wells).map(([w, fields]) => [
+                    w, (fields ?? []).map((f) => (f === member ? measureName(source.id, c.name, next) : f)),
+                  ]));
+                  onChange({ ...chart, wells });
+                }
+              }}
+            >
+              {AGGS.map((a) => <option key={a} value={a}>{a === 'count_distinct' ? 'distinct' : a}</option>)}
+            </select>
+          ));
+        })}
+      </div>
+      <div className="tw:mb-2">
+        {heading('Columns')}
+        {shown.map((c) => row(`c-${c.name}`, `field-${cube}.${c.name}`, `${cube}.${c.name}`, c.kind === 'time' ? 'time' : 'dimension', c.name, readOnly ? (
+          <span className="schema-tree-column-type">{c.kind}</span>
+        ) : (
+          <select
+            className={nativeSelect}
+            value={c.kind}
+            aria-label={`Kind of ${c.name}`}
+            data-testid={`kind-${c.name}`}
+            onChange={(e) => onUpdateSource?.({
+              ...source,
+              columns: source.columns.map((x) => (x.name === c.name ? { ...x, kind: e.target.value as ColumnKind } : x)),
+            })}
+          >
+            {(['text', 'number', 'time'] as ColumnKind[]).map((k) => <option key={k} value={k}>{k}</option>)}
+          </select>
+        )))}
+      </div>
+    </>
+  );
+}
+
 /** Power BI's Data pane: the cube's fields, dragged into a well or ticked into the first that takes them. */
-export function DataPane({ cubes, error, chart, readOnly, onChange, onClose }: DataProps) {
+export function DataPane({
+  cubes, error, chart, readOnly, onChange, onClose,
+  basePath, workspaceId, sources = [], onAddSource, onUpdateSource, onRemoveSource, sourceUses,
+}: DataProps) {
   const [search, setSearch] = useState('');
   const [browse, setBrowse] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<'add' | 'edit' | null>(null);
   const cubeName = chart?.cube ?? browse;
   const cube = cubes?.find((c) => c.name === cubeName) ?? null;
+  const source = cube?.kind === 'source' ? sources.find((x) => sourceCubeName(x.id) === cube.name) ?? null : null;
+  const canEditSources = !readOnly && !!onAddSource && !!basePath && !!workspaceId;
+  const remove = () => {
+    if (!source) return;
+    setBrowse(null);
+    onRemoveSource?.(source.id);
+  };
   const used = new Set(chart ? chartFields(chart) : []);
   const term = search.trim().toLowerCase();
   const match = (m: Member) => !term || m.title.toLowerCase().includes(term) || m.name.toLowerCase().includes(term);
@@ -1062,17 +1194,67 @@ export function DataPane({ cubes, error, chart, readOnly, onChange, onClose }: D
           placeholder={cubes ? 'Choose a cube' : 'Loading…'}
           loading={!cubes && !error}
           disabled={readOnly && !!chart}
-          options={(cubes ?? []).map((c) => ({ value: c.name, label: c.title, group: c.kind === 'view' ? 'Views' : 'Cubes' }))}
+          options={[
+            ...(cubes ?? []).filter((c) => c.kind !== 'source'),
+            ...(cubes ?? []).filter((c) => c.kind === 'source'),
+          ].map((c) => ({ value: c.name, label: c.title, group: c.kind === 'view' ? 'Views' : c.kind === 'source' ? 'Connections' : 'Cubes' }))}
           onChange={(name) => {
             setBrowse(name ?? null);
             // Another cube: the chart starts over with its fields.
             if (chart && name !== chart.cube) onChange({ ...chart, cube: name ?? null, wells: {}, time: { ...chart.time, filter: null } });
           }}
         />
+        {canEditSources || (source && !readOnly) ? (
+          <div className="tw:flex tw:flex-wrap tw:items-center tw:gap-1">
+            {canEditSources ? (
+              <Button size="xs" variant="outline" data-testid="add-source" onClick={() => setDialog('add')}>
+                <Plus /> Connection source
+              </Button>
+            ) : null}
+            {source && canEditSources ? (
+              <Button size="icon-xs" variant="ghost" title={`Edit ${source.name}`} aria-label={`Edit ${source.name}`} data-testid="edit-source" onClick={() => setDialog('edit')}>
+                <Pencil />
+              </Button>
+            ) : null}
+            {source && !readOnly && onRemoveSource ? (
+              (sourceUses?.(source.id) ?? 0) > 0 ? (
+                <Confirm title={`${sourceUses!(source.id)} visual(s) use ${source.name}; they will be emptied.`} okText="Remove" onConfirm={remove}>
+                  <Button size="icon-xs" variant="ghost" title={`Remove ${source.name}`} aria-label={`Remove ${source.name}`} data-testid="remove-source"><Trash2 /></Button>
+                </Confirm>
+              ) : (
+                <Button size="icon-xs" variant="ghost" title={`Remove ${source.name}`} aria-label={`Remove ${source.name}`} data-testid="remove-source" onClick={remove}>
+                  <Trash2 />
+                </Button>
+              )
+            ) : null}
+          </div>
+        ) : null}
         <SearchInput value={search} onChange={setSearch} placeholder="Search fields" />
       </div>
+      {dialog && basePath && workspaceId ? (
+        <SourceDialog
+          basePath={basePath}
+          workspaceId={workspaceId}
+          initial={dialog === 'edit' ? source ?? undefined : undefined}
+          existing={sources}
+          onClose={() => setDialog(null)}
+          onSave={(saved) => {
+            if (dialog === 'edit') onUpdateSource?.(saved);
+            else {
+              onAddSource?.(saved);
+              const name = sourceCubeName(saved.id);
+              setBrowse(name);
+              // An empty visual starts on the new source.
+              if (chart && !chartFields(chart).length) onChange({ ...chart, cube: name, wells: {}, time: { ...chart.time, filter: null } });
+            }
+            setDialog(null);
+          }}
+        />
+      ) : null}
       <div className="tw:flex-1 tw:overflow-y-auto tw:p-2">
-        {cube ? (
+        {source ? (
+          <SourceFields source={source} chart={chart} readOnly={readOnly} term={term} onChange={onChange} onUpdateSource={onUpdateSource} />
+        ) : cube ? (
           <>
             {group('Measures', cube.measures, 'measure')}
             {group('Dimensions', cube.dimensions, 'dimension')}

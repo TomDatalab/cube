@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { CONNECTOR_LOGOS } from '../shared/connector-logos';
 import envVarsDbMap from '../shared/env-vars-db-map';
+import { REST_CONNECTORS } from '../shared/rest-connectors';
 
 // Every connector the server builds (cubedriver's IMPLEMENTED_DB_TYPES).
 const CONNECTORS = [
@@ -10,7 +11,8 @@ const CONNECTORS = [
   'athena', 'mysqlauroraserverless', 'dremio', 'ksql', 'databricks-jdbc', 'hive', 'oracle', 'sqlite', 'duckdb',
   'minio', 'ga4', 'youtube', 'searchconsole', 'meta', 'metaads', 'googleads', 'linkedin', 'tiktok', 'gbp',
   'threads', 'whatsapp', 'pinterest', 'microsoftads', 'sofiadb', 's3', 'ozone', 'azurestorage', 'ceph', 'criteo',
-  'excel', 'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'gdrive', 'gdrivefolders', 'gsheets', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders', 'kaggle', 'huggingface', 'hana', 'sap_s4hana', 'sap_extractors', 'oracle_erp', 'netsuite', 'salesforce', 'sybase', 'sybaseiq', 'teradata',
+  'excel', 'ftp', 'ftpfolders', 'sftp', 'sftpfolders', 'gdrive', 'gdrivefolders', 'gsheets', 'onedrive', 'onedrivefolders', 'sharepoint', 'sharepointfolders', 'kaggle', 'huggingface', 'hana', 'sap_s4hana', 'sap_extractors', 'oracle_erp', 'netsuite', 'salesforce', 'sybase', 'sybaseiq', 'teradata', 'piwebapi', 'gcs',
+  ...REST_CONNECTORS.map((c) => c.id),
 ];
 
 describe('connector logos', () => {

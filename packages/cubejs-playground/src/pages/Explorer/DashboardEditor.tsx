@@ -16,7 +16,7 @@ import { cn } from '@/lib/utils';
 import { lookup, ChartView } from './ChartView';
 import { Ear, EarTabs } from './ChartEars';
 import {
-  changeVisual, ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
+  changeVisual, chartFields, ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
   saveDashboard,
 } from './dashboards';
 import { useWorkspaceMeta } from './meta';
@@ -27,6 +27,10 @@ import { Example } from './examples';
 import { ElementView, readImage } from './elements';
 import { SlicerView } from './slicers';
 import { FilterProvider } from './filterContext';
+import { SourcesProvider } from './sourceLoad';
+import {
+  parseMember, Source, sourceCubeName, sourceCubes, sourceMeasureKey,
+} from './sources';
 import {
   dashboardXml, downloadXml, parseDashboardXml, readTextFile, xmlFileName,
 } from './xml';
@@ -76,8 +80,10 @@ export function DashboardEditor({
   const [conflict, setConflict] = useState(false);
   const [selected, setSelected] = useState<string | null>(null);
   const [tab, setTab] = useState<PaneTab>('build');
-  const [dataOpen, setDataOpen] = useState(true);
-  const [vizOpen, setVizOpen] = useState(true);
+  // A dashboard opens with its panes closed: the toolbar buttons, or a
+  // chart's ears, open them.
+  const [dataOpen, setDataOpen] = useState(false);
+  const [vizOpen, setVizOpen] = useState(false);
   const scrollEnd = useRef<number>();
   const [focus, setFocus] = useState<string | null>(null);
   const [reload, setReload] = useState(0);
@@ -120,7 +126,17 @@ export function DashboardEditor({
     return () => window.removeEventListener('beforeunload', ask);
   }, [dirty]);
 
-  const { cubes, error: metaError } = useWorkspaceMeta(basePath, dashboard?.workspaceId ?? null);
+  const { cubes: modelCubes, error: metaError } = useWorkspaceMeta(basePath, dashboard?.workspaceId ?? null);
+  // The workspace's cubes and the dashboard's connection sources, as cubes too.
+  // Rebuilt only when the sources or their measures in use change: a new array
+  // reloads every visual.
+  const measureKey = sourceMeasureKey(charts);
+  const cubes = useMemo(
+    () => (modelCubes === null && !metaError
+      ? null
+      : [...(modelCubes ?? []), ...sourceCubes(settings.sources, measureKey ? measureKey.split(',') : [])]),
+    [modelCubes, metaError, settings.sources, measureKey],
+  );
   const look = useMemo(() => lookup(cubes), [cubes]);
   const readOnly = !dashboard?.canWrite;
   const layout = useMemo<GridItemLayout[]>(
@@ -134,6 +150,21 @@ export function DashboardEditor({
     setDirty(true);
   };
   const updateChart = (chart: ChartSpec) => change(charts.map((c) => (c.id === chart.id ? chart : c)));
+  // The dashboard's connection sources.
+  const setSources = (sources: Source[]) => {
+    setSettings((s) => ({ ...s, sources }));
+    setDirty(true);
+  };
+  const usesSource = (c: ChartSpec, id: string) => c.cube === sourceCubeName(id)
+    || chartFields(c).some((f) => parseMember(f)?.sourceId === id);
+  const sourceUses = (id: string) => charts.filter((c) => usesSource(c, id)).length;
+  const removeSource = (id: string) => {
+    setSources(settings.sources.filter((x) => x.id !== id));
+    // Its visuals start over, empty.
+    if (sourceUses(id)) {
+      change(charts.map((c) => (usesSource(c, id) ? { ...c, cube: null, wells: {}, time: { ...c.time, filter: null } } : c)));
+    }
+  };
   const addChart = (visual: VisualId, at: { x?: number; y?: number } = {}) => {
     const chart = newChart(visual, at, charts);
     // A new visual starts on the cube the others use.
@@ -434,6 +465,7 @@ export function DashboardEditor({
   const focused = charts.find((c) => c.id === focus);
 
   return (
+    <SourcesProvider basePath={basePath} workspaceId={dashboard.workspaceId} sources={settings.sources}>
     <FilterProvider charts={charts} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes}>
     <div className="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col" data-testid="dashboard-editor">
       <Prompt when={dirty} message="This dashboard has changes that are not saved. Leave anyway?" />
@@ -603,12 +635,27 @@ export function DashboardEditor({
             />
             ) : null}
             {dataOpen ? (
-              <DataPane cubes={cubes} error={metaError} chart={current} readOnly={readOnly} onChange={updateChart} onClose={() => setDataOpen(false)} />
+              <DataPane
+                cubes={cubes}
+                error={metaError}
+                chart={current}
+                readOnly={readOnly}
+                onChange={updateChart}
+                onClose={() => setDataOpen(false)}
+                basePath={basePath}
+                workspaceId={dashboard.workspaceId}
+                sources={settings.sources}
+                onAddSource={(source) => setSources([...settings.sources, source])}
+                onUpdateSource={(source) => setSources(settings.sources.map((x) => (x.id === source.id ? source : x)))}
+                onRemoveSource={removeSource}
+                sourceUses={sourceUses}
+              />
             ) : null}
           </>
         )}
       </div>
     </div>
     </FilterProvider>
+    </SourcesProvider>
   );
 }
