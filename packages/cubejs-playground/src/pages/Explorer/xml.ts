@@ -29,6 +29,12 @@ function chartXml(c: ChartSpec, pad: string): string {
   lines.push(`${pad}<visual${attrs({ id: c.id, type: c.visual, x, y, w, h })}>`);
   lines.push(`${pad}  <title>${escapeXml(c.title)}</title>`);
   if (c.cube) lines.push(`${pad}  <cube>${escapeXml(c.cube)}</cube>`);
+  if (c.parent) lines.push(`${pad}  <parent${attrs({ stack: c.parent.stack, panel: c.parent.panel })}/>`);
+  if (c.stack) {
+    lines.push(`${pad}  <stack${attrs({ selector: c.stack.selector, active: c.stack.active })}>`);
+    c.stack.panels.forEach((p) => lines.push(`${pad}    <panel${attrs({ id: p.id, icon: p.icon })}>${escapeXml(p.title)}</panel>`));
+    lines.push(`${pad}  </stack>`);
+  }
   const wells = Object.entries(c.wells).filter(([, f]) => f?.length);
   if (wells.length) {
     lines.push(`${pad}  <wells>`);
@@ -170,6 +176,16 @@ export function parseDashboardXml(text: string): { name: string; settings: Setti
       } : undefined,
       format,
     };
+    const parent = child(v, 'parent');
+    if (parent) chart.parent = { stack: parent.getAttribute('stack') ?? '', panel: parent.getAttribute('panel') ?? '' };
+    const stack = child(v, 'stack');
+    if (stack) {
+      chart.stack = {
+        selector: stack.getAttribute('selector') ?? undefined,
+        active: stack.getAttribute('active') ?? undefined,
+        panels: children(stack, 'panel').map((p) => ({ id: p.getAttribute('id') ?? '', icon: p.getAttribute('icon') ?? 'none', title: p.textContent ?? '' })),
+      };
+    }
     const t = child(v, 'text');
     const img = child(v, 'image');
     if (t || img) {

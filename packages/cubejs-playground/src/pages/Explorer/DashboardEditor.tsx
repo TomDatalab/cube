@@ -16,9 +16,10 @@ import { cn } from '@/lib/utils';
 import { lookup, ChartView } from './ChartView';
 import { Ear, EarTabs } from './ChartEars';
 import {
-  changeVisual, chartFields, ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
-  saveDashboard,
+  changeVisual, chartFields, chartsIn, ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
+  ParentRef, removeWithChildren, saveDashboard, topCharts,
 } from './dashboards';
+import { PanelStackView, shownPanel } from './panelStack';
 import { useWorkspaceMeta } from './meta';
 import {
   addField, CHART_DRAG, DataPane, FIELD_DRAG, PaneTab, VISUAL_DRAG, VisualizationsPane,
@@ -139,10 +140,14 @@ export function DashboardEditor({
   );
   const look = useMemo(() => lookup(cubes), [cubes]);
   const readOnly = !dashboard?.canWrite;
+  // The canvas lays out its own visuals; those in a stack's panels are laid out in the panel.
+  const top = useMemo(() => topCharts(charts), [charts]);
   const layout = useMemo<GridItemLayout[]>(
-    () => charts.map((c) => ({ i: c.id, ...c.layout, minW: 2, minH: 3 })),
-    [charts]
+    () => top.map((c) => ({ i: c.id, ...c.layout, minW: 2, minH: 3 })),
+    [top]
   );
+  // The panel each stack shows, as the viewer picked it (not saved: the stack's default is).
+  const [shown, setShown] = useState<Record<string, string>>({});
   const current = charts.find((c) => c.id === selected) ?? null;
 
   const change = (next: ChartSpec[]) => {
@@ -165,8 +170,9 @@ export function DashboardEditor({
       change(charts.map((c) => (usesSource(c, id) ? { ...c, cube: null, wells: {}, time: { ...c.time, filter: null } } : c)));
     }
   };
-  const addChart = (visual: VisualId, at: { x?: number; y?: number } = {}) => {
+  const addChart = (visual: VisualId, at: { x?: number; y?: number } = {}, parent?: ParentRef) => {
     const chart = newChart(visual, at, charts);
+    if (parent) chart.parent = parent;
     // A new visual starts on the cube the others use.
     chart.cube = charts.find((c) => c.cube)?.cube ?? null;
     change([...charts, chart]);
@@ -191,10 +197,11 @@ export function DashboardEditor({
     if (example.hint) notify.info(example.hint);
   };
   // A logo dropped from the desktop: an image element where it fell.
-  const addImage = async (file: File, at: { x?: number; y?: number }) => {
+  const addImage = async (file: File, at: { x?: number; y?: number }, parent?: ParentRef) => {
     try {
       const image = await readImage(file);
       const chart = newChart('image', at, charts);
+      if (parent) chart.parent = parent;
       chart.title = file.name;
       chart.element = { ...chart.element!, image, alt: file.name.replace(/\.[^.]+$/, '') };
       change([...charts, chart]);
@@ -233,11 +240,10 @@ export function DashboardEditor({
     setSelected(copy.id);
   };
   const removeChart = (chartId: string) => {
-    // Out of the filters that applied to it, too.
-    change(charts.filter((c) => c.id !== chartId).map((c) => (c.slicer?.targets.includes(chartId)
-      ? { ...c, slicer: { ...c.slicer, targets: c.slicer.targets.filter((t) => t !== chartId) } }
-      : c)));
-    if (selected === chartId) setSelected(null);
+    // Out of the filters that applied to it, too; a stack goes with the visuals in its panels.
+    const next = removeWithChildren(charts, chartId);
+    change(next);
+    if (selected && !next.some((c) => c.id === selected)) setSelected(null);
     if (focus === chartId) setFocus(null);
   };
   const openEar = (chart: ChartSpec, ear: Ear) => {
@@ -325,7 +331,73 @@ export function DashboardEditor({
     }
   };
 
-  const card = (chart: ChartSpec) => {
+  // Where a visual or an image file dropped on a grid lands: on the canvas, or in a panel.
+  const dropOnGrid = (item: GridItemLayout | undefined, event: DragEvent, parent?: ParentRef) => {
+    if (event.dataTransfer?.types.includes(CHART_DRAG)) return;
+    const at = item ? { x: item.x, y: item.y } : {};
+    const file = event.dataTransfer?.files?.[0];
+    if (file) {
+      addImage(file, at, parent);
+      return;
+    }
+    const visual = (event.dataTransfer?.getData(VISUAL_DRAG) || (window as any).__dashboardDragType) as VisualId;
+    (window as any).__dashboardDragType = undefined;
+    if (VISUAL_IDS.includes(visual)) addChart(visual, at, parent);
+  };
+  const dragSize = (e: DragEvent) => {
+    // Only visuals and image files land on the grid; fields go into a visual.
+    if (e.dataTransfer?.types.includes(FIELD_DRAG)) return false;
+    // A visual on its way to a filter: no room opens, nothing moves.
+    if (e.dataTransfer?.types.includes(CHART_DRAG)) return false;
+    if (e.dataTransfer?.types.includes('Files')) return VISUAL_BY_ID.image.size;
+    const v = (window as any).__dashboardDragType as VisualId | undefined;
+    return v && VISUAL_BY_ID[v] ? VISUAL_BY_ID[v].size : undefined;
+  };
+  const inStack = (e: Event) => Boolean((e.target as Element | null)?.closest?.('.panel-stack-body'));
+
+  // The visuals of one panel of a stack, on a grid of their own.
+  const panelGrid = (stack: ChartSpec, panelId: string) => {
+    const kids = chartsIn(charts, stack.id, panelId);
+    const parent = { stack: stack.id, panel: panelId };
+    return (
+      // A drop here is the panel's, not the canvas's too.
+      <div className="tw:h-full" onDrop={(e) => e.stopPropagation()} data-testid="panel-grid">
+        {!kids.length ? (
+          <EmptyState className="tw:pointer-events-none tw:absolute tw:inset-x-0 tw:top-10 tw:text-xs">
+            {readOnly ? 'This panel has no visuals yet.' : 'Drag a visual from the Visualizations pane into this panel.'}
+          </EmptyState>
+        ) : null}
+        <Grid
+          key={panelId}
+          className="dashboard-grid panel-grid tw:min-h-full"
+          layout={kids.map((c) => ({ i: c.id, ...c.layout, minW: 2, minH: 3 }))}
+          cols={GRID_COLUMNS}
+          rowHeight={ROW_HEIGHT}
+          margin={[10, 10]}
+          isDraggable={!readOnly}
+          isResizable={!readOnly}
+          isDroppable={!readOnly}
+          droppingItem={{ i: '__dropping__', w: 6, h: 8 }}
+          draggableHandle=".chart-drag-in"
+          compactType="vertical"
+          onDropDragOver={(e) => {
+            // A stack inside a stack takes the drop in its own panel.
+            if ((e.target as Element | null)?.closest?.('.panel-stack-body') !== (e.currentTarget as Element | null)?.closest?.('.panel-stack-body')) return false;
+            return dragSize(e as unknown as DragEvent);
+          }}
+          onLayoutChange={(next) => {
+            const placed = applyLayout(charts, next.filter((l) => l.i !== '__dropping__'));
+            if (placed !== charts) change(placed);
+          }}
+          onDrop={(_layout, item, event) => dropOnGrid(item, event as DragEvent, parent)}
+        >
+          {kids.map((c) => card(c, true))}
+        </Grid>
+      </div>
+    );
+  };
+
+  const card = (chart: ChartSpec, nested = false) => {
     const isSelected = chart.id === selected;
     const linkable = !readOnly && hasFilters && !isFilter(chart.visual) && !isElement(chart.visual);
     const isTarget = Boolean(selectedFilter?.slicer?.targets.includes(chart.id));
@@ -360,7 +432,7 @@ export function DashboardEditor({
       >
         <div className="tw:flex tw:min-h-8 tw:items-center tw:gap-1.5 tw:px-3 tw:pt-2">
           {readOnly ? null : (
-            <span className="chart-drag dashboard-chrome tw:-ml-1 tw:cursor-move tw:text-muted-foreground/40 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100" title="Drag to move" aria-label="Move visual">
+            <span className={cn(nested ? 'chart-drag-in' : 'chart-drag', 'dashboard-chrome tw:-ml-1 tw:cursor-move tw:text-muted-foreground/40 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100')} title="Drag to move" aria-label="Move visual">
               <GripVertical className="tw:size-4" />
             </span>
           )}
@@ -432,7 +504,12 @@ export function DashboardEditor({
         </div>
         <div className="tw:min-h-0 tw:flex-1 tw:px-2 tw:pb-2">
           {isFilter(chart.visual) ? <SlicerView chart={chart} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} /> : null}
-          {isFilter(chart.visual) ? null : isElement(chart.visual)
+          {chart.visual === 'panelStack' ? (
+            <PanelStackView chart={chart} shown={shownPanel(chart, shown[chart.id])} onShow={(p) => setShown((m) => ({ ...m, [chart.id]: p }))}>
+              {(panelId) => panelGrid(chart, panelId)}
+            </PanelStackView>
+          ) : null}
+          {isFilter(chart.visual) || chart.visual === 'panelStack' ? null : isElement(chart.visual)
             ? <ElementView chart={chart} readOnly={readOnly} onChange={updateChart} onError={(m) => notify.error(m)} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} />
             : (
               <ChartView
@@ -569,10 +646,10 @@ export function DashboardEditor({
           }}
         >
           {focused ? (
-            <div className="tw:h-[calc(100vh-170px)] tw:min-h-80">{card(focused)}</div>
+            <div className="tw:h-[calc(100vh-170px)] tw:min-h-80">{card(focused, Boolean(focused.parent))}</div>
           ) : (
             <>
-              {!charts.length ? (
+              {!top.length ? (
                 <EmptyState className="tw:pointer-events-none tw:absolute tw:inset-x-0 tw:top-24">
                   {readOnly ? 'This dashboard has no visuals yet.' : 'Drag a visual from the Visualizations pane onto the canvas.'}
                 </EmptyState>
@@ -590,13 +667,9 @@ export function DashboardEditor({
                 draggableHandle=".chart-drag"
                 compactType="vertical"
                 onDropDragOver={(e) => {
-                  // Only visuals and image files land on the grid; fields go into a visual.
-                  if (e.dataTransfer?.types.includes(FIELD_DRAG)) return false;
-                  // A visual on its way to a filter: no room opens, nothing moves.
-                  if (e.dataTransfer?.types.includes(CHART_DRAG)) return false;
-                  if (e.dataTransfer?.types.includes('Files')) return VISUAL_BY_ID.image.size;
-                  const v = (window as any).__dashboardDragType as VisualId | undefined;
-                  return v && VISUAL_BY_ID[v] ? VISUAL_BY_ID[v].size : undefined;
+                  // Over a stack's panel: the panel's own grid takes it.
+                  if (inStack(e as unknown as Event)) return false;
+                  return dragSize(e as unknown as DragEvent);
                 }}
                 onLayoutChange={(next) => {
                   const placed = applyLayout(charts, next.filter((l) => l.i !== '__dropping__'));
@@ -608,18 +681,11 @@ export function DashboardEditor({
                   }
                 }}
                 onDrop={(_layout, item, event) => {
-                  if (event.dataTransfer?.types.includes(CHART_DRAG)) return;
-                  const file = event.dataTransfer?.files?.[0];
-                  if (file) {
-                    addImage(file, item ? { x: item.x, y: item.y } : {});
-                    return;
-                  }
-                  const visual = (event.dataTransfer?.getData(VISUAL_DRAG) || (window as any).__dashboardDragType) as VisualId;
-                  (window as any).__dashboardDragType = undefined;
-                  if (VISUAL_IDS.includes(visual)) addChart(visual, item ? { x: item.x, y: item.y } : {});
+                  if (inStack(event as unknown as Event)) return;
+                  dropOnGrid(item, event as DragEvent);
                 }}
               >
-                {charts.map(card)}
+                {top.map((c) => card(c))}
               </Grid>
             </>
           )}
@@ -640,6 +706,7 @@ export function DashboardEditor({
               titleOf={look.title}
               cubes={cubes}
               charts={charts}
+              onCharts={change}
               onClose={() => setVizOpen(false)}
             />
             ) : null}

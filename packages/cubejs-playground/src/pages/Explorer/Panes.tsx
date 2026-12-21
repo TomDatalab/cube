@@ -2,7 +2,7 @@ import {
   ReactNode, useEffect, useRef, useState,
 } from 'react';
 import {
-  CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Pencil, Plus, Sigma, Trash2, Type, Wrench, X, Zap,
+  ArrowDown, ArrowUp, CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Pencil, Plus, Sigma, Trash2, Type, Wrench, X, Zap,
 } from 'lucide-react';
 
 import { Checkbox } from '@/components/ui/checkbox';
@@ -18,7 +18,7 @@ import { readImage } from './elements';
 import {
   ALIGNS, BAR_SHAPES, LINE_HEIGHTS, TEXT_CASES, TEXT_FONTS, TEXT_SPACINGS, ChartSpec, defaultSlicer, SlicerSpec, toCubeQuery, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, defaultElement, EASINGS,
   EFFECT_SPEEDS, FILLS, Granularity, GRANULARITIES, IMAGE_FITS, TEXT_EFFECTS, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS,
-  TEXT_SIZES, TONES, TREND_STYLES,
+  TEXT_SIZES, TONES, TREND_STYLES, addPanel, containerOptions, moveToPanel, PANEL_ICONS, PanelSpec, removePanel, shiftPanel, STACK_SELECTORS, updatePanel,
 } from './dashboards';
 import { BASEMAP_OPTIONS, MAP_OVERLAYS } from './basemaps';
 import { CubeMeta, Member } from './meta';
@@ -130,6 +130,9 @@ type VisualsProps = {
   onClose?: () => void;
   // The dashboard's visuals: what a filter reaches.
   charts?: ChartSpec[];
+  // Replaces all the dashboard's visuals: a change that reaches past one (a panel removed with
+  // its visuals, a visual moved into a panel).
+  onCharts?: (charts: ChartSpec[]) => void;
 };
 
 const GALLERY_LABELS = { visuals: 'Visuals', bigData: 'Big data', examples: `Examples (${EXAMPLE_COUNT})` } as const;
@@ -139,7 +142,7 @@ const GALLERY_TITLES = {
 
 /** Power BI's Visualizations pane: the visual types, then Build or Format for the selected one. */
 export function VisualizationsPane({
-  chart, readOnly, tab, onTab, onAdd, onExample, onChange, kindOf, titleOf, cubes, onClose, charts = [],
+  chart, readOnly, tab, onTab, onAdd, onExample, onChange, kindOf, titleOf, cubes, onClose, charts = [], onCharts,
 }: VisualsProps) {
   const [over, setOver] = useState<WellId | null>(null);
   const [gallery, setGallery] = useState<'visuals' | 'bigData' | 'examples'>(() => (chart && isBig(chart.visual) ? 'bigData' : 'visuals'));
@@ -312,7 +315,16 @@ export function VisualizationsPane({
                 )}
               </>
             ) : null}
-            {tab === 'format' ? <FormatPane chart={chart} readOnly={readOnly} onChange={onChange} cubes={cubes} /> : null}
+            {tab === 'format' ? (
+              <>
+                {chart.visual === 'panelStack'
+                  ? <StackFormat chart={chart} charts={charts} readOnly={readOnly} onChange={onChange} onCharts={onCharts} />
+                  : <FormatPane chart={chart} readOnly={readOnly} onChange={onChange} cubes={cubes} />}
+                {onCharts && charts.some((c) => c.visual === 'panelStack' && c.id !== chart.id)
+                  ? <ContainerPicker chart={chart} charts={charts} readOnly={readOnly} onCharts={onCharts} />
+                  : null}
+              </>
+            ) : null}
           </div>
         </>
       )}
@@ -808,6 +820,12 @@ function SlicerFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOnl
       {chart.visual === 'slicerButtons' ? (
         <Section title="Layout">
           <Choice label="Buttons" value={s.orientation} disabled={readOnly} options={[['horizontal', 'Horizontal'], ['vertical', 'Vertical']]} onChange={(o) => set({ orientation: o })} />
+          <Choice label="Style" value={s.style} disabled={readOnly} options={[['chips', 'Chips'], ['segmented', 'Segmented bar']]} onChange={(o) => set({ style: o })} />
+        </Section>
+      ) : null}
+      {chart.visual === 'slicerDate' ? (
+        <Section title="Layout">
+          <Toggle label="Previous / next day and Today" checked={s.stepper} disabled={readOnly} onChange={(x) => set({ stepper: x })} testid="slicer-stepper-toggle" />
         </Section>
       ) : null}
       <Section title="Reach">
@@ -827,6 +845,110 @@ function SlicerFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOnl
         </div>
       </Section>
     </>
+  );
+}
+
+const SELECTOR_LABELS: Record<(typeof STACK_SELECTORS)[number], string> = { horizontal: 'Tabs on top', vertical: 'Rail on the left', none: 'None' };
+const ICON_LABELS: Record<PanelSpec['icon'], string> = {
+  none: 'No icon', map: 'Map', gantt: 'Timeline', calendar: 'Calendar', server: 'Server', layers: 'Layers', chart: 'Chart',
+  table: 'Table', list: 'List', home: 'Home', gauge: 'Gauge', settings: 'Settings',
+};
+
+/** A panel stack's Format: its panels (name, icon, order), how they are picked, which opens first. */
+export function StackFormat({
+  chart, charts, readOnly, onChange, onCharts,
+}: { chart: ChartSpec; charts: ChartSpec[]; readOnly: boolean; onChange: (c: ChartSpec) => void; onCharts?: (c: ChartSpec[]) => void }) {
+  const s = chart.stack!;
+  const f = chart.format;
+  const count = (panelId: string) => charts.filter((c) => c.parent?.stack === chart.id && c.parent.panel === panelId).length;
+  return (
+    <>
+      <Section title="Title">
+        <Toggle label="Show title" checked={f.showTitle} disabled={readOnly} onChange={(x) => onChange({ ...chart, format: { ...f, showTitle: x } })} />
+        <Input aria-label="Title text" value={chart.title} disabled={readOnly} onChange={(e) => onChange({ ...chart, title: e.target.value })} className="tw:mt-1 tw:h-8" />
+      </Section>
+      <Section title="Selector">
+        <Choice
+          label="Panels picked by"
+          value={s.selector}
+          disabled={readOnly}
+          options={STACK_SELECTORS.map((v) => [v, SELECTOR_LABELS[v]] as const)}
+          onChange={(v) => onChange({ ...chart, stack: { ...s, selector: v } })}
+          testid="stack-selector-choice"
+        />
+        <Choice
+          label="Opens on"
+          value={s.active}
+          disabled={readOnly}
+          options={s.panels.map((p) => [p.id, p.title] as const)}
+          onChange={(v) => onChange({ ...chart, stack: { ...s, active: v } })}
+          testid="stack-default-panel"
+        />
+      </Section>
+      <Section title="Panels">
+        <div className="tw:flex tw:flex-col tw:gap-1.5">
+          {s.panels.map((p, i) => (
+            <div key={p.id} className="tw:flex tw:flex-col tw:gap-1 tw:rounded-md tw:border tw:border-border tw:p-1.5" data-testid="stack-panel-row">
+              <div className="tw:flex tw:items-center tw:gap-1">
+                <Input aria-label={`Panel ${i + 1} name`} value={p.title} disabled={readOnly} onChange={(e) => onChange(updatePanel(chart, p.id, { title: e.target.value }))} className="tw:h-7 tw:flex-1 tw:text-xs" />
+                <Button size="icon" variant="ghost" className="tw:size-7" aria-label="Move up" disabled={readOnly || i === 0} onClick={() => onChange(shiftPanel(chart, p.id, -1))}><ArrowUp className="tw:size-3.5" /></Button>
+                <Button size="icon" variant="ghost" className="tw:size-7" aria-label="Move down" disabled={readOnly || i === s.panels.length - 1} onClick={() => onChange(shiftPanel(chart, p.id, 1))}><ArrowDown className="tw:size-3.5" /></Button>
+                <Button
+                  size="icon"
+                  variant="ghost"
+                  className="tw:size-7"
+                  aria-label="Remove panel"
+                  title={count(p.id) ? `Removes the panel and its ${count(p.id)} visual(s)` : 'Removes the panel'}
+                  data-testid="stack-remove-panel"
+                  disabled={readOnly || s.panels.length <= 1 || !onCharts}
+                  onClick={() => onCharts?.(removePanel(charts, chart.id, p.id))}
+                >
+                  <Trash2 className="tw:size-3.5" />
+                </Button>
+              </div>
+              <div className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:text-[11px] tw:text-muted-foreground">
+                <span>{count(p.id)} visual(s)</span>
+                <SimpleSelect
+                  size="sm"
+                  className="tw:w-28"
+                  value={p.icon}
+                  disabled={readOnly}
+                  options={PANEL_ICONS.map((v) => ({ value: v, label: ICON_LABELS[v] }))}
+                  onChange={(v) => v && onChange(updatePanel(chart, p.id, { icon: v as PanelSpec['icon'] }))}
+                />
+              </div>
+            </div>
+          ))}
+          <Button size="sm" variant="outline" disabled={readOnly} onClick={() => onChange(addPanel(chart))} data-testid="stack-add-panel">
+            <Plus className="tw:size-3.5" /> Add panel
+          </Button>
+        </div>
+      </Section>
+    </>
+  );
+}
+
+/** Where a visual sits: on the canvas or in a panel of a stack. */
+export function ContainerPicker({
+  chart, charts, readOnly, onCharts,
+}: { chart: ChartSpec; charts: ChartSpec[]; readOnly: boolean; onCharts: (c: ChartSpec[]) => void }) {
+  const options = containerOptions(charts, chart.id);
+  const here = chart.parent ? `${chart.parent.stack}/${chart.parent.panel}` : '';
+  return (
+    <Section title="Placement">
+      <Field label="Shown in">
+        <SimpleSelect
+          size="sm"
+          value={here || '__canvas'}
+          disabled={readOnly}
+          options={options.map((o) => ({ value: o.value || '__canvas', label: o.label }))}
+          onChange={(v) => {
+            const hit = options.find((o) => (o.value || '__canvas') === v);
+            if (hit && hit.value !== here) onCharts(moveToPanel(charts, chart.id, hit.ref));
+          }}
+        />
+      </Field>
+    </Section>
   );
 }
 

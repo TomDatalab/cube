@@ -201,12 +201,17 @@ export type Selection = {
 };
 
 export const ORIENTATIONS = ['horizontal', 'vertical'] as const;
+// Buttons as separate chips, or joined in one segmented bar (each value with its amount below).
+export const SLICER_STYLES = ['chips', 'segmented'] as const;
 
 /** A filter's behavior: one value or many, its buttons' layout, an "All" choice, the selection
  * it opens with. */
 export type SlicerSpec = {
   multi: boolean;
   orientation: (typeof ORIENTATIONS)[number];
+  style: (typeof SLICER_STYLES)[number];
+  // A date filter with previous / next day arrows and "Today".
+  stepper: boolean;
   selectAll: boolean;
   defaults: Selection | null;
   // A visual that cannot join the field is filtered on its own field of the same name (e.g. every
@@ -217,8 +222,34 @@ export type SlicerSpec = {
 };
 
 export const defaultSlicer = (visual: VisualId): SlicerSpec => ({
-  multi: visual !== 'slicerButtons', orientation: 'horizontal', selectAll: true, defaults: null, byName: false, targets: [],
+  multi: visual !== 'slicerButtons', orientation: 'horizontal', style: 'chips', stepper: false, selectAll: true, defaults: null, byName: false, targets: [],
 });
+
+// A panel stack (MicroStrategy): panels in the same place, one shown at a time, picked with
+// a selector above (horizontal), beside (vertical) or none.
+export const STACK_SELECTORS = ['horizontal', 'vertical', 'none'] as const;
+export const PANEL_ICONS = ['none', 'map', 'gantt', 'calendar', 'server', 'layers', 'chart', 'table', 'list', 'home', 'gauge', 'settings'] as const;
+export type PanelSpec = { id: string; title: string; icon: (typeof PANEL_ICONS)[number] };
+export type StackSpec = { panels: PanelSpec[]; selector: (typeof STACK_SELECTORS)[number]; active: string };
+// Where a visual is: in a panel of a stack; none on the canvas.
+export type ParentRef = { stack: string; panel: string };
+
+let panelCounter = 0;
+const newPanelId = (taken: { id: string }[]) => {
+  const ids = new Set(taken.map((p) => p.id));
+  let id: string;
+  do {
+    panelCounter += 1;
+    id = `p${Date.now().toString(36)}${panelCounter}`;
+  } while (ids.has(id));
+  return id;
+};
+
+export function defaultStack(): StackSpec {
+  const first = { id: newPanelId([]), title: 'Panel 1', icon: 'none' as const };
+  const second = { id: newPanelId([first]), title: 'Panel 2', icon: 'none' as const };
+  return { panels: [first, second], selector: 'horizontal', active: first.id };
+}
 
 export type ChartSpec = {
   id: string;
@@ -235,6 +266,9 @@ export type ChartSpec = {
   element?: ElementSpec;
   // Filters only.
   slicer?: SlicerSpec;
+  // Panel stacks only.
+  stack?: StackSpec;
+  parent?: ParentRef;
 };
 
 export type Dashboard = {
@@ -343,6 +377,7 @@ export function newChart(visual: VisualId, at: Partial<Layout>, existing: ChartS
     format: isElement(visual) || isFilter(visual) ? { ...defaultFormat(), showTitle: false } : defaultFormat(),
     ...(isElement(visual) ? { element: { ...defaultElement(), text: visual === 'text' ? 'Text' : '' } } : {}),
     ...(isFilter(visual) ? { slicer: defaultSlicer(visual) } : {}),
+    ...(visual === 'panelStack' ? { stack: defaultStack(), format: { ...defaultFormat(), showTitle: false } } : {}),
   };
 }
 
@@ -400,6 +435,8 @@ function parseSlicer(raw: unknown, visual: VisualId): SlicerSpec {
   return {
     multi: typeof e.multi === 'boolean' ? e.multi : d.multi,
     orientation: ORIENTATIONS.includes(e.orientation) ? e.orientation : d.orientation,
+    style: SLICER_STYLES.includes(e.style) ? e.style : d.style,
+    stepper: e.stepper === true,
     selectAll: typeof e.selectAll === 'boolean' ? e.selectAll : d.selectAll,
     defaults: parseSelection(e.defaults),
     byName: e.byName === true,
@@ -554,7 +591,131 @@ function parseChart(raw: unknown, index: number): ChartSpec | null {
     format: parseFormat(raw.format, legacy ? raw.options : undefined),
     ...(isElement(visual) ? { element: parseElement(raw.element) } : {}),
     ...(isFilter(visual) ? { slicer: parseSlicer(raw.slicer, visual) } : {}),
+    ...(visual === 'panelStack' ? { stack: parseStack(raw.stack) } : {}),
+    ...(isObject(raw.parent) && typeof raw.parent.stack === 'string' && typeof raw.parent.panel === 'string'
+      ? { parent: { stack: raw.parent.stack, panel: raw.parent.panel } } : {}),
   };
+}
+
+function parseStack(raw: unknown): StackSpec {
+  const e = isObject(raw) ? raw : {};
+  const panels: PanelSpec[] = (Array.isArray(e.panels) ? e.panels : [])
+    .filter((p: unknown): p is Record<string, any> => isObject(p) && typeof p.id === 'string' && p.id !== '')
+    .map((p: Record<string, any>) => ({
+      id: p.id,
+      title: typeof p.title === 'string' ? p.title : 'Panel',
+      icon: PANEL_ICONS.includes(p.icon) ? p.icon : 'none',
+    }));
+  if (!panels.length) panels.push({ id: newPanelId([]), title: 'Panel 1', icon: 'none' });
+  return {
+    panels,
+    selector: STACK_SELECTORS.includes(e.selector) ? e.selector : 'horizontal',
+    active: panels.some((p) => p.id === e.active) ? e.active : panels[0].id,
+  };
+}
+
+// ---- Panel stacks ----
+
+const inPanel = (charts: ChartSpec[], c: ChartSpec) => {
+  if (!c.parent) return false;
+  const stack = charts.find((s) => s.id === c.parent!.stack && s.visual === 'panelStack');
+  return Boolean(stack?.stack?.panels.some((p) => p.id === c.parent!.panel));
+};
+
+/** The visuals on the canvas itself: not in a panel (one whose stack or panel is gone shows here). */
+export const topCharts = (charts: ChartSpec[]) => charts.filter((c) => !inPanel(charts, c));
+
+/** The visuals in a panel of a stack. */
+export const chartsIn = (charts: ChartSpec[], stack: string, panel: string) => charts.filter((c) => c.parent?.stack === stack && c.parent.panel === panel && inPanel(charts, c));
+
+/** The ids of a visual and, for a stack, of everything in its panels (deep). */
+function withDescendants(charts: ChartSpec[], id: string): Set<string> {
+  const out = new Set([id]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    charts.forEach((c) => {
+      if (c.parent && out.has(c.parent.stack) && !out.has(c.id)) {
+        out.add(c.id);
+        grew = true;
+      }
+    });
+  }
+  return out;
+}
+
+/** The charts without `gone`, and the filters no longer applying to them. */
+function without(charts: ChartSpec[], gone: Set<string>): ChartSpec[] {
+  return charts.filter((c) => !gone.has(c.id)).map((c) => (c.slicer?.targets.some((t) => gone.has(t))
+    ? { ...c, slicer: { ...c.slicer, targets: c.slicer.targets.filter((t) => !gone.has(t)) } }
+    : c));
+}
+
+/** Removes a visual; a stack goes with everything in its panels. */
+export const removeWithChildren = (charts: ChartSpec[], id: string) => without(charts, withDescendants(charts, id));
+
+/** A stack with one more panel, numbered after the others. */
+export function addPanel(stack: ChartSpec): ChartSpec {
+  const s = stack.stack ?? defaultStack();
+  const panel: PanelSpec = { id: newPanelId(s.panels), title: `Panel ${s.panels.length + 1}`, icon: 'none' };
+  return { ...stack, stack: { ...s, panels: [...s.panels, panel] } };
+}
+
+/** Removes a panel and its visuals; the stack shows another. A stack keeps at least one panel. */
+export function removePanel(charts: ChartSpec[], stackId: string, panelId: string): ChartSpec[] {
+  const stack = charts.find((c) => c.id === stackId);
+  const s = stack?.stack;
+  if (!s || s.panels.length <= 1 || !s.panels.some((p) => p.id === panelId)) return charts;
+  const gone = new Set<string>();
+  charts.filter((c) => c.parent?.stack === stackId && c.parent.panel === panelId).forEach((c) => withDescendants(charts, c.id).forEach((x) => gone.add(x)));
+  const panels = s.panels.filter((p) => p.id !== panelId);
+  const active = s.active === panelId ? panels[Math.max(0, s.panels.findIndex((p) => p.id === panelId) - 1)].id : s.active;
+  return without(charts, gone).map((c) => (c.id === stackId ? { ...c, stack: { ...s, panels, active } } : c));
+}
+
+/** A stack with one panel's title or icon changed. */
+export function updatePanel(stack: ChartSpec, panelId: string, patch: Partial<Omit<PanelSpec, 'id'>>): ChartSpec {
+  const s = stack.stack ?? defaultStack();
+  return { ...stack, stack: { ...s, panels: s.panels.map((p) => (p.id === panelId ? { ...p, ...patch } : p)) } };
+}
+
+/** A stack with one panel moved up (-1) or down (1); a panel at an end stays. */
+export function shiftPanel(stack: ChartSpec, panelId: string, by: -1 | 1): ChartSpec {
+  const s = stack.stack ?? defaultStack();
+  const i = s.panels.findIndex((p) => p.id === panelId);
+  const j = i + by;
+  if (i < 0 || j < 0 || j >= s.panels.length) return stack;
+  const panels = [...s.panels];
+  [panels[i], panels[j]] = [panels[j], panels[i]];
+  return { ...stack, stack: { ...s, panels } };
+}
+
+/** Where a visual can go: the canvas, then every panel of every stack that is not the visual
+ * itself or inside it. */
+export function containerOptions(charts: ChartSpec[], id: string): { value: string; label: string; ref: ParentRef | null }[] {
+  const mine = withDescendants(charts, id);
+  const out: { value: string; label: string; ref: ParentRef | null }[] = [{ value: '', label: 'Canvas', ref: null }];
+  charts.filter((c) => c.visual === 'panelStack' && c.stack && !mine.has(c.id)).forEach((c) => {
+    c.stack!.panels.forEach((p) => out.push({
+      value: `${c.id}/${p.id}`, label: `${c.title || 'Panel stack'} › ${p.title}`, ref: { stack: c.id, panel: p.id },
+    }));
+  });
+  return out;
+}
+
+/** Moves a visual into a panel (at its bottom) or, with null, onto the canvas. A stack never goes
+ * into itself or into a stack inside it. */
+export function moveToPanel(charts: ChartSpec[], id: string, to: ParentRef | null): ChartSpec[] {
+  const chart = charts.find((c) => c.id === id);
+  if (!chart) return charts;
+  if (to && withDescendants(charts, id).has(to.stack)) return charts;
+  const siblings = to ? chartsIn(charts, to.stack, to.panel) : topCharts(charts);
+  const bottom = siblings.filter((c) => c.id !== id).reduce((m, c) => Math.max(m, c.layout.y + c.layout.h), 0);
+  return charts.map((c) => {
+    if (c.id !== id) return c;
+    const { parent, ...rest } = c;
+    return { ...rest, ...(to ? { parent: to } : {}), layout: { ...c.layout, x: 0, y: bottom } };
+  });
 }
 
 /** The charts of stored content; anything unreadable comes back as a warning. */

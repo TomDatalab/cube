@@ -5,8 +5,9 @@ import {
   ChartArea, ChartBar, ChartBarStacked, ChartColumn, ChartColumnIncreasing, ChartColumnStacked, ChartLine,
   ChartNoAxesCombined, ChartPie, ChartScatter, CircleDot, Donut, Funnel, Gauge, Hash, LayoutGrid, Radar, Sun, Table,
   Layers, ChartSpline, ChartBarBig, ChartGantt, ChartCandlestick, Flower2, CircleDashed, Compass, Type, ImageIcon,
-  Map as MapIcon, MapPin, ListFilter, RectangleHorizontal, ListTree, FolderTree, CalendarDays, CalendarRange, CalendarClock,
-  SlidersHorizontal, TextSearch, Activity, ChartColumnBig, Waves, Sparkles,
+  Map as MapIcon, MapPin, PanelsTopLeft, ListFilter, RectangleHorizontal, ChartBarDecreasing, ListTree, FolderTree, CalendarDays, CalendarRange, CalendarClock,
+  SlidersHorizontal, TextSearch, Activity, ChartColumnBig, Waves, Sparkles, Footprints, Blend, ArrowLeftRight,
+  CircleDot as Bubbles, Grid3x3, TrendingUp, BoxSelect,
 } from 'lucide-react';
 import { ReactNode } from 'react';
 
@@ -18,14 +19,16 @@ export const VISUAL_IDS = [
   'rangeBar', 'timeline', 'candlestick', 'boxPlot', 'nightingale', 'twoLevelPie', 'windRose',
   'card', 'table',
   // Big data: drawn on a canvas by uPlot, for hundreds of thousands of points.
-  'bigLine', 'bigArea', 'bigScatter', 'bigColumn',
+  'bigLine', 'bigSpline', 'bigStepped', 'bigArea', 'bigStackedArea', 'bigBand', 'bigDualAxis',
+  'bigScatter', 'bigBubble', 'bigColumn', 'bigStackedColumn', 'bigBar',
+  'bigCandlestick', 'bigBoxPlot', 'bigHeatmap', 'bigSparkline',
   // Maps (mapcn, MapLibre).
   'filledMap', 'pointMap',
-  // Elements: no data, laid out like the visuals.
-  'text', 'image',
+  // Elements: no data, laid out like the visuals. A panel stack holds panels of visuals.
+  'text', 'image', 'panelStack',
   // Filters: their selection narrows the other visuals' queries.
   'slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown', 'slicerDate', 'slicerDateRange', 'slicerPeriod',
-  'slicerSlider', 'slicerSearch',
+  'slicerSlider', 'slicerSearch', 'slicerBars',
 ] as const;
 export type VisualId = (typeof VISUAL_IDS)[number];
 
@@ -67,12 +70,19 @@ const VALUE: WellSpec = { id: 'values', label: 'Values', accepts: 'measure', max
 const FIELD: WellSpec = { id: 'field', label: 'Field', accepts: 'dimension', max: 1, required: true };
 const TIME_FIELD: WellSpec = { id: 'field', label: 'Date field', accepts: 'dimension', max: 1, required: true };
 const LEVELS: WellSpec = { id: 'levels', label: 'Levels (top first)', accepts: 'dimension', required: true };
+// The measure a list filter shows beside each value (a count, a sum).
+const AMOUNT: WellSpec = { id: 'values', label: 'Amount (e.g. a count)', accepts: 'measure', max: 1 };
 
 const cartesian = (yLabel = 'Y-axis', xLabel = 'X-axis'): WellSpec[] => [
   { ...AXIS, label: xLabel }, { ...VALUES, label: yLabel }, LEGEND,
 ];
 
 const icon = (Icon: any, className?: string) => <Icon className={className} strokeWidth={1.75} />;
+
+// The big data visuals' wells: any field, X one of them.
+const BIG_X: WellSpec = { id: 'axis', label: 'X-axis', accepts: 'any', max: 1, required: true };
+const BIG_Y: WellSpec = { id: 'values', label: 'Y-axis', accepts: 'any', required: true };
+const big = (id: WellId, label: string): WellSpec => ({ id, label, accepts: 'any', max: 1, required: true });
 
 export const VISUALS: VisualSpec[] = [
   { id: 'column', label: 'Clustered column chart', icon: icon(ChartColumn), wells: cartesian(), size: { w: 6, h: 8 } },
@@ -153,22 +163,31 @@ export const VISUALS: VisualSpec[] = [
   // A Trend field draws the Tiny chart under the number.
   { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }, { id: 'axis', label: 'Trend axis', accepts: 'dimension', max: 1 }], size: { w: 3, h: 4 } },
   { id: 'table', label: 'Table', icon: icon(Table), wells: [{ id: 'columns', label: 'Columns', accepts: 'any', required: true }], size: { w: 6, h: 8 } },
-  // Big data (uPlot): one X-axis field, as many Y-axis fields as wanted; plain fields on both
-  // give the rows as they are, a measure groups them by X.
+  // Big data (uPlot): one X-axis field and the fields each chart draws; plain fields give the
+  // rows as they are, a measure groups them by X.
   ...([
-    ['bigLine', 'Big data · Line', Activity],
-    ['bigArea', 'Big data · Area', Waves],
-    ['bigScatter', 'Big data · Scatter', Sparkles],
-    ['bigColumn', 'Big data · Column', ChartColumnBig],
-  ] as const).map(([id, label, Icon]): VisualSpec => ({
+    ['bigLine', 'Line', Activity, [BIG_Y]],
+    ['bigSpline', 'Smooth line', ChartSpline, [BIG_Y]],
+    ['bigStepped', 'Stepped line', Footprints, [BIG_Y]],
+    ['bigArea', 'Area', Waves, [BIG_Y]],
+    ['bigStackedArea', 'Stacked area', Layers, [BIG_Y]],
+    ['bigBand', 'Band (low to high)', Blend, [big('low', 'Low'), big('high', 'High'), { ...BIG_Y, label: 'Line', required: false }]],
+    ['bigDualAxis', 'Two Y-axes', ArrowLeftRight, [{ ...BIG_Y, label: 'Left Y-axis' }, { ...BIG_Y, id: 'values2', label: 'Right Y-axis' }]],
+    ['bigScatter', 'Scatter', Sparkles, [BIG_Y]],
+    ['bigBubble', 'Bubble', Bubbles, [{ ...BIG_Y, max: 1 }, big('size', 'Bubble size')]],
+    ['bigColumn', 'Column', ChartColumnBig, [BIG_Y]],
+    ['bigStackedColumn', 'Stacked column', ChartColumnStacked, [BIG_Y]],
+    ['bigBar', 'Bar', ChartBarBig, [BIG_Y]],
+    ['bigCandlestick', 'Candlestick', ChartCandlestick, [big('open', 'Open'), big('high', 'High'), big('low', 'Low'), big('close', 'Close')]],
+    ['bigBoxPlot', 'Box plot', BoxSelect, [big('qmin', 'Minimum'), big('q1', 'Lower quartile'), big('median', 'Median'), big('q3', 'Upper quartile'), big('qmax', 'Maximum')]],
+    ['bigHeatmap', 'Heat map', Grid3x3, [big('details', 'Y-axis'), { ...big('values', 'Color') }]],
+    ['bigSparkline', 'Sparkline', TrendingUp, [BIG_Y]],
+  ] as const).map(([id, label, Icon, wells]): VisualSpec => ({
     id,
-    label,
+    label: `Big data · ${label}`,
     icon: icon(Icon),
-    wells: [
-      { id: 'axis', label: 'X-axis', accepts: 'any', max: 1, required: true },
-      { id: 'values', label: 'Y-axis', accepts: 'any', required: true },
-    ],
-    size: { w: 8, h: 9 },
+    wells: [BIG_X, ...wells],
+    size: id === 'bigSparkline' ? { w: 4, h: 3 } : { w: 8, h: 9 },
   })),
   // Countries or Brazil's states colored by the value, matched by name, code or region.
   {
@@ -205,8 +224,10 @@ export const VISUALS: VisualSpec[] = [
   },
   { id: 'text', label: 'Text box', icon: icon(Type), wells: [], size: { w: 4, h: 3 } },
   { id: 'image', label: 'Image', icon: icon(ImageIcon), wells: [], size: { w: 3, h: 4 } },
+  { id: 'panelStack', label: 'Panel stack', icon: icon(PanelsTopLeft), wells: [], size: { w: 12, h: 14 } },
   { id: 'slicerDropdown', label: 'Filter · Dropdown', icon: icon(ListFilter), wells: [FIELD], size: { w: 3, h: 3 } },
-  { id: 'slicerButtons', label: 'Filter · Buttons', icon: icon(RectangleHorizontal), wells: [FIELD], size: { w: 6, h: 4 } },
+  { id: 'slicerButtons', label: 'Filter · Buttons', icon: icon(RectangleHorizontal), wells: [FIELD, AMOUNT], size: { w: 6, h: 4 } },
+  { id: 'slicerBars', label: 'Filter · Bars', icon: icon(ChartBarDecreasing), wells: [FIELD, { ...AMOUNT, required: true }], size: { w: 4, h: 7 } },
   { id: 'slicerTree', label: 'Filter · Tree', icon: icon(ListTree), wells: [LEVELS], size: { w: 3, h: 8 } },
   { id: 'slicerTreeDropdown', label: 'Filter · Tree dropdown', icon: icon(FolderTree), wells: [LEVELS], size: { w: 3, h: 3 } },
   { id: 'slicerDate', label: 'Filter · Date', icon: icon(CalendarDays), wells: [TIME_FIELD], size: { w: 3, h: 3 } },
@@ -222,11 +243,11 @@ export const PALETTE_IDS = ['bossa', 'ocean', 'sunset', 'forest', 'mono'] as con
 export type PaletteId = (typeof PALETTE_IDS)[number];
 
 /** The big data visuals (uPlot), in their own tab of the Visualizations pane. */
-export const BIG_VISUALS = new Set<VisualId>(['bigLine', 'bigArea', 'bigScatter', 'bigColumn']);
+export const BIG_VISUALS = new Set<VisualId>(VISUAL_IDS.filter((v) => v.startsWith('big')));
 export const isBig = (v: VisualId) => BIG_VISUALS.has(v);
 
 /** Text boxes and images: elements with no query. */
-export const ELEMENTS = new Set<VisualId>(['text', 'image']);
+export const ELEMENTS = new Set<VisualId>(['text', 'image', 'panelStack']);
 export const isElement = (v: VisualId) => ELEMENTS.has(v);
 
 /** The filters (slicers): no query of their own to draw, a selection for the others. */
@@ -234,4 +255,4 @@ export const FILTERS = new Set<VisualId>(VISUAL_IDS.filter((v) => v.startsWith('
 export const isFilter = (v: VisualId) => FILTERS.has(v);
 export const TREE_FILTERS = new Set<VisualId>(['slicerTree', 'slicerTreeDropdown']);
 export const DATE_FILTERS = new Set<VisualId>(['slicerDate', 'slicerDateRange', 'slicerPeriod']);
-export const LIST_FILTERS = new Set<VisualId>(['slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown']);
+export const LIST_FILTERS = new Set<VisualId>(['slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown', 'slicerBars']);

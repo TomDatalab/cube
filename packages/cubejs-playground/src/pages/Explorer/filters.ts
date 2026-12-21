@@ -57,6 +57,7 @@ export function selectionFilters(chart: ChartSpec, sel: Selection | undefined | 
   switch (chart.visual) {
     case 'slicerDropdown':
     case 'slicerButtons':
+    case 'slicerBars':
       return sel.values?.length ? [equals(field, sel.values)] : [];
     case 'slicerTree':
     case 'slicerTreeDropdown': {
@@ -216,8 +217,35 @@ export function optionsQuery(filter: ChartSpec, active: ActiveFilter[], meta: Jo
   if (['slicerDate', 'slicerDateRange', 'slicerPeriod', 'slicerSlider', 'slicerSearch'].includes(filter.visual)) return null;
   const fields = slicerFields(filter);
   if (!fields.length) return null;
-  const order = Object.fromEntries(fields.map((f) => [f, 'asc']));
-  return applyFilters({ dimensions: fields, order, limit: OPTION_LIMIT }, active, meta, filter.id);
+  // A list filter may show a measure beside each value; bars are sorted by it.
+  const amount = LIST_AMOUNT.has(filter.visual) ? filter.wells.values?.[0] : undefined;
+  const order = filter.visual === 'slicerBars' && amount
+    ? { [amount]: 'desc' }
+    : Object.fromEntries(fields.map((f) => [f, 'asc']));
+  return applyFilters({ dimensions: fields, ...(amount ? { measures: [amount] } : {}), order, limit: OPTION_LIMIT }, active, meta, filter.id);
+}
+
+const LIST_AMOUNT = new Set(['slicerButtons', 'slicerBars']);
+
+export type BarRow = { value: string; label: string; amount: number; share: number };
+
+/** A bar filter's rows: each value with its amount, as a share of the largest (0 to 1). */
+export function barRows(rows: Row[], field: string, measure: string, label: (v: unknown) => string): BarRow[] {
+  const kept = rows
+    .filter((r) => r[field] !== null && r[field] !== undefined && r[field] !== '')
+    .map((r) => {
+      const n = Number(r[measure]);
+      return { value: String(r[field]), label: label(r[field]), amount: Number.isFinite(n) && r[measure] !== null ? n : 0 };
+    });
+  const max = Math.max(0, ...kept.map((r) => r.amount));
+  return kept.map((r) => ({ ...r, share: max > 0 ? r.amount / max : 0 }));
+}
+
+/** A `YYYY-MM-DD` date moved by `days`, in UTC (no time zone shifts). */
+export function stepDay(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const t = new Date(Date.UTC(y, m - 1, d + days));
+  return t.toISOString().slice(0, 10);
 }
 
 /** A number range's lowest and highest value, narrowed by the other filters. */

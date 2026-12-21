@@ -5,7 +5,7 @@ import {
   ReactNode, useEffect, useMemo, useState,
 } from 'react';
 import {
-  Check, ChevronDown, ChevronRight, Minus, Search, X,
+  Check, ChevronDown, ChevronLeft, ChevronRight, Minus, Search, X,
 } from 'lucide-react';
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -19,7 +19,7 @@ import {
   ChartSpec, DATE_RANGES, DateRange, Selection,
 } from './dashboards';
 import {
-  boundsQueries, buildTree, nodeState, optionsQuery, slicerFields, toggleNode, TreeNode,
+  barRows, boundsQueries, buildTree, nodeState, optionsQuery, slicerFields, stepDay, toggleNode, TreeNode,
 } from './filters';
 import { useDashboardFilters } from './filterContext';
 import type { CubeMeta } from './meta';
@@ -179,7 +179,9 @@ export function SlicerView({
   const set = (s: Selection | null) => select(chart.id, s);
   const fields = slicerFields(chart);
   const field = fields[0];
-  const slicer = chart.slicer ?? { multi: true, orientation: 'horizontal' as const, selectAll: true, defaults: null };
+  const slicer = chart.slicer ?? {
+    multi: true, orientation: 'horizontal' as const, style: 'chips' as const, stepper: false, selectAll: true, defaults: null,
+  };
   // The other filters are applied by useRows.
   const opts = useMemo(() => (cubes ? optionsQuery(chart, [], cubes) : null), [chart, cubes]);
   const bounds = useMemo(() => (cubes ? boundsQueries(chart, [], cubes) : null), [chart, cubes]);
@@ -203,6 +205,16 @@ export function SlicerView({
     .filter((v) => v !== null && v !== undefined && v !== '')
     .map((v) => ({ value: String(v), label: label(field, v) }));
   const chosen = sel?.values ?? [];
+  // The measure shown beside each value (buttons: optional; bars: required).
+  const amountField = chart.wells.values?.[0];
+  const bars = amountField ? barRows(options.rows ?? [], field, amountField, (v) => label(field, v)) : [];
+  const amountOf = new Map(bars.map((b) => [b.value, b.amount]));
+  const amountText = (n: number | undefined) => (amountField && n !== undefined ? label(amountField, n) : null);
+  const total = bars.reduce((a, b) => a + b.amount, 0);
+  const pickValue = (v: string) => {
+    if (!slicer.multi) set({ values: chosen.length === 1 && chosen[0] === v ? [] : [v] });
+    else set({ values: chosen.includes(v) ? chosen.filter((x) => x !== v) : [...chosen, v] });
+  };
   const tree = buildTree(options.rows ?? [], fields);
   const paths = sel?.paths ?? [];
 
@@ -220,11 +232,39 @@ export function SlicerView({
       break;
     case 'slicerButtons': {
       const vertical = slicer.orientation === 'vertical';
+      if (slicer.style === 'segmented') {
+        // One joined bar: the value on top, its amount below (like "Santos · 29").
+        const segment = (key: string, text: string, amount: string | null, on: boolean, onClick: () => void) => (
+          <button
+            key={key}
+            type="button"
+            aria-pressed={on}
+            onClick={onClick}
+            title={amount ? `${text} · ${amount}` : text}
+            data-testid="slicer-segment"
+            className={cn(
+              'tw:flex tw:min-w-0 tw:cursor-pointer tw:flex-col tw:items-center tw:justify-center tw:rounded-md tw:border-0 tw:px-2 tw:py-1 tw:text-xs tw:transition-colors',
+              vertical ? 'tw:w-full' : 'tw:flex-1',
+              on ? 'tw:bg-background tw:font-semibold tw:text-foreground tw:shadow-sm' : 'tw:bg-transparent tw:text-muted-foreground tw:hover:text-foreground',
+            )}
+          >
+            <span className="tw:max-w-full tw:truncate">{text}</span>
+            {amount !== null ? <span className="tw:text-[11px] tw:font-normal tw:tabular-nums tw:text-muted-foreground" data-testid="slicer-amount">{amount}</span> : null}
+          </button>
+        );
+        body = loading ?? (
+          <div className={cn('tw:flex tw:gap-1 tw:rounded-lg tw:bg-muted tw:p-1', vertical ? 'tw:flex-col' : 'tw:flex-row')} role="group" aria-label={chart.title}>
+            {slicer.selectAll ? segment('*all', 'All', amountField ? amountText(total) : null, !chosen.length, () => set({ values: [] })) : null}
+            {values.map((o) => segment(o.value, o.label, amountText(amountOf.get(o.value)), chosen.includes(o.value), () => pickValue(o.value)))}
+          </div>
+        );
+        break;
+      }
       const pick = (v: string) => {
         if (!slicer.multi) set({ values: chosen.length === 1 && chosen[0] === v ? [] : [v] });
         else set({ values: chosen.includes(v) ? chosen.filter((x) => x !== v) : [...chosen, v] });
       };
-      const button = (key: string, text: string, on: boolean, onClick: () => void) => (
+      const button = (key: string, text: string, on: boolean, onClick: () => void, amount: string | null = null) => (
         <button
           key={key}
           type="button"
@@ -239,12 +279,13 @@ export function SlicerView({
           )}
         >
           {text}
+          {amount !== null ? <span className={cn('tw:ml-1.5 tw:tabular-nums', on ? 'tw:opacity-80' : 'tw:text-muted-foreground')} data-testid="slicer-amount">{amount}</span> : null}
         </button>
       );
       body = loading ?? (
         <div className={cn('tw:flex tw:min-h-0 tw:flex-1 tw:gap-1 tw:overflow-auto', vertical ? 'tw:flex-col' : 'tw:flex-wrap tw:content-start')} role="group" aria-label={chart.title}>
-          {slicer.selectAll ? button('*all', 'All', !chosen.length, () => set({ values: [] })) : null}
-          {values.map((o) => button(o.value, o.label, chosen.includes(o.value), () => pick(o.value)))}
+          {slicer.selectAll ? button('*all', 'All', !chosen.length, () => set({ values: [] }), amountField ? amountText(total) : null) : null}
+          {values.map((o) => button(o.value, o.label, chosen.includes(o.value), () => pick(o.value), amountText(amountOf.get(o.value))))}
         </div>
       );
       break;
@@ -255,9 +296,58 @@ export function SlicerView({
     case 'slicerTreeDropdown':
       body = <TreeDropdown tree={tree} paths={paths} levels={fields.map((f) => look.title(f))} onChange={(p) => set({ paths: p })} loading={loading} />;
       break;
-    case 'slicerDate':
-      body = (
+    case 'slicerDate': {
+      const input = (
         <input type="date" aria-label={look.title(field)} value={sel?.from ?? ''} onChange={(e) => set(e.target.value ? { from: e.target.value } : null)} className={inputClass} data-testid="slicer-date" />
+      );
+      if (!slicer.stepper) {
+        body = input;
+        break;
+      }
+      // Previous / next day and today, like a day planner.
+      const now = new Date();
+      const today = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+      const step = (days: number) => set({ from: stepDay(sel?.from || today, days) });
+      const arrow = 'tw:flex tw:size-8 tw:flex-none tw:cursor-pointer tw:items-center tw:justify-center tw:rounded-md tw:border tw:border-input tw:bg-background tw:text-foreground tw:hover:bg-accent';
+      body = (
+        <div className="tw:flex tw:items-center tw:gap-1.5" data-testid="slicer-stepper">
+          <button type="button" aria-label="Previous day" title="Previous day" onClick={() => step(-1)} className={arrow} data-testid="slicer-prev"><ChevronLeft className="tw:size-4" /></button>
+          {input}
+          <button type="button" aria-label="Next day" title="Next day" onClick={() => step(1)} className={arrow} data-testid="slicer-next"><ChevronRight className="tw:size-4" /></button>
+          <button type="button" onClick={() => set({ from: today })} className="tw:h-8 tw:flex-none tw:cursor-pointer tw:rounded-md tw:border tw:border-input tw:bg-background tw:px-3 tw:text-xs tw:font-medium tw:text-foreground tw:hover:bg-accent" data-testid="slicer-today">Today</button>
+        </div>
+      );
+      break;
+    }
+    case 'slicerBars':
+      // Each value with a bar as long as its share of the largest; a click filters by it.
+      body = loading ?? (
+        <div className="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:gap-0.5 tw:overflow-y-auto" role="group" aria-label={chart.title}>
+          {bars.map((b) => {
+            const on = chosen.includes(b.value);
+            const dim = chosen.length > 0 && !on;
+            return (
+              <button
+                key={b.value}
+                type="button"
+                aria-pressed={on}
+                onClick={() => pickValue(b.value)}
+                title={`${b.label} · ${amountText(b.amount)}`}
+                data-testid="slicer-bar"
+                className={cn('tw:flex tw:w-full tw:cursor-pointer tw:flex-col tw:gap-0.5 tw:rounded tw:border-0 tw:bg-transparent tw:px-1.5 tw:py-1 tw:text-left tw:hover:bg-accent', dim && 'tw:opacity-50')}
+              >
+                <span className="tw:flex tw:w-full tw:items-baseline tw:gap-2 tw:text-xs">
+                  <span className={cn('tw:min-w-0 tw:flex-1 tw:truncate tw:text-foreground', on && 'tw:font-semibold')}>{b.label}</span>
+                  <span className="tw:flex-none tw:tabular-nums tw:text-muted-foreground" data-testid="slicer-amount">{amountText(b.amount)}</span>
+                </span>
+                <span className="tw:block tw:h-1.5 tw:w-full tw:overflow-hidden tw:rounded-full tw:bg-muted">
+                  <span data-testid="slicer-bar-fill" className={cn('tw:block tw:h-full tw:rounded-full', on ? 'tw:bg-primary' : 'tw:bg-primary/45')} style={{ width: `${Math.max(b.share * 100, b.amount > 0 ? 2 : 0)}%` }} />
+                </span>
+              </button>
+            );
+          })}
+          {!bars.length ? <div className="tw:px-1.5 tw:py-1 tw:text-xs tw:text-muted-foreground">No values</div> : null}
+        </div>
       );
       break;
     case 'slicerDateRange':

@@ -135,7 +135,7 @@ function dataMarks(): number {
 
 // Filters draw no data of their own.
 // The big data visuals draw on a canvas (uPlot): big-data.test.ts covers them.
-const CHARTS = VISUALS.map((v) => v.id).filter((v) => v !== 'text' && v !== 'image' && !isFilter(v) && !isBig(v));
+const CHARTS = VISUALS.map((v) => v.id).filter((v) => v !== 'text' && v !== 'image' && v !== 'panelStack' && !isFilter(v) && !isBig(v));
 // Every visual paints with its palette (the table its header and rows).
 const NO_PALETTE = new Set<VisualId>([]);
 
