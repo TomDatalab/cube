@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
-  cellText, fetchSqlTables, runSql, sqlRunnerPath, starterSql,
+  cellText, fetchSqlTables, quoteColumn, runSql, sqlRunnerPath, starterSql,
 } from '../pages/Explorer/sqlRunner';
 
 describe('SQL runner client', () => {
@@ -18,6 +18,19 @@ describe('SQL runner client', () => {
   it('starts a SELECT with the columns the user may read', () => {
     expect(starterSql({ table: 'public.orders', cubes: ['orders'], columns: ['id', 'region'] }))
       .toBe('SELECT\n  id,\n  region\nFROM public.orders\nLIMIT 100');
+  });
+
+  it("quotes the columns whose names are no plain identifiers, in the dialect's quotes", () => {
+    const gem = { table: 'gem.oil_gas_extraction_tracker_field_level_production_data', cubes: [], columns: ['Unit ID', 'Country/Area', 'id', '"Unit Name"', 'say "hi"'] };
+    expect(starterSql(gem, 'gem', 'duck_db')).toBe(
+      'SELECT\n  "Unit ID",\n  "Country/Area",\n  id,\n  "Unit Name",\n  "say ""hi"""\nFROM gem.oil_gas_extraction_tracker_field_level_production_data\nLIMIT 100',
+    );
+    expect(starterSql({ table: 'shop.orders', cubes: [], columns: ['Order Date', '`id`'] }, 'mysql', 'my_sql'))
+      .toBe('SELECT\n  `Order Date`,\n  `id`\nFROM shop.orders\nLIMIT 100');
+    expect(quoteColumn('Data Year', 'big_query')).toBe('`Data Year`');
+    expect(quoteColumn('Data Year', undefined)).toBe('"Data Year"');
+    // A name that starts with a digit is no identifier either.
+    expect(quoteColumn('2024', 'postgres')).toBe('"2024"');
   });
 
   it('shows cells as text, null included', () => {

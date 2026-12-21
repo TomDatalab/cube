@@ -782,6 +782,100 @@ fn cap(query: &mut Query, limit: u64) {
     }
 }
 
+/// What a statement does: reads (one query, run through the caller's rules)
+/// or anything else, which no rule can filter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StatementKind {
+    Read,
+    /// Needs `sql_write` on the workspace. `confirm`: it removes or changes
+    /// data or structure (DROP, DELETE, UPDATE, ALTER, TRUNCATE, ...), so it
+    /// runs only once the caller confirmed it; INSERT, CREATE and the
+    /// statements that only look (EXPLAIN, SHOW, DESCRIBE) run as they are.
+    Write { keyword: String, confirm: bool },
+}
+
+/// The first words of the statements that run without a confirmation.
+const NO_CONFIRM: [&str; 8] = ["INSERT", "CREATE", "EXPLAIN", "SHOW", "DESCRIBE", "DESC", "USE", "PRAGMA"];
+/// The first words of a read: when one does not parse, the parser's error stands.
+const READS: [&str; 5] = ["SELECT", "WITH", "VALUES", "TABLE", "FROM"];
+/// The words between CREATE, DROP or ALTER and what they act on.
+const MODIFIERS: [&str; 10] = ["OR", "REPLACE", "TEMPORARY", "TEMP", "IF", "NOT", "EXISTS", "UNIQUE", "MATERIALIZED", "GLOBAL"];
+
+/// The statement's name: its first word, and for CREATE, DROP and ALTER what
+/// they act on (CREATE VIEW, DROP TABLE).
+fn statement_keyword(text: &str) -> String {
+    let mut words = text
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .filter(|w| !w.is_empty())
+        .map(|w| w.to_ascii_uppercase());
+    let first = words.next().unwrap_or_default();
+    if matches!(first.as_str(), "CREATE" | "DROP" | "ALTER") {
+        if let Some(object) = words.find(|w| !MODIFIERS.contains(&w.as_str())) {
+            if object.chars().all(|c| c.is_ascii_alphabetic()) {
+                return format!("{first} {object}");
+            }
+        }
+    }
+    first
+}
+
+fn write_kind(keyword: String) -> StatementKind {
+    let first = keyword.split(' ').next().unwrap_or_default();
+    let confirm = !NO_CONFIRM.contains(&first);
+    StatementKind::Write { keyword, confirm }
+}
+
+/// The text of `sql` without the comments before its first word.
+fn without_leading_comments(sql: &str) -> &str {
+    let mut rest = sql.trim_start();
+    loop {
+        if let Some(line) = rest.strip_prefix("--") {
+            rest = line.split_once('\n').map_or("", |(_, after)| after).trim_start();
+        } else if let Some(block) = rest.strip_prefix("/*") {
+            rest = block.split_once("*/").map_or("", |(_, after)| after).trim_start();
+        } else {
+            return rest;
+        }
+    }
+}
+
+/// Whether `sql` reads or writes, and which statement it is; one statement only.
+/// A statement the parser cannot read is known by its first word: a write the
+/// database may well run (ClickHouse's ALTER ... DELETE, OPTIMIZE), a read
+/// whose parse error stands.
+pub fn classify(sql: &str, dialect: Dialect) -> Result<StatementKind, ApiError> {
+    let parser = parser_dialect(dialect).unwrap_or_else(|| Box::new(sp::GenericDialect {}));
+    match Parser::parse_sql(parser.as_ref(), sql) {
+        Ok(statements) => {
+            let [statement] = statements.as_slice() else {
+                return Err(bad("write one statement"));
+            };
+            if let Statement::Query(query) = statement {
+                return Ok(match &*query.body {
+                    SetExpr::Insert(s) | SetExpr::Update(s) | SetExpr::Delete(s) | SetExpr::Merge(s) => {
+                        write_kind(statement_keyword(&s.to_string()))
+                    }
+                    _ => StatementKind::Read,
+                });
+            }
+            Ok(write_kind(statement_keyword(&statement.to_string())))
+        }
+        Err(e) => {
+            let text = without_leading_comments(sql);
+            let keyword = statement_keyword(text);
+            let first = keyword.split(' ').next().unwrap_or_default();
+            if first.is_empty() || READS.contains(&first) || !first.chars().all(|c| c.is_ascii_alphabetic()) {
+                return Err(bad(e.to_string()));
+            }
+            // Without a parse, a semicolon but the last means another statement.
+            if text.trim_end().trim_end_matches(';').contains(';') {
+                return Err(bad("write one statement"));
+            }
+            Ok(write_kind(first.to_string()))
+        }
+    }
+}
+
 /// Checks and rewrites `sql` for a connection planned in `dialect`.
 /// `views: None` is a platform admin: the statement runs on any table, only
 /// checked to be one read-only query and capped to `limit` rows.
@@ -1191,5 +1285,61 @@ cubes:
             BTreeSet::from(["cost".to_string(), "price".to_string()])
         );
         assert_eq!(columns_read("{other.x} + 1", "o"), None);
+    }
+
+    fn kind(sql: &str) -> StatementKind {
+        classify(sql, Dialect::Postgres).unwrap()
+    }
+    fn write(keyword: &str, confirm: bool) -> StatementKind {
+        StatementKind::Write { keyword: keyword.to_string(), confirm }
+    }
+
+    #[test]
+    fn a_select_reads_and_every_other_statement_writes() {
+        assert_eq!(kind("SELECT 1"), StatementKind::Read);
+        assert_eq!(kind("WITH t AS (SELECT 1) SELECT * FROM t"), StatementKind::Read);
+        assert_eq!(kind("  -- a comment\n select * from orders;"), StatementKind::Read);
+        // INSERT and CREATE run as they are; looking runs too.
+        assert_eq!(kind("INSERT INTO orders (id) VALUES (1)"), write("INSERT", false));
+        assert_eq!(kind("CREATE TABLE t (id int)"), write("CREATE TABLE", false));
+        assert_eq!(kind("CREATE OR REPLACE VIEW v AS SELECT 1"), write("CREATE VIEW", false));
+        assert_eq!(kind("CREATE INDEX i ON t (id)"), write("CREATE INDEX", false));
+        assert_eq!(kind("EXPLAIN SELECT 1"), write("EXPLAIN", false));
+        assert_eq!(kind("SHOW TABLES"), write("SHOW", false));
+        // What removes or changes data or structure asks to be confirmed.
+        assert_eq!(kind("DELETE FROM orders WHERE id = 1"), write("DELETE", true));
+        assert_eq!(kind("UPDATE orders SET id = 2"), write("UPDATE", true));
+        assert_eq!(kind("DROP TABLE orders"), write("DROP TABLE", true));
+        assert_eq!(kind("DROP VIEW IF EXISTS v"), write("DROP VIEW", true));
+        assert_eq!(kind("TRUNCATE TABLE orders"), write("TRUNCATE", true));
+        assert_eq!(kind("ALTER TABLE orders ADD COLUMN x int"), write("ALTER TABLE", true));
+        assert_eq!(kind("GRANT SELECT ON orders TO bob"), write("GRANT", true));
+        // A CTE that deletes is a delete.
+        assert_eq!(kind("WITH d AS (SELECT 1) DELETE FROM orders"), write("DELETE", true));
+    }
+
+    #[test]
+    fn a_statement_the_parser_cannot_read_is_known_by_its_first_word() {
+        // ClickHouse's ALTER ... DELETE is not in the parser: still a write, confirmed.
+        assert_eq!(
+            classify("ALTER TABLE t DELETE WHERE x = 1 SETTINGS mutations_sync = 2", Dialect::Postgres).unwrap(),
+            write("ALTER", true)
+        );
+        assert_eq!(classify("OPTIMIZE TABLE t FINAL", Dialect::Postgres).unwrap(), write("OPTIMIZE", true));
+        assert_eq!(classify("INSERT INTO t FORMAT JSONEachRow {}", Dialect::Postgres).unwrap(), write("INSERT", false));
+        // A SELECT that does not parse is an error, as before.
+        assert!(classify("SELECT * FROM (", Dialect::Postgres).is_err());
+        assert!(classify("", Dialect::Postgres).is_err());
+    }
+
+    #[test]
+    fn a_write_is_one_statement() {
+        let err = classify("DELETE FROM a; DROP TABLE b", Dialect::Postgres).unwrap_err();
+        assert!(err.body.error.contains("one statement"), "{}", err.body.error);
+        // One the parser cannot read either.
+        let err = classify("OPTIMIZE TABLE a; OPTIMIZE TABLE b", Dialect::Postgres).unwrap_err();
+        assert!(err.body.error.contains("one statement"), "{}", err.body.error);
+        // A final semicolon is fine.
+        assert_eq!(classify("DROP TABLE a;", Dialect::Postgres).unwrap(), write("DROP TABLE", true));
     }
 }

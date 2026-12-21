@@ -15,6 +15,10 @@ import {
 } from 'lucide-react';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import {
@@ -31,7 +35,7 @@ import { usePlaygroundContext } from '../../hooks/app-context';
 import { useWorkspace } from '../../hooks/workspace';
 import {
   cellText, createSqlQuery, deleteSqlQuery, fetchSqlConnections, fetchSqlTables, listSqlQueries,
-  runSql, SavedSqlQuery, SqlConnections, SqlResult, SqlTable, SqlTables, sqlRunnerPath, starterSql,
+  runSql, toConfirm, SavedSqlQuery, SqlConnections, SqlResult, SqlTable, SqlTables, sqlRunnerPath, starterSql,
   updateSqlQuery,
 } from './sqlRunner';
 import { SavedQueries, SavedState } from './savedQueries';
@@ -242,7 +246,9 @@ function QueryItem({
   );
 }
 
-function TableItem({ table, type, onPick }: { table: SqlTable; type?: string | null; onPick: (text: string) => void }) {
+function TableItem({
+  table, type, dialect, onPick,
+}: { table: SqlTable; type?: string | null; dialect?: string; onPick: (text: string) => void }) {
   const [open, setOpen] = useState(false);
   const available = !table.unavailable;
   return (
@@ -267,7 +273,7 @@ function TableItem({ table, type, onPick }: { table: SqlTable; type?: string | n
             size="xs"
             variant="ghost"
             className="tw:hidden tw:group-hover:inline-flex tw:focus-visible:inline-flex"
-            onClick={() => onPick(starterSql(table, type))}
+            onClick={() => onPick(starterSql(table, type, dialect))}
             title="Write a SELECT of this table"
           >
             SELECT
@@ -360,6 +366,10 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
   const [result, setResult] = useState<SqlResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [running, setRunning] = useState(false);
+  // A statement that removes or changes data, waiting for the user's word.
+  const [pending, setPending] = useState<{ sql: string; statement: string } | null>(null);
+  // Read the tables again after a statement that may have changed them.
+  const [tablesVersion, setTablesVersion] = useState(0);
   // another statement in the editor: the rows of the last one go
   const switchTo = (open: () => Promise<void> | undefined) => {
     setResult(null);
@@ -397,23 +407,34 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
     return () => {
       live = false;
     };
-  }, [basePath, connection, workspace]);
+  }, [basePath, connection, workspace, tablesVersion]);
 
-  const run = useCallback(async () => {
-    if (!sql.trim() || running) {
+  const execute = useCallback(async (text: string, confirm: boolean) => {
+    if (!text.trim() || running) {
       return;
     }
     setRunning(true);
     setError(null);
     try {
-      setResult(await runSql(basePath, connection, sql));
+      const done = await runSql(basePath, connection, text, undefined, undefined, confirm);
+      setResult(done);
+      if (done.write && /^(CREATE|DROP|ALTER)\b/.test(done.statement ?? '')) {
+        setTablesVersion((v) => v + 1);
+      }
     } catch (e: any) {
-      setResult(null);
-      setError(e.message);
+      const statement = toConfirm(e);
+      if (statement) {
+        // Nothing ran: the server waits for a confirmation.
+        setPending({ sql: text, statement });
+      } else {
+        setResult(null);
+        setError(e.message);
+      }
     } finally {
       setRunning(false);
     }
-  }, [basePath, connection, sql, running]);
+  }, [basePath, connection, running]);
+  const run = useCallback(() => execute(sql, false), [execute, sql]);
 
   const pick = (text: string) => setSql((current) => (text.includes('\n') || !current.trim()
     ? text
@@ -550,7 +571,7 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
               ) : null}
               {tables.tables.length ? (
                 <ul className="tw:m-0 tw:list-none tw:space-y-0.5 tw:p-0">
-                  {tables.tables.map((t) => <TableItem key={t.table} table={t} type={connectionType} onPick={pick} />)}
+                  {tables.tables.map((t) => <TableItem key={t.table} table={t} type={connectionType} dialect={tables.dialect} onPick={pick} />)}
                 </ul>
               ) : (
                 <p className="tw:px-1 tw:text-sm tw:text-muted-foreground">No table to list on this connection.</p>
@@ -582,7 +603,13 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
               {running ? 'Running…' : 'Run'}
             </Button>
             {saved && !saved.loading ? <SaveStatus state={saved} /> : null}
-            <span className="tw:text-xs tw:text-muted-foreground">Ctrl+Enter runs, Ctrl+Space suggests. Read-only: one SELECT, up to 1,000 rows.</span>
+            <span className="tw:text-xs tw:text-muted-foreground">
+              Ctrl+Enter runs, Ctrl+Space suggests.
+              {' '}
+              {tables?.canWrite
+                ? 'One statement: SELECT reads with your access rules (up to 1,000 rows); INSERT, UPDATE, DELETE, CREATE, DROP, ALTER and the others run as written, and those that remove or change data ask first.'
+                : 'Read-only: one SELECT, up to 1,000 rows.'}
+            </span>
             {result ? (
               <span className="tw:ml-auto tw:flex tw:items-center tw:gap-2 tw:text-xs tw:text-muted-foreground">
                 {result.restricted ? (
@@ -605,6 +632,7 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
               <Table data-testid="sql-result">
                 <TableHeader>
                   <TableRow>
+                    <TableHead className="tw:w-12 tw:text-right tw:font-mono tw:text-muted-foreground">#</TableHead>
                     {result.columns.map((c) => <TableHead key={c} className="tw:font-mono">{c}</TableHead>)}
                   </TableRow>
                 </TableHeader>
@@ -612,6 +640,7 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
                   {result.rows.map((row, i) => (
                     // eslint-disable-next-line react/no-array-index-key
                     <TableRow key={i}>
+                      <TableCell className="tw:w-12 tw:select-none tw:text-right tw:font-mono tw:text-xs tw:text-muted-foreground" data-testid="sql-row-number">{i + 1}</TableCell>
                       {row.map((cell, j) => (
                         // eslint-disable-next-line react/no-array-index-key
                         <TableCell key={j} className={`tw:font-mono tw:text-xs ${cell == null ? 'tw:text-muted-foreground' : ''}`}>
@@ -623,7 +652,10 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
                 </TableBody>
               </Table>
             ) : (
-              <p className="tw:text-sm tw:text-muted-foreground">The statement returned no rows.</p>
+              <p className="tw:text-sm tw:text-muted-foreground">
+                {result.write ? `${result.statement ?? 'The statement'} ran. ` : ''}
+                The statement returned no rows.
+              </p>
             )
           ) : null}
           {result?.sql ? (
@@ -634,6 +666,31 @@ function SqlRunner({ basePath, connection }: { basePath: string; connection: str
           ) : null}
         </div>
       </section>
+      <AlertDialog open={pending !== null} onOpenChange={(open) => !open && setPending(null)}>
+        <AlertDialogContent data-testid="sql-confirm">
+          <AlertDialogHeader>
+            <AlertDialogTitle>Run {pending?.statement}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              It removes or changes data or structure on {connection}, and cannot be undone here.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <pre className="tw:max-h-48 tw:overflow-auto tw:whitespace-pre-wrap tw:rounded tw:bg-muted tw:p-2 tw:font-mono tw:text-xs">{pending?.sql}</pre>
+          <AlertDialogFooter>
+            <AlertDialogCancel data-testid="sql-confirm-cancel">Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              data-testid="sql-confirm-run"
+              variant="destructive"
+              onClick={() => {
+                const next = pending;
+                setPending(null);
+                if (next) void execute(next.sql, true);
+              }}
+            >
+              Run {pending?.statement}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

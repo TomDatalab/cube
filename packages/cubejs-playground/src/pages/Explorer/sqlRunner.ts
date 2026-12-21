@@ -1,5 +1,6 @@
-// The SQL runner of the connections (`/v1/connections/:name/sql`): one SELECT on a connection,
-// with the user's RBAC applied by the server to the rows and columns of every table it reads.
+// The SQL runner of the connections (`/v1/connections/:name/sql`): one statement on a connection.
+// A SELECT runs with the user's RBAC applied by the server to the rows and columns of every table
+// it reads; any other statement needs `sql_write` and, when it removes or changes data, a confirmation.
 // Anyone but a platform admin may run on every connection of their workspace's organization;
 // the statements they write are saved for them (`/v1/sql-queries`).
 
@@ -29,6 +30,8 @@ export type SqlTables = {
   tables: SqlTable[];
   // Why the database's own tables could not be listed.
   schemaError?: string | null;
+  // Whether statements other than a SELECT may run (sql_write on the workspace, or a platform admin).
+  canWrite?: boolean;
 };
 
 export type SqlResult = {
@@ -43,6 +46,9 @@ export type SqlResult = {
   elapsedMs: number;
   // The statement that ran, for an unrestricted user only.
   sql: string | null;
+  // A statement other than a SELECT ran (INSERT, DROP TABLE, ...): which.
+  write?: boolean;
+  statement?: string;
 };
 
 export type SqlConnection = { name: string; type: string | null };
@@ -63,7 +69,8 @@ export type SavedSqlQuery = {
   updatedAt: string;
 };
 
-export type ApiError = Error & { status?: number };
+// `problems`: what the server adds to its refusal (`confirm` for a statement to confirm).
+export type ApiError = Error & { status?: number; problems?: any };
 
 // `workspaceId`: the workspace to run in (a dashboard's), instead of the session's.
 async function call<T>(url: string, init: RequestInit, workspaceId?: string): Promise<T> {
@@ -83,7 +90,7 @@ async function call<T>(url: string, init: RequestInit, workspaceId?: string): Pr
     // not JSON
   }
   if (!response.ok) {
-    throw Object.assign(new Error(body?.error || `HTTP ${response.status}`), { status: response.status }) as ApiError;
+    throw Object.assign(new Error(body?.error || `HTTP ${response.status}`), { status: response.status, problems: body?.problems }) as ApiError;
   }
   return body as T;
 }
@@ -94,11 +101,20 @@ export function fetchSqlTables(basePath: string, connection: string, workspaceId
   return call(url(basePath, connection, 'sql-tables'), { method: 'GET' }, workspaceId);
 }
 
-export function runSql(basePath: string, connection: string, sql: string, limit?: number, workspaceId?: string): Promise<SqlResult> {
+// `confirm`: the user confirmed a statement that removes or changes data.
+export function runSql(
+  basePath: string, connection: string, sql: string, limit?: number, workspaceId?: string, confirm?: boolean,
+): Promise<SqlResult> {
   return call(url(basePath, connection, 'sql'), {
     method: 'POST',
-    body: JSON.stringify({ sql, limit }),
+    body: JSON.stringify({ sql, limit, ...(confirm ? { confirm: true } : {}) }),
   }, workspaceId);
+}
+
+/** The statement (DROP TABLE, DELETE, ...) the server asks to confirm before it runs, or null. */
+export function toConfirm(error: unknown): string | null {
+  const e = error as ApiError;
+  return e?.status === 409 && e.problems?.confirm ? String(e.problems.statement ?? 'This statement') : null;
 }
 
 const root = (basePath: string) => basePath.replace(/\/$/, '');
@@ -188,13 +204,24 @@ function azureStarter(table: SqlTable): string {
   return listing(entry);
 }
 
+// The dialects that quote names with backticks; the others with double quotes.
+const BACKTICKS = new Set(['my_sql', 'big_query', 'databricks', 'hive', 'mongo_bi', 'ksql']);
+
+/** A column as SQL: as it is when a plain identifier or already quoted (a model's columns
+ * come quoted), else between the dialect's quotes ("Unit ID", `Data Year`). */
+export function quoteColumn(name: string, dialect?: string): string {
+  if (/^[A-Za-z_][A-Za-z0-9_$]*$/.test(name) || /^(".*"|`.*`|\[.*\])$/.test(name)) return name;
+  const q = dialect && BACKTICKS.has(dialect) ? '`' : '"';
+  return `${q}${name.split(q).join(q + q)}${q}`;
+}
+
 // A starting statement for a table: its columns, a few rows. On an Azure Storage
 // connection the "tables" are folders and files, read through functions.
-export function starterSql(table: SqlTable, connectionType?: string | null): string {
+export function starterSql(table: SqlTable, connectionType?: string | null, dialect?: string): string {
   if (connectionType === 'azurestorage') {
     return azureStarter(table);
   }
-  const columns = table.columns.length ? table.columns.join(',\n  ') : '*';
+  const columns = table.columns.length ? table.columns.map((c) => quoteColumn(c, dialect)).join(',\n  ') : '*';
   return `SELECT\n  ${columns}\nFROM ${table.table}\nLIMIT 100`;
 }
 

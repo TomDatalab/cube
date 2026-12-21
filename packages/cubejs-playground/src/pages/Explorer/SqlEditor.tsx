@@ -45,7 +45,8 @@ function caretAt(textarea: HTMLTextAreaElement, position: number): { top: number
   }
   mirror.style.position = 'absolute';
   mirror.style.visibility = 'hidden';
-  mirror.style.whiteSpace = 'pre-wrap';
+  // Lines do not wrap in the editor (wrap="off"), so the numbers stay beside them.
+  mirror.style.whiteSpace = 'pre';
   mirror.style.overflow = 'hidden';
   mirror.textContent = textarea.value.slice(0, position);
   const marker = document.createElement('span');
@@ -67,6 +68,8 @@ export function SqlEditor({
 }: Props) {
   const area = useRef<HTMLTextAreaElement>(null);
   const list = useRef<HTMLUListElement>(null);
+  const gutter = useRef<HTMLDivElement>(null);
+  const lines = value.split('\n').length;
   const [open, setOpen] = useState<Completions | null>(null);
   const [active, setActive] = useState(0);
   const [place, setPlace] = useState({ top: 0, left: 0 });
@@ -91,7 +94,8 @@ export function SqlEditor({
       return;
     }
     const at = caretAt(area.current, found.from);
-    setPlace({ top: at.top + at.height + 2, left: at.left });
+    // The textarea sits after the line numbers: the list is placed from its own corner.
+    setPlace({ top: area.current.offsetTop + at.top + at.height + 2, left: area.current.offsetLeft + at.left });
     setOpen(found);
     setActive(0);
   };
@@ -139,8 +143,18 @@ export function SqlEditor({
   };
 
   return (
-    <div className="tw:relative">
+    <div className="tw:relative tw:flex tw:min-h-40 tw:rounded-md tw:border tw:border-input tw:shadow-xs tw:focus-within:border-ring tw:focus-within:ring-[3px] tw:focus-within:ring-ring/50 tw:dark:bg-input/30">
+      {/* The line numbers, scrolled with the text. */}
+      <div
+        ref={gutter}
+        aria-hidden="true"
+        data-testid="sql-line-numbers"
+        className="tw:select-none tw:overflow-hidden tw:border-r tw:border-border tw:bg-muted/40 tw:px-2 tw:py-2 tw:text-right tw:font-mono tw:text-sm tw:leading-5 tw:text-muted-foreground/70"
+      >
+        {Array.from({ length: lines }, (_, i) => <div key={i}>{i + 1}</div>)}
+      </div>
       <textarea
+        wrap="off"
         ref={area}
         aria-label="SQL"
         aria-autocomplete="list"
@@ -156,11 +170,13 @@ export function SqlEditor({
         onKeyDown={onKeyDown}
         onClick={() => setOpen(null)}
         onBlur={() => setOpen(null)}
-        onScroll={() => setOpen(null)}
+        onScroll={(e) => {
+          setOpen(null);
+          if (gutter.current) gutter.current.scrollTop = e.currentTarget.scrollTop;
+        }}
         className={cn(
-          'tw:flex tw:min-h-40 tw:w-full tw:resize-y tw:rounded-md tw:border tw:border-input tw:bg-transparent tw:px-3 tw:py-2',
-          'tw:font-mono tw:text-sm tw:shadow-xs tw:outline-none tw:placeholder:text-muted-foreground',
-          'tw:focus-visible:border-ring tw:focus-visible:ring-[3px] tw:focus-visible:ring-ring/50 tw:dark:bg-input/30',
+          'tw:flex tw:min-h-40 tw:min-w-0 tw:flex-1 tw:resize-y tw:overflow-auto tw:whitespace-pre tw:rounded-r-md tw:bg-transparent tw:px-3 tw:py-2',
+          'tw:font-mono tw:text-sm tw:leading-5 tw:outline-none tw:placeholder:text-muted-foreground',
         )}
       />
       {open ? (

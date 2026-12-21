@@ -21,6 +21,17 @@ function at(sql: string, explicit = false, dialect?: string) {
 const labels = (sql: string, explicit = false, dialect?: string) => at(sql, explicit, dialect)?.items.map((i) => i.label) ?? [];
 
 describe('SQL runner autocomplete', () => {
+  it('inserts a column whose name is no plain identifier between quotes, shown without them', () => {
+    const gem: SqlTable[] = [{ table: 'gem.production', cubes: [], columns: ['Data Year', 'Country/Area'] }];
+    const sql = 'SELECT Da FROM gem.production';
+    const done = complete(sql, 'SELECT Da'.length, gem, 'duck_db')!;
+    expect(done.items.find((i) => i.label === 'Data Year')!.insert).toBe('"Data Year"');
+    const mysql = complete(sql, 'SELECT Da'.length, gem, 'my_sql')!;
+    expect(mysql.items.find((i) => i.label === 'Data Year')!.insert).toBe('`Data Year`');
+    const dotted = complete('SELECT p.Cou FROM gem.production p', 'SELECT p.Cou'.length, gem, 'duck_db')!;
+    expect(dotted.items.find((i) => i.label === 'Country/Area')!.insert).toBe('"Country/Area"');
+  });
+
   it('offers the tables after FROM and JOIN', () => {
     expect(labels('SELECT * FROM |', true)).toEqual(['public.orders', 'public.users', 'dfos.fiber_sites']);
     expect(labels('SELECT * FROM ord|')).toEqual(['public.orders']);

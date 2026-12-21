@@ -23,7 +23,9 @@ use crate::handlers::auth::{assert_api_scope, ForContext};
 use crate::planner_adapter::DataSources;
 use cubeplanner::Dialect;
 use crate::rbac::restrictions::Effective;
-use crate::rbac::sql_runner::{rewrite, table_views, TableView, DEFAULT_LIMIT, MAX_LIMIT};
+use crate::rbac::sql_runner::{
+    classify, rewrite, table_views, Rewritten, StatementKind, TableView, DEFAULT_LIMIT, MAX_LIMIT,
+};
 use crate::services::{QueryServiceRef, RequestContext};
 
 #[derive(Debug, Deserialize)]
@@ -33,6 +35,11 @@ pub struct RunRequest {
     /// Rows at most; [`DEFAULT_LIMIT`] without it, never above [`MAX_LIMIT`].
     #[serde(default)]
     limit: Option<u64>,
+    /// The user confirmed a statement that removes or changes data (DROP,
+    /// DELETE, UPDATE, ALTER, TRUNCATE...): without it such a statement is
+    /// answered 409 with `problems.confirm`, and nothing runs.
+    #[serde(default)]
+    confirm: bool,
 }
 
 /// Everything a statement on `name` runs with.
@@ -136,6 +143,45 @@ async fn dialect_of(state: &AppState, sources: &DataSources, name: &str) -> Dial
     sources.dialect_of(name)
 }
 
+/// A connection opened for a pipeline: reads go through the same rewrite as
+/// the SQL runner (the rules of who runs apply), writes need `sql_write`.
+pub(crate) struct PipelineConnection {
+    prepared: Prepared,
+    name: String,
+    pub dialect: Dialect,
+}
+
+impl PipelineConnection {
+    /// `name` for the caller: 404 when it is not a connection of the
+    /// organization; with `write`, 403 without `sql_write`.
+    pub(crate) async fn open(state: &AppState, ctx: &RequestContext, name: &str, write: bool) -> Result<Self, ApiError> {
+        let prepared = prepare(state, ctx, name).await?;
+        if write {
+            if let Some(rbac) = &state.rbac {
+                crate::rbac::enforce::sql_write_access(rbac, ctx).await?;
+            }
+        }
+        let dialect = prepared.dialect;
+        Ok(PipelineConnection { prepared, name: name.to_string(), dialect })
+    }
+
+    /// The rows (objects) of one SELECT, at most `limit`.
+    pub(crate) async fn read(&self, ctx: &RequestContext, sql: &str, limit: u64) -> Result<Vec<Value>, ApiError> {
+        if !matches!(classify(sql, self.dialect)?, StatementKind::Read) {
+            return Err(ApiError::bad_request("A database source reads with one SELECT"));
+        }
+        let views = self.prepared.effective.as_ref().map(|_| self.prepared.views(&self.name));
+        let rewritten = rewrite(sql, self.dialect, views.as_deref(), limit.max(1))?;
+        let result = self.prepared.query.execute_sql_fresh(ctx, &self.name, rewritten.sql).await?;
+        Ok(result.get("data").and_then(Value::as_array).cloned().unwrap_or_default())
+    }
+
+    /// Runs one statement as written (opened with `write`).
+    pub(crate) async fn execute(&self, ctx: &RequestContext, sql: String) -> Result<(), ApiError> {
+        self.prepared.query.execute_sql_fresh(ctx, &self.name, sql).await.map(|_| ())
+    }
+}
+
 /// A table name as written in the model or read from the database, to tell
 /// whether two name the same table: no quotes, lower case.
 fn table_key(name: &str) -> String {
@@ -206,10 +252,17 @@ pub async fn tables(
             Err(e) => schema_error = Value::String(e.body.error),
         }
     }
+    let can_write = match &state.rbac {
+        None => true,
+        Some(rbac) => crate::rbac::enforce::sql_write_allowed(rbac, &ctx)
+            .await
+            .map_err(|e| e.for_context(&state, &ctx))?,
+    };
     Ok(Json(json!({
         "connection": name,
         "dialect": prepared.dialect.as_str(),
         "restricted": prepared.effective.is_some(),
+        "canWrite": can_write,
         "tables": tables,
         "schemaError": schema_error,
     })))
@@ -231,13 +284,40 @@ pub async fn run(
         let prepared = prepare(&state, &ctx, &name).await?;
         let limit = request.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
         let dialect = prepared.dialect;
-        let views = prepared.effective.as_ref().map(|_| prepared.views(&name));
-        let rewritten = rewrite(&request.sql, dialect, views.as_deref(), limit)?;
+        let write = match classify(&request.sql, dialect)? {
+            StatementKind::Read => None,
+            StatementKind::Write { keyword, confirm } => {
+                // No rule can filter a write: it needs sql_write on the workspace.
+                if let Some(rbac) = &state.rbac {
+                    crate::rbac::enforce::sql_write_access(rbac, &ctx).await?;
+                }
+                if confirm && !request.confirm {
+                    return Err(ApiError::new(
+                        axum::http::StatusCode::CONFLICT,
+                        format!("{keyword} removes or changes data: confirm to run it"),
+                    )
+                    .with_problems(json!({ "confirm": true, "statement": keyword })));
+                }
+                Some(keyword)
+            }
+        };
+        let rewritten = match &write {
+            // As written: no limit, no rule (the caller may write all of it).
+            Some(_) => Rewritten {
+                sql: request.sql.trim().trim_end_matches(';').trim_end().to_string(),
+                tables: Vec::new(),
+            },
+            None => {
+                let views = prepared.effective.as_ref().map(|_| prepared.views(&name));
+                rewrite(&request.sql, dialect, views.as_deref(), limit)?
+            }
+        };
 
+        // Past the cache: a statement runs each time, and a SELECT sees the writes before it.
         let started = Instant::now();
         let result = prepared
             .query
-            .execute_sql(&ctx, &name, rewritten.sql.clone())
+            .execute_sql_fresh(&ctx, &name, rewritten.sql.clone())
             .await?;
         let elapsed = started.elapsed().as_millis() as u64;
 
@@ -263,8 +343,18 @@ pub async fn run(
                         .collect(),
                 )
             })
+            .take(limit as usize)
             .collect();
         let restricted = prepared.effective.is_some();
+        if let Some(keyword) = &write {
+            tracing::warn!(
+                connection = %name,
+                user = ctx.user.as_deref().unwrap_or(""),
+                workspace = ctx.workspace.as_deref().unwrap_or(""),
+                statement = %keyword,
+                "SQL runner write"
+            );
+        }
         tracing::info!(
             connection = %name,
             user = ctx.user.as_deref().unwrap_or(""),
@@ -282,7 +372,9 @@ pub async fn run(
             "restricted": restricted,
             "limit": limit,
             "elapsedMs": elapsed,
-            "sql": if restricted { Value::Null } else { Value::String(rewritten.sql) },
+            "sql": if restricted && write.is_none() { Value::Null } else { Value::String(rewritten.sql) },
+            "write": write.is_some(),
+            "statement": write,
         }))
     };
     handler

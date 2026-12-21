@@ -88,4 +88,22 @@ describe('SqlEditor', () => {
     expect(run).toHaveBeenCalledTimes(1);
     expect(host.querySelector('[role="listbox"]')).toBeNull();
   });
+
+  it('numbers the lines beside the text, keeping up with it as it scrolls', () => {
+    const numbers = () => [...host.querySelectorAll('[data-testid="sql-line-numbers"] > *')].map((n) => n.textContent);
+    expect(numbers()).toEqual(['1']);
+    type('SELECT *\nFROM orders\nWHERE id = 1');
+    expect(numbers()).toEqual(['1', '2', '3']);
+    // Lines do not wrap, so each number stays beside its line.
+    expect(area().getAttribute('wrap')).toBe('off');
+    const gutter = host.querySelector('[data-testid="sql-line-numbers"]') as HTMLElement;
+    expect(gutter.getAttribute('aria-hidden')).toBe('true');
+    act(() => {
+      area().scrollTop = 40;
+      area().dispatchEvent(new Event('scroll'));
+    });
+    expect(gutter.scrollTop).toBe(40);
+    type('SELECT 1');
+    expect(numbers()).toEqual(['1']);
+  });
 });

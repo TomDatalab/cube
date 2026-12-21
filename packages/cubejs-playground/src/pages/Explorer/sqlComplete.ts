@@ -2,7 +2,7 @@
 // tables and columns the user may read (the server's RBAC already narrowed
 // them), the SQL keywords and the functions the server lets run.
 
-import type { SqlTable } from './sqlRunner';
+import { quoteColumn, SqlTable } from './sqlRunner';
 
 export type CompletionKind = 'table' | 'column' | 'keyword' | 'function';
 
@@ -192,7 +192,7 @@ export function complete(
     const table = scope.get(qualifier.join('.')) ?? scope.get(qualifier[qualifier.length - 1]);
     if (table && !/\b(?:from|join)\s+[^\s]*$/i.test(head)) {
       const items = table.columns.map((c): Completion => ({
-        label: shown(c), insert: c, kind: 'column', detail: table.table,
+        label: shown(c), insert: quoteColumn(c, dialect), kind: 'column', detail: table.table,
       }));
       return { from, to: caret, kind: 'column', items: rank(items, word).slice(0, MAX_ITEMS) };
     }
@@ -232,7 +232,7 @@ export function complete(
   // none is), the functions, the keywords
   const scope = [...new Set(tablesInScope(sql, tables).values())];
   const columns = (scope.length ? scope : tables).flatMap((t) => t.columns.map((c): Completion => ({
-    label: shown(c), insert: c, kind: 'column', detail: t.table,
+    label: shown(c), insert: quoteColumn(c, dialect), kind: 'column', detail: t.table,
   })));
   const functions = functionsFor(dialect).map((f): Completion => ({
     label: `${f}()`, insert: `${f}(`, kind: 'function',
