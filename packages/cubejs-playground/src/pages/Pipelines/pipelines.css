@@ -1,0 +1,178 @@
+/* React Flow's own parts in the app's theme (light and dark): its defaults
+   are light, which left the zoom buttons and the overview blank in the dark
+   theme. */
+.react-flow {
+  --xy-controls-button-background-color: var(--card);
+  --xy-controls-button-background-color-hover: var(--accent);
+  --xy-controls-button-color: var(--foreground);
+  --xy-controls-button-color-hover: var(--foreground);
+  --xy-controls-button-border-color: var(--border);
+  --xy-controls-box-shadow: 0 1px 3px color-mix(in oklab, var(--foreground) 15%, transparent);
+  --xy-minimap-background-color: var(--card);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--muted) 75%, transparent);
+  --xy-minimap-mask-stroke-color: var(--primary);
+  --xy-minimap-mask-stroke-width: 1;
+  --xy-minimap-node-background-color: var(--muted-foreground);
+  --xy-edge-stroke: var(--muted-foreground);
+  --xy-edge-stroke-selected: var(--primary);
+  --xy-connectionline-stroke: var(--primary);
+  --xy-attribution-background-color: transparent;
+}
+
+.react-flow .pipeline-controls {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.react-flow .pipeline-controls .react-flow__controls-button {
+  width: 28px;
+  height: 28px;
+  border-bottom: 1px solid var(--border);
+}
+
+.react-flow .pipeline-controls .react-flow__controls-button:last-child {
+  border-bottom: 0;
+}
+
+.react-flow .pipeline-controls .react-flow__controls-button svg {
+  max-width: 14px;
+  max-height: 14px;
+  fill: currentColor;
+}
+
+/* The overview: small, framed, and out of the way. */
+.react-flow .pipeline-minimap {
+  overflow: hidden;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  box-shadow: 0 1px 3px color-mix(in oklab, var(--foreground) 15%, transparent);
+}
+
+.react-flow .pipeline-minimap svg {
+  width: 168px;
+  height: 108px;
+}
+
+/* The ports: rings in the category colour, easy to hit. The ring shows
+   14px; an invisible ring around it takes the pointer 12px further out. */
+.react-flow .pipeline-handle {
+  width: 14px;
+  height: 14px;
+  border-width: 2px;
+  border-style: solid;
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+
+.react-flow .pipeline-handle::after {
+  content: '';
+  position: absolute;
+  inset: -12px;
+  border-radius: 50%;
+}
+
+.react-flow .react-flow__node:hover .pipeline-handle {
+  transform: translate(-50%, -50%) scale(1.3);
+}
+
+/* While a wire is dragged: the ports it may end on grow and glow. */
+.react-flow .pipeline-handle.connectingto,
+.react-flow .pipeline-handle.valid {
+  transform: translate(-50%, -50%) scale(1.5);
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 35%, transparent);
+}
+
+/* Each side keeps React Flow's own offset as the port grows. */
+.react-flow .react-flow__node:hover .pipeline-handle.react-flow__handle-right {
+  transform: translate(50%, -50%) scale(1.3);
+}
+
+.react-flow .react-flow__node:hover .pipeline-handle.react-flow__handle-bottom {
+  transform: translate(-50%, 50%) scale(1.3);
+}
+
+.react-flow .pipeline-handle.react-flow__handle-right.connectingto,
+.react-flow .pipeline-handle.react-flow__handle-right.valid {
+  transform: translate(50%, -50%) scale(1.5);
+}
+
+.react-flow .pipeline-handle.react-flow__handle-bottom.connectingto,
+.react-flow .pipeline-handle.react-flow__handle-bottom.valid {
+  transform: translate(-50%, 50%) scale(1.5);
+}
+
+.react-flow .pipeline-handle.connectingfrom {
+  box-shadow: 0 0 0 4px color-mix(in oklab, var(--primary) 35%, transparent);
+}
+
+/* The links: the run animates them; a failed node's input shows in red. */
+.react-flow .pipeline-edge-running .react-flow__edge-path {
+  stroke: var(--primary);
+  stroke-dasharray: 6 4;
+  animation: pipeline-flow 0.6s linear infinite;
+}
+
+.react-flow .pipeline-edge-failed .react-flow__edge-path {
+  stroke: var(--destructive);
+}
+
+@keyframes pipeline-flow {
+  to {
+    stroke-dashoffset: -10;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .react-flow .pipeline-edge-running .react-flow__edge-path {
+    animation: none;
+  }
+}
+
+/* Ports of order (after / done): smaller, square, dashed links. */
+.pipeline-handle.pipeline-handle-order {
+  width: 10px;
+  height: 10px;
+  border-radius: 3px;
+  background: var(--background);
+  border: 1.5px dashed var(--muted-foreground);
+  opacity: 0.55;
+}
+
+.react-flow__node:hover .pipeline-handle.pipeline-handle-order,
+.react-flow__node.selected .pipeline-handle.pipeline-handle-order,
+.pipeline-handle.pipeline-handle-order.connectingto {
+  opacity: 1;
+}
+
+.react-flow__edge.pipeline-edge-order .react-flow__edge-path {
+  stroke: var(--muted-foreground);
+  stroke-dasharray: 6 4;
+}
+
+/* A container: a framed area behind the components it holds. */
+.pipeline-container {
+  border-color: color-mix(in oklab, var(--muted-foreground) 55%, transparent);
+  background: color-mix(in oklab, var(--muted) 45%, transparent);
+}
+
+.react-flow__node-container.selected .pipeline-container,
+.react-flow__node-container:hover .pipeline-container {
+  border-color: var(--primary);
+}
+
+.pipeline-container-header {
+  border-bottom: 1px dashed color-mix(in oklab, var(--muted-foreground) 40%, transparent);
+  cursor: grab;
+}
+
+.pipeline-container-resize {
+  border-color: var(--primary) !important;
+}
+
+.pipeline-container-resize-handle {
+  width: 9px !important;
+  height: 9px !important;
+  border-radius: 2px;
+  background: var(--primary) !important;
+  border: 1px solid var(--background) !important;
+}

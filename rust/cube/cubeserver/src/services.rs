@@ -171,6 +171,18 @@ pub trait QueryService: Send + Sync + Debug {
         ))
     }
 
+    /// [`Self::execute_sql`] past the cache: the statement reaches the
+    /// database every time and its rows are not kept, as the SQL runner needs
+    /// (a DELETE runs again when asked again; a SELECT after it sees it).
+    async fn execute_sql_fresh(
+        &self,
+        ctx: &RequestContext,
+        data_source: &str,
+        sql: String,
+    ) -> Result<Value, ApiError> {
+        self.execute_sql(ctx, data_source, sql).await
+    }
+
     /// `DELETE /v1/running-query/:requestId` — cancels the running query of a
     /// request and reports whether anything was cancelled.
     async fn cancel_query(

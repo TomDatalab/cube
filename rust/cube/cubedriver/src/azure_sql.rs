@@ -41,10 +41,15 @@ pub const SLICE_FUNCTION: &str = "h5_slice";
 pub const LS_FUNCTION: &str = "blob_ls";
 /// `blob_ls` calls in one statement at most.
 pub const MAX_LS_CALLS: usize = 5;
-/// Files one `blob_ls` call lists at most.
-pub const MAX_LS_ROWS: usize = 1000;
+/// Files one `blob_ls` call lists at most, sent beside the statement as a
+/// table (external data) on a ClickHouse query connection.
+pub const MAX_LS_ROWS: usize = 1_000_000;
+/// Files one `blob_ls` call lists at most when its rows must be written in
+/// the statement (a query connection that takes no tables beside it).
+pub const MAX_INLINE_LS_ROWS: usize = 1000;
 /// Bytes of listed rows a statement carries at most, all `blob_ls` calls
-/// together: the query connection refuses a statement over 256 KiB.
+/// together, when written in it: the query connection refuses a statement
+/// over 256 KiB.
 pub const MAX_LS_BYTES: usize = 200_000;
 /// The columns of `blob_ls`.
 pub const LS_STRUCTURE: &str =
@@ -306,6 +311,32 @@ pub fn ls_subquery(container: &str, blobs: &[Blob], budget: usize) -> String {
         );
     }
     format!("(SELECT * FROM values({}, {}))", quote(LS_STRUCTURE), rows.join(", "))
+}
+
+/// The name the table of the `index`-th listed prefix is sent by.
+pub fn ls_table_name(index: usize) -> String {
+    format!("_blob_ls_{index}")
+}
+
+/// The subquery `blob_ls` becomes when its rows are sent beside the
+/// statement as the table `name`.
+pub fn ls_table_subquery(name: &str) -> String {
+    format!("(SELECT * FROM {name})")
+}
+
+/// The rows of `blob_ls` as TabSeparated, in [`LS_STRUCTURE`]'s order.
+pub fn ls_tsv(container: &str, blobs: &[Blob]) -> Vec<u8> {
+    use crate::driver::tsv_field;
+    let mut out = Vec::with_capacity(blobs.len() * 160);
+    for b in blobs {
+        let name = b.path.rsplit('/').next().unwrap_or(&b.path);
+        let when = if b.last_modified.is_empty() { "1970-01-01 00:00:00" } else { &b.last_modified };
+        out.extend_from_slice(
+            format!("{}\t{}\t{}\t{}\t{}\n", tsv_field(container), tsv_field(&b.path), tsv_field(name), b.size, tsv_field(when))
+                .as_bytes(),
+        );
+    }
+    out
 }
 
 /// `sql` with every `blob_ls` call replaced by `subquery(container, prefix)`.
@@ -852,6 +883,20 @@ mod tests {
         assert!(out.contains("toDateTime64('2024-07-16 23:16:24.000000', 6, 'UTC'), toInt64(round(sample * 500)))"), "{out}");
         assert!(out.ends_with(") WHERE channel = 0"), "{out}");
         assert!(!out.contains("h5_sample("));
+    }
+
+    #[test]
+    fn blob_ls_rows_go_as_tab_separated_values() {
+        let blobs = vec![
+            Blob { path: "raw/a\tb.h5".into(), size: 10, last_modified: "2024-08-04 00:00:10".into() },
+            Blob { path: "raw/c.h5".into(), size: 0, last_modified: String::new() },
+        ];
+        assert_eq!(
+            String::from_utf8(ls_tsv("data", &blobs)).unwrap(),
+            "data\traw/a\\tb.h5\ta\\tb.h5\t10\t2024-08-04 00:00:10\ndata\traw/c.h5\tc.h5\t0\t1970-01-01 00:00:00\n"
+        );
+        let sql = with_ls("SELECT count() FROM blob_ls('data', 'raw/')", &|_, _| ls_table_subquery(&ls_table_name(0))).unwrap();
+        assert_eq!(sql, "SELECT count() FROM (SELECT * FROM _blob_ls_0)");
     }
 
     #[test]

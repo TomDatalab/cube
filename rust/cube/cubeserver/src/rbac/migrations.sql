@@ -406,3 +406,56 @@ ALTER TABLE auth_code_sends ADD COLUMN IF NOT EXISTS purpose text NOT NULL DEFAU
 CREATE INDEX IF NOT EXISTS auth_code_sends_kind_idx ON auth_code_sends (email, purpose, sent_at);
 ALTER TABLE oauth_states ADD COLUMN IF NOT EXISTS browser_hash text;
 ALTER TABLE auth_tickets ADD COLUMN IF NOT EXISTS browser_hash text;
+-- Data pipelines (Data Engineering > Data Ingestion / Pipeline): the saved
+-- definitions, versioned, and their runs with metrics and logs.
+CREATE TABLE IF NOT EXISTS pipelines (
+    id uuid PRIMARY KEY,
+    workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    name text NOT NULL,
+    description text NOT NULL DEFAULT '',
+    mode text NOT NULL DEFAULT 'batch',
+    definition jsonb NOT NULL,
+    version integer NOT NULL DEFAULT 1,
+    schedule jsonb,
+    schedule_user text REFERENCES users (id) ON DELETE SET NULL,
+    next_run_at timestamptz,
+    created_by text,
+    updated_by text,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    updated_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS pipelines_workspace_idx ON pipelines (workspace_id, name);
+-- A pipeline saved as a custom component, dropped in other pipelines as one node.
+ALTER TABLE pipelines ADD COLUMN IF NOT EXISTS kind text NOT NULL DEFAULT 'pipeline'
+    CHECK (kind IN ('pipeline', 'component'));
+CREATE INDEX IF NOT EXISTS pipelines_next_run_idx ON pipelines (next_run_at) WHERE next_run_at IS NOT NULL;
+CREATE TABLE IF NOT EXISTS pipeline_runs (
+    id uuid PRIMARY KEY,
+    pipeline_id uuid NOT NULL REFERENCES pipelines (id) ON DELETE CASCADE,
+    workspace_id uuid NOT NULL REFERENCES workspaces (id) ON DELETE CASCADE,
+    pipeline_version integer NOT NULL,
+    pipeline_name text NOT NULL,
+    mode text NOT NULL DEFAULT 'batch',
+    definition jsonb NOT NULL,
+    status text NOT NULL CHECK (status IN ('queued', 'running', 'succeeded', 'failed', 'cancelled')),
+    trigger text NOT NULL CHECK (trigger IN ('manual', 'api', 'schedule')),
+    run_by text,
+    run_by_name text,
+    params jsonb NOT NULL DEFAULT '{}',
+    queued_at timestamptz NOT NULL DEFAULT now(),
+    started_at timestamptz,
+    finished_at timestamptz,
+    rows_read bigint NOT NULL DEFAULT 0,
+    rows_written bigint NOT NULL DEFAULT 0,
+    bytes_written bigint NOT NULL DEFAULT 0,
+    nodes jsonb NOT NULL DEFAULT '{}',
+    logs jsonb NOT NULL DEFAULT '[]',
+    outputs jsonb NOT NULL DEFAULT '[]',
+    stream jsonb,
+    error text
+);
+-- Time per stage (read, transform, write) and the partitions of a run.
+ALTER TABLE pipeline_runs ADD COLUMN IF NOT EXISTS stats jsonb;
+CREATE INDEX IF NOT EXISTS pipeline_runs_pipeline_idx ON pipeline_runs (pipeline_id, queued_at DESC);
+CREATE INDEX IF NOT EXISTS pipeline_runs_workspace_idx ON pipeline_runs (workspace_id, queued_at DESC);
+CREATE INDEX IF NOT EXISTS pipeline_runs_open_idx ON pipeline_runs (status) WHERE status IN ('queued', 'running');

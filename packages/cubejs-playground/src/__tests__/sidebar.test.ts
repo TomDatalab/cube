@@ -87,9 +87,15 @@ describe('Sidebar', () => {
     expect(engineering()?.textContent).toBe('Data Engineering');
     expect(engineering()?.getAttribute('aria-expanded')).toBe('false');
     act(() => engineering()!.click());
-    expect(engineeringLinks()).toEqual(['Data Source', 'Data Model']);
+    expect(engineeringLinks()).toEqual(['Data Source', 'Data Model', 'Data Pipelines']);
     expect([...host.querySelectorAll('#nav-group-data-engineering a')].map((a) => a.getAttribute('href')))
-      .toEqual(['/data-sources', '/schema']);
+      .toEqual(['/data-sources', '/schema', '/pipelines']);
+  });
+
+  it('opens Data Engineering on a pipeline page', () => {
+    rbac = ADMIN;
+    render('/pipelines/monitor');
+    expect(engineering()?.getAttribute('aria-expanded')).toBe('true');
   });
 
   it('opens Data Engineering on a model page', () => {
@@ -175,7 +181,9 @@ describe('Sidebar', () => {
     expect(labels()).toEqual([]);
     expect(host.textContent).not.toContain('Administration');
     expect(group()).toBeNull();
-    expect(engineering()).toBeNull();
+    // the pipelines of the workspace only: no connection, no model
+    act(() => engineering()!.click());
+    expect(engineeringLinks()).toEqual(['Data Pipelines']);
   });
 
   it('has no Admin page without RBAC', () => {
@@ -184,7 +192,7 @@ describe('Sidebar', () => {
 
     expect(labels()).toEqual(['Server Monitor']);
     act(() => engineering()!.click());
-    expect(engineeringLinks()).toEqual(['Data Source', 'Data Model']);
+    expect(engineeringLinks()).toEqual(['Data Source', 'Data Model', 'Data Pipelines']);
     expect(group()).toBeNull();
   });
 

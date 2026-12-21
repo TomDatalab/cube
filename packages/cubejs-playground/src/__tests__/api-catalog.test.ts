@@ -1,4 +1,4 @@
-import { readFileSync } from 'fs';
+import { existsSync, readdirSync, readFileSync } from 'fs';
 import { resolve } from 'path';
 import { describe, expect, it } from 'vitest';
 
@@ -8,7 +8,13 @@ import {
 
 // The server's routers; /playground/* (the Playground's own helpers) is left out.
 const SERVER = resolve(__dirname, '../../../../rust/cube/cubeserver/src');
-const ROUTERS = ['app.rs', 'rbac/handlers/mod.rs'];
+// The pipelines module may hold its own router.
+const PIPELINES = resolve(SERVER, 'pipelines');
+const ROUTERS = [
+  'app.rs',
+  'rbac/handlers/mod.rs',
+  ...(existsSync(PIPELINES) ? readdirSync(PIPELINES).filter((f) => f.endsWith('.rs')).map((f) => `pipelines/${f}`) : []),
+];
 
 /** `.route(path, method_router)` calls: each method and path, keyed like `endpointKey`. */
 export function serverRoutes(source: string): string[] {

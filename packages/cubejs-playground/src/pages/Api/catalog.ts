@@ -175,7 +175,7 @@ export const SECTIONS: Section[] = [
         method: 'POST', path: '/v1/execute', summary: 'Run a statement on a connection (DDL, tables, views...)', who: 'execute scope, workspace owner', body: { connection: 'default', query: 'SELECT 1' },
       },
       {
-        method: 'POST', path: '/v1/connections/:name/sql', summary: 'Run one SELECT on a connection with your RBAC: each table it reads is narrowed to the columns and rows your rules allow (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace, a connection of its organization', body: { sql: 'SELECT * FROM public.orders', limit: 100 },
+        method: 'POST', path: '/v1/connections/:name/sql', summary: 'Run one statement on a connection (the SQL runner). A SELECT runs with your RBAC: each table it reads is narrowed to the columns and rows your rules allow. Any other statement (INSERT, UPDATE, DELETE, CREATE, DROP, ALTER, TRUNCATE...) runs as written with workspace#sql_write; one that removes or changes data answers 409 with problems.confirm until sent again with confirm: true', who: 'data scope, workspace#query on X-Cube-Workspace, a connection of its organization; workspace#sql_write (a role that grants it, an organization admin or a platform admin) for any statement but a SELECT', body: { sql: 'SELECT * FROM public.orders', limit: 100, confirm: false },
       },
       { method: 'GET', path: '/v1/connections/:name/sql-tables', summary: 'The modeled tables of a connection and the columns you may read of each (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace' },
       { method: 'GET', path: '/v1/sql-connections', summary: 'The connections you may run a SELECT on: every one for a platform admin, otherwise those of the workspace\'s organization (the SQL runner)', who: 'data scope, workspace#query on X-Cube-Workspace' },
@@ -404,6 +404,103 @@ export const SECTIONS: Section[] = [
       {
         method: 'POST', path: '/v1/forms/:id/run', summary: 'Run an element of a form: insert, update or delete a row (a button, a table\'s delete), read a table\'s rows (select, with search) or a field\'s options', who: 'read on the form; query (select, options) or write_data (insert, update, delete)', body: { element: 'save', values: { name: 'Ana', age: 30 } },
       },
+    ],
+  },
+  {
+    key: 'pipelines',
+    title: 'Pipelines',
+    description: 'Data Pipelines: pipelines of components (sources, transformations, destinations, streaming) '
+      + 'in the workspace of X-Cube-Workspace. Run one by its id and follow the run by its id; every action of the editor and the monitor is here.',
+    endpoints: [
+      { method: 'GET', path: '/v1/pipelines', summary: 'The workspace\'s pipelines, with their last runs and schedule', who: 'view' },
+      {
+        method: 'POST',
+        path: '/v1/pipelines',
+        summary: 'Create a pipeline',
+        who: 'write_objects',
+        body: {
+          name: 'Daily orders to Parquet',
+          description: '',
+          mode: 'batch',
+          definition: {
+            version: 1,
+            mode: 'batch',
+            nodes: [
+              {
+                id: 'n1', type: 'source.storage', name: 'Orders CSV', position: { x: 40, y: 40 }, config: { path: 'public/raw/orders.csv', format: 'csv' },
+              },
+              {
+                id: 'n2', type: 'sink.storage', name: 'Orders Parquet', position: { x: 260, y: 40 }, config: { folder: 'public/lake', fileName: 'orders', format: 'parquet', mode: 'overwrite' },
+              },
+            ],
+            edges: [{
+              id: 'e1', from: 'n1', fromPort: 'out', to: 'n2', toPort: 'in',
+            }],
+            settings: {},
+            streaming: {},
+            parameters: [],
+          },
+        },
+      },
+      { method: 'GET', path: '/v1/pipelines/components', summary: 'The component types: category, input and output ports', who: 'view' },
+      { method: 'GET', path: '/v1/pipeline-components', summary: 'The custom components of the workspace: ports, parameters and version', who: 'view' },
+      {
+        method: 'POST', path: '/v1/pipelines/validate', summary: 'Check a definition: the problems, per component', who: 'view', body: { definition: { version: 1, mode: 'batch', nodes: [], edges: [] } },
+      },
+      {
+        method: 'POST',
+        path: '/v1/pipelines/preview',
+        summary: 'The first rows a component of a definition puts out (only what feeds it runs)',
+        who: 'execute, and access to what its sources read',
+        body: {
+          definition: {
+            version: 1,
+            mode: 'batch',
+            nodes: [{
+              id: 'n1', type: 'source.generator', name: 'Numbers', position: { x: 0, y: 0 }, config: { rows: 10 },
+            }],
+            edges: [],
+          },
+          node: 'n1',
+          limit: 100,
+        },
+      },
+      {
+        method: 'POST', path: '/v1/pipelines/import', summary: 'Create a pipeline from an export: JSON (as below) or XML with Content-Type: application/xml', who: 'write_objects', body: {
+          name: 'Imported', description: '', definition: { version: 1, mode: 'batch', nodes: [], edges: [] },
+        },
+      },
+      { method: 'GET', path: '/v1/pipelines/:id', summary: 'One pipeline with its definition and version', who: 'view' },
+      {
+        method: 'PUT', path: '/v1/pipelines/:id', summary: 'Save a pipeline (409 if expectedVersion is not the current version)', who: 'write_objects', body: {
+          name: 'Daily orders to Parquet', description: '', definition: { version: 1, mode: 'batch', nodes: [], edges: [] }, expectedVersion: 1,
+        },
+      },
+      { method: 'DELETE', path: '/v1/pipelines/:id', summary: 'Delete a pipeline with its runs and schedule', who: 'write_objects' },
+      { method: 'POST', path: '/v1/pipelines/:id/duplicate', summary: 'Copy a pipeline (without its schedule)', who: 'write_objects' },
+      {
+        method: 'GET', path: '/v1/pipelines/:id/export', summary: 'Export a pipeline as XML or JSON', who: 'view', query: '?format=xml',
+      },
+      {
+        method: 'PUT', path: '/v1/pipelines/:id/schedule', summary: 'Schedule a pipeline (runs as the caller)', who: 'write_objects and execute', body: {
+          kind: 'daily', at: '02:00', timezone: 'UTC', enabled: true,
+        },
+      },
+      { method: 'DELETE', path: '/v1/pipelines/:id/schedule', summary: 'Remove a pipeline\'s schedule', who: 'write_objects and execute' },
+      {
+        method: 'POST', path: '/v1/pipelines/:id/runs', summary: 'Run a pipeline: answers 202 with runId, status and statusUrl (wait: true answers when it ends)', who: 'execute', body: { params: {}, wait: false },
+      },
+      {
+        method: 'GET', path: '/v1/pipelines/:id/runs', summary: 'A pipeline\'s runs, newest first', who: 'view', query: '?limit=50',
+      },
+      {
+        method: 'GET', path: '/v1/pipeline-runs', summary: 'The workspace\'s runs, filtered', who: 'view', query: '?status=&pipeline=&trigger=&limit=100&before=',
+      },
+      {
+        method: 'GET', path: '/v1/pipeline-runs/stats', summary: 'Run statistics: totals by status, success rate, rows written, runs per day', who: 'view', query: '?days=14',
+      },
+      { method: 'GET', path: '/v1/pipeline-runs/:runId', summary: 'The status of a run: rows, metrics per component, logs, outputs, error', who: 'view' },
+      { method: 'POST', path: '/v1/pipeline-runs/:runId/cancel', summary: 'Cancel (or stop, for streaming) a run', who: 'execute' },
     ],
   },
   {

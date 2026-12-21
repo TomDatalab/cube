@@ -255,6 +255,49 @@ pub(crate) async fn sql_runner_access(
     Ok(Some((allowed, effective)))
 }
 
+/// The SQL runner's statements other than a SELECT (INSERT, DELETE, DROP...),
+/// which no rule can filter: a platform admin, or `workspace#sql_write` (a
+/// role that grants it, or an admin of the organization). 403 otherwise.
+pub(crate) async fn sql_write_access(rbac: &Rbac, ctx: &RequestContext) -> Result<(), ApiError> {
+    user_of(ctx)?;
+    if ctx.platform_admin {
+        return Ok(());
+    }
+    workspace_with(rbac, ctx, "sql_write").await.map(|_| ())
+}
+
+/// The workspace of a request (`X-Cube-Workspace`) once the caller holds
+/// `permission` on it (`view`, `write_objects`, `execute`...): 400 without
+/// one, 403 without the permission. A platform admin is not checked.
+pub(crate) async fn workspace_permission(
+    rbac: &Rbac,
+    ctx: &RequestContext,
+    permission: &str,
+) -> Result<Uuid, ApiError> {
+    user_of(ctx)?;
+    let workspace = ctx
+        .workspace
+        .as_deref()
+        .ok_or_else(|| ApiError::bad_request(WORKSPACE_REQUIRED))?;
+    if ctx.platform_admin {
+        return workspace
+            .parse::<Uuid>()
+            .map_err(|_| ApiError::bad_request(format!("{workspace} is not a workspace")));
+    }
+    let id = workspace_with(rbac, ctx, permission).await?;
+    id.parse::<Uuid>()
+        .map_err(|_| ApiError::bad_request(format!("{workspace} is not a workspace")))
+}
+
+/// [`sql_write_access`] as a yes or no, for the SQL runner to say what it offers.
+pub(crate) async fn sql_write_allowed(rbac: &Rbac, ctx: &RequestContext) -> Result<bool, ApiError> {
+    match sql_write_access(rbac, ctx).await {
+        Ok(()) => Ok(true),
+        Err(e) if e.status == axum::http::StatusCode::FORBIDDEN => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 /// The workspace relations that place a rule.
 const RULE_PLACEMENTS: [&str; 4] = ["rule", "owner_rule", "editor_rule", "viewer_rule"];
 

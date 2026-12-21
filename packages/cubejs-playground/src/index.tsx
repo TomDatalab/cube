@@ -15,6 +15,7 @@ import {
   FormsPage,
   StoragePage,
   StorageMonitorRoute,
+  PipelinesRoutes,
 } from './pages';
 import { SecurityContextProvider } from './components/SecurityContext/SecurityContextProvider';
 import { AppContextProvider } from './components/AppContext';
@@ -98,6 +99,8 @@ ReactDOM.render(
           path="/schema"
           render={(props) => <OwnerOrAdmin><SchemaPage {...props} /></OwnerOrAdmin>}
         />
+        {/* Data Engineering › Data Pipelines: every member; the server checks each action. */}
+        <Route key="pipelines" path="/pipelines" component={PipelinesRoutes} />
         <Route
           key="data-sources"
           path="/data-sources"

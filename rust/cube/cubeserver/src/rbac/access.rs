@@ -91,6 +91,7 @@ fn role_perms(permissions: &[String]) -> Vec<&'static str> {
             "read_objects" => Some("read objects"),
             "write_objects" => Some("write objects"),
             "write_data" => Some("write data"),
+            "sql_write" => Some("write with SQL"),
             "read_files" => Some("read files"),
             "write_files" => Some("write files"),
             "execute" => Some("execute"),

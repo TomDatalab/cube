@@ -550,6 +550,11 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     // The Dashboard's numbers: one sample every 5 s, the last hour kept.
     tokio::spawn(cubeserver::metrics::run_sampler());
 
+    // Data pipelines: open runs of a stopped server fail; schedules run.
+    if state.rbac.is_some() {
+        cubeserver::pipelines::runner::spawn_background(state.clone());
+    }
+
     let listener = tokio::net::TcpListener::bind(config.listen_address()).await?;
     println!(
         "🚀 Cube API server (Rust) is listening on {}",

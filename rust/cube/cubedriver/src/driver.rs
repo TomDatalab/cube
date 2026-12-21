@@ -21,6 +21,33 @@ use crate::types::{
     TableStructure, UnloadOptions,
 };
 
+/// A table sent beside a statement ([`Driver::query_with_tables`]): its
+/// rows as tab-separated values, its columns as `name Type, …`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ExternalTable {
+    /// The name the statement reads it by.
+    pub name: String,
+    /// `name Type, …`, as ClickHouse's `structure`.
+    pub structure: String,
+    /// One row per line, TabSeparated (escaped with [`tsv_field`]).
+    pub tsv: Vec<u8>,
+}
+
+/// `value` as a TabSeparated field: backslash, tab and line breaks escaped.
+pub fn tsv_field(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for c in value.chars() {
+        match c {
+            '\\' => out.push_str("\\\\"),
+            '\t' => out.push_str("\\t"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            _ => out.push(c),
+        }
+    }
+    out
+}
+
 /// A database driver. Mirrors `DriverInterface` from
 /// `@cubejs-backend/base-driver`; see the module docs for the default-method
 /// convention.
@@ -52,6 +79,27 @@ pub trait Driver: Send + Sync {
         params: &[Value],
         options: &QueryOptions,
     ) -> Result<QueryResult>;
+
+    /// Whether [`Self::query_with_tables`] can send tables beside a statement.
+    fn supports_external_tables(&self) -> bool {
+        false
+    }
+
+    /// Executes `sql` with `tables` sent beside it, each read in the
+    /// statement by its name (ClickHouse's external data): rows that would
+    /// not fit in the statement's text.
+    async fn query_with_tables(
+        &self,
+        sql: &str,
+        params: &[Value],
+        options: &QueryOptions,
+        tables: &[ExternalTable],
+    ) -> Result<QueryResult> {
+        let _ = (sql, params, options, tables);
+        Err(crate::error::DriverError::Query(
+            "this connection cannot receive tables beside a statement".to_string(),
+        ))
+    }
 
     // ------------------------------------------------------------------
     // Simple defaults

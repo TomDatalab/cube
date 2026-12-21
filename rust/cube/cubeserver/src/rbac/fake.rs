@@ -54,6 +54,7 @@ fn definition(kind: &str, name: &str) -> Option<Vec<Term>> {
         ],
         ("workspace", "write_objects") => vec![Arrow("rule", "write_objects"), Rel("edit")],
         ("workspace", "write_data") => vec![Arrow("rule", "write_data"), Rel("edit")],
+        ("workspace", "sql_write") => vec![Arrow("rule", "sql_write"), Arrow("organization", "admin")],
         ("workspace", "execute") => vec![Arrow("rule", "execute"), Rel("manage")],
         ("workspace", "read_files") => vec![
             Rel("viewer"),
@@ -72,6 +73,7 @@ fn definition(kind: &str, name: &str) -> Option<Vec<Term>> {
             vec![All(vec![Rel("members"), Arrow("role", "can_write_objects")])]
         }
         ("rule", "write_data") => vec![All(vec![Rel("members"), Arrow("role", "can_write_data")])],
+        ("rule", "sql_write") => vec![All(vec![Rel("members"), Arrow("role", "can_sql_write")])],
         ("rule", "execute") => vec![All(vec![Rel("members"), Arrow("role", "can_execute")])],
         ("rule", "manage") => vec![All(vec![Rel("members"), Arrow("role", "can_manage")])],
         ("rule", "read_files") => vec![All(vec![Rel("members"), Arrow("role", "can_read_files")])],

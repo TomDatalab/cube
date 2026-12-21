@@ -10755,6 +10755,91 @@ async fn run_sql(env: &Env, token: &str, workspace: &str, connection: &str, sql:
     .await
 }
 
+/// `POST /v1/connections/:name/sql` with `body` (`sql`, `confirm`) in `workspace`.
+async fn run_sql_body(env: &Env, token: &str, workspace: &str, connection: &str, body: Value) -> Answer {
+    call(
+        &env.router,
+        Method::POST,
+        &format!("/cube/v1/connections/{connection}/sql"),
+        Some(token),
+        &[("x-cube-workspace", workspace)],
+        Some(body),
+    )
+    .await
+}
+
+/// Whether `/sql-tables` lets `token` write in `workspace`.
+async fn can_write_sql(env: &Env, token: &str, workspace: &str) -> Value {
+    let answer = call(
+        &env.router,
+        Method::GET,
+        "/cube/v1/connections/a_sqlite/sql-tables",
+        Some(token),
+        &[("x-cube-workspace", workspace)],
+        None,
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    answer.json()["canWrite"].clone()
+}
+
+db_test!(
+    the_sql_runner_writes_for_a_role_with_sql_write_and_asks_before_what_removes_data,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        let sent = || d.queries.statements.lock().unwrap().len();
+
+        // An editor runs SELECTs, not writes: no rule filters a write.
+        assert_eq!(can_write_sql(env, &d.s.caio, &d.w1).await, json!(false));
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "DELETE FROM orders", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+        assert_eq!(sent(), 0);
+
+        // A role that grants it; it implies running queries.
+        let (status, role) = create_role(env, &d.s.ana, &d.s.org_a, json!({ "name": "SQL writers", "permissions": ["sql_write"] })).await;
+        assert_eq!(status, StatusCode::CREATED, "{role}");
+        assert_eq!(role["permissions"], json!(["view", "query", "sql_write"]));
+        let (status, rule) = create_rule(env, &d.s.ana, &d.w1, json!({ "description": "Writers", "type": "t", "roleId": role["id"] })).await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        assert_eq!(rule_member(env, &d.s.ana, Method::PUT, rule["id"].as_str().unwrap(), "caio").await, StatusCode::OK);
+        assert_eq!(can_write_sql(env, &d.s.caio, &d.w1).await, json!(true));
+
+        // INSERT runs as written, without a question.
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "INSERT INTO orders (id) VALUES (3)" })).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["write"], json!(true));
+        assert_eq!(answer.json()["statement"], json!("INSERT"));
+        assert_eq!(
+            d.queries.statements.lock().unwrap().last().cloned().unwrap(),
+            ("a_sqlite".to_string(), "INSERT INTO orders (id) VALUES (3)".to_string())
+        );
+
+        // DELETE waits for a confirmation: nothing reaches the database before it.
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "DELETE FROM orders WHERE id = 3" })).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.json());
+        assert_eq!(answer.json()["problems"], json!({ "confirm": true, "statement": "DELETE" }));
+        assert_eq!(sent(), 1);
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "DELETE FROM orders WHERE id = 3", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["statement"], json!("DELETE"));
+        assert_eq!(d.queries.statements.lock().unwrap().last().unwrap().1, "DELETE FROM orders WHERE id = 3");
+
+        // Only in the workspace the rule is in.
+        let answer = run_sql_body(env, &d.s.caio, &d.w2, "b_sqlite", json!({ "sql": "DROP TABLE orders", "confirm": true })).await;
+        assert!(answer.status == StatusCode::FORBIDDEN || answer.status == StatusCode::NOT_FOUND, "{}", answer.status);
+        // A viewer neither.
+        let answer = run_sql_body(env, &d.s.bia, &d.w1, "a_sqlite", json!({ "sql": "DROP TABLE orders", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+        // The organization's owner and a platform admin do.
+        assert_eq!(can_write_sql(env, &d.s.ana, &d.w1).await, json!(true));
+        let answer = run_sql_body(env, &d.s.admin, &d.w1, "a_sqlite", json!({ "sql": "DROP TABLE orders", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["statement"], json!("DROP TABLE"));
+        assert_eq!(sent(), 3);
+    }
+);
+
 db_test!(
     the_sql_runner_reads_a_table_through_the_rules_of_the_user,
     |store| {
@@ -10790,6 +10875,7 @@ db_test!(
                 "cubes": ["a_orders"],
                 "columns": ["id", "status", "region"],
                 "rowFiltered": true,
+                "modeled": true,
             }])
         );
 
@@ -10814,7 +10900,8 @@ db_test!(
         for (sql, status) in [
             ("SELECT margin FROM orders", StatusCode::BAD_REQUEST),
             ("SELECT * FROM customers", StatusCode::FORBIDDEN),
-            ("DELETE FROM orders", StatusCode::BAD_REQUEST),
+            // a viewer has no sql_write
+            ("DELETE FROM orders", StatusCode::FORBIDDEN),
             ("SELECT * FROM orders; SELECT 1", StatusCode::BAD_REQUEST),
         ] {
             let answer = run_sql(env, &d.s.bia, &d.w1, "a_sqlite", sql).await;
@@ -10869,7 +10956,7 @@ db_test!(
 );
 
 db_test!(
-    a_platform_admin_runs_the_statement_as_written_but_only_a_select,
+    a_platform_admin_runs_the_statement_as_written_and_confirms_a_drop,
     |store| {
         let d = data_scenario(store).await;
         let env = &d.s.env;
@@ -10880,8 +10967,11 @@ db_test!(
             answer.json()["sql"],
             json!("SELECT margin FROM orders LIMIT 1000")
         );
+        // A DROP waits for the confirmation: nothing runs before it.
+        let before = d.queries.statements.lock().unwrap().len();
         let answer = run_sql(env, &d.s.admin, &d.w1, "a_sqlite", "DROP TABLE orders").await;
-        assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.json());
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.json());
+        assert_eq!(d.queries.statements.lock().unwrap().len(), before);
     }
 );
 
@@ -11040,4 +11130,258 @@ db_test!(the_last_owner_of_an_organization_is_not_deleted, |store| {
     assert!(status.is_success(), "{status} {body}");
     let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/ana", Some(&s.admin), None).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+});
+
+// ---- Data pipelines ---------------------------------------------------------------
+
+/// A pipelines call in workspace `ws`, JSON in and out.
+async fn pipelines_call(env: &Env, token: &str, ws: &str, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let a = call(&env.router, method, &format!("/cube/v1{path}"), Some(token), &[("x-cube-workspace", ws)], body).await;
+    (a.status, a.json())
+}
+
+/// A pipelines call with a raw body (`content_type`), answered raw.
+async fn pipelines_raw(env: &Env, token: &str, ws: &str, method: Method, path: &str, body: Option<(&str, String)>) -> (StatusCode, String) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("/cube/v1{path}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("x-cube-workspace", ws);
+    let request = match body {
+        Some((content_type, text)) => {
+            request = request.header(header::CONTENT_TYPE, content_type);
+            request.body(Body::from(text))
+        }
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let response = env.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn readings_pipeline() -> Value {
+    json!({
+        "version": 1,
+        "mode": "batch",
+        "parameters": [{ "name": "minimum", "default": "0" }],
+        "nodes": [
+            { "id": "src", "type": "source.storage", "name": "Readings", "position": { "x": 0, "y": 0 },
+              "config": { "path": "public/readings.dat", "format": "auto", "options": { "delimiter": "|" } } },
+            { "id": "flt", "type": "transform.filter", "name": "Valid", "position": { "x": 200, "y": 0 },
+              "config": { "sql": "value >= ${minimum}" } },
+            { "id": "agg", "type": "transform.aggregate", "name": "Per sensor", "position": { "x": 400, "y": 0 },
+              "config": { "groupBy": ["sensor"], "measures": [{ "column": "value", "fn": "sum", "as": "total" }, { "fn": "count", "as": "readings" }] } },
+            { "id": "h5", "type": "sink.storage", "name": "HDF5", "position": { "x": 600, "y": 0 },
+              "config": { "folder": "public", "fileName": "sensors", "format": "h5" } },
+            { "id": "csv", "type": "sink.storage", "name": "CSV", "position": { "x": 600, "y": 120 },
+              "config": { "folder": "private", "fileName": "sensors", "format": "csv" } }
+        ],
+        "edges": [
+            { "id": "e1", "from": "src", "to": "flt" },
+            { "id": "e2", "from": "flt", "to": "agg" },
+            { "id": "e3", "from": "agg", "to": "h5" },
+            { "id": "e4", "from": "agg", "to": "csv" }
+        ]
+    })
+}
+
+db_test!(pipelines_are_saved_run_by_id_and_exported_with_the_workspace_roles, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    env.rbac.storage.set(Arc::new(cubeserver::rbac::storage::MemoryFileStore::default())).unwrap();
+    let public = storage_folders(env, &s.caio, &f.w1).await["public"].0.clone();
+    let (status, _, _) = send_raw(
+        env,
+        Method::PUT,
+        &format!("/cube/v1/folders/{public}/files/readings.dat"),
+        &s.caio,
+        Some(("text/plain", b"sensor|value\nA|1.5\nA|2.5\nB|4\nB|-1\n")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // A viewer reads but does not save; an editor saves.
+    let body = json!({ "name": "Sensors", "description": "DAT to H5", "definition": readings_pipeline() });
+    let (status, _) = pipelines_call(env, &s.bia, &f.w1, Method::POST, "/pipelines", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, created) = pipelines_call(env, &s.caio, &f.w1, Method::POST, "/pipelines", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(id.as_bytes()[14], b'7', "a UUIDv7: {id}");
+    assert_eq!(created["version"], 1);
+    let (status, list) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipelines", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["pipelines"][0]["name"], "Sensors");
+    // Another workspace does not see it.
+    let (status, _) = pipelines_call(env, &s.ana, &f.w2, Method::GET, &format!("/pipelines/{id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Validation and the component catalog.
+    let (status, v) = pipelines_call(env, &s.bia, &f.w1, Method::POST, "/pipelines/validate", Some(json!({ "definition": readings_pipeline() }))).await;
+    assert_eq!((status, v["valid"].clone()), (StatusCode::OK, json!(true)), "{v}");
+    let (_, c) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipelines/components", None).await;
+    assert!(c["components"].as_array().unwrap().len() >= 30);
+
+    // Saving needs the live version.
+    let (status, conflict) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{id}"), Some(json!({ "name": "Sensors", "expectedVersion": 7 }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(conflict["problems"]["version"], 1);
+    let (status, saved) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{id}"), Some(json!({ "description": "DAT to H5 and CSV", "expectedVersion": 1 }))).await;
+    assert_eq!((status, saved["version"].clone()), (StatusCode::OK, json!(2)), "{saved}");
+
+    // Running and previewing take `execute`: the owner holds it, an editor does not.
+    let (status, _) = pipelines_call(env, &s.caio, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, preview) = pipelines_call(
+        env, &s.ana, &f.w1, Method::POST, "/pipelines/preview",
+        Some(json!({ "definition": readings_pipeline(), "node": "agg", "limit": 10, "params": { "minimum": "2" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["rowCount"], 2);
+    assert_eq!(preview["columns"][0]["name"], "sensor");
+
+    // The published endpoint: a run by id, its status, the files it wrote.
+    let (status, started) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({ "params": { "minimum": "0" } }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let run = started["runId"].as_str().unwrap().to_string();
+    assert_eq!(started["statusUrl"], format!("/cube/v1/pipeline-runs/{run}"));
+    let mut state = Value::Null;
+    for _ in 0..200 {
+        let (_, r) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipeline-runs/{run}"), None).await;
+        state = r;
+        if matches!(state["status"].as_str(), Some("succeeded" | "failed" | "cancelled")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(state["status"], "succeeded", "{state}");
+    assert_eq!(state["trigger"], "api");
+    assert_eq!(state["nodes"]["src"]["rows"], 4, "{state}");
+    assert_eq!(state["nodes"]["h5"]["rows"], 2);
+    assert_eq!(state["rowsWritten"], 4);
+    assert_eq!(state["outputs"].as_array().unwrap().len(), 2);
+    assert_eq!(file_names(env, &s.caio, &public).await.1, ["readings.dat", "sensors.h5"]);
+
+    // `wait: true` answers the run once it ends; a parameter it lacks is 400.
+    let (status, waited) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({ "wait": true, "params": { "minimum": "3" } }))).await;
+    assert_eq!(status, StatusCode::OK, "{waited}");
+    assert_eq!(waited["run"]["status"], "succeeded");
+    assert_eq!(waited["run"]["nodes"]["agg"]["status"], "succeeded");
+    let (status, _) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({ "params": { "nope": 1 } }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (_, runs) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{id}/runs"), None).await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
+    let (_, stats) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipeline-runs/stats?days=7", None).await;
+    assert_eq!(stats["total"], 2, "{stats}");
+    assert_eq!(stats["successRate"], 1.0);
+    let (status, _) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipeline-runs/{run}/cancel"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "an ended run cannot be cancelled");
+
+    // XML out, XML in: a new pipeline with the same definition.
+    let (status, xml) = pipelines_raw(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{id}/export?format=xml"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(xml.contains("<pipeline xmlns=\"urn:cube:pipeline:1\""), "{xml}");
+    let (status, imported) = pipelines_raw(env, &s.caio, &f.w1, Method::POST, "/pipelines/import", Some(("application/xml", xml))).await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    let imported: Value = serde_json::from_str(&imported).unwrap();
+    assert_ne!(imported["id"], json!(id));
+    assert_eq!(imported["definition"], saved["definition"]);
+    let (status, _) = pipelines_raw(env, &s.caio, &f.w1, Method::POST, "/pipelines/import", Some(("application/xml", "<dashboard/>".into()))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A schedule runs as who set it; an editor cannot set one.
+    let schedule = json!({ "kind": "daily", "at": "02:00", "timezone": "America/Sao_Paulo", "enabled": true });
+    let (status, _) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{id}/schedule"), Some(schedule.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, scheduled) = pipelines_call(env, &s.ana, &f.w1, Method::PUT, &format!("/pipelines/{id}/schedule"), Some(schedule)).await;
+    assert_eq!(status, StatusCode::OK, "{scheduled}");
+    assert!(scheduled["schedule"]["nextRunAt"].is_string(), "{scheduled}");
+
+    // Deleting takes its runs with it.
+    let (status, _) = pipelines_call(env, &s.caio, &f.w1, Method::DELETE, &format!("/pipelines/{id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipeline-runs/{run}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+db_test!(custom_components_are_listed_used_and_kept_while_used_and_secrets_never_come_back, |store| {
+    let f = folder_scenario(store.clone()).await;
+    let (s, env) = (&f.s, &f.s.env);
+
+    // a component: input → filter (${minimum}) → output
+    let component = json!({
+        "name": "Positive", "kind": "component",
+        "definition": {
+            "version": 1, "mode": "batch",
+            "parameters": [{ "name": "minimum", "default": "0" }],
+            "nodes": [
+                { "id": "i", "type": "component.input", "config": { "port": "readings", "sample": "v\n1\n-2" } },
+                { "id": "f", "type": "transform.filter", "config": { "mode": "sql", "condition": "v >= ${minimum}" } },
+                { "id": "o", "type": "component.output", "config": { "port": "kept" } }
+            ],
+            "edges": [{ "from": "i", "to": "f" }, { "from": "f", "to": "o" }]
+        }
+    });
+    let (status, created) = pipelines_call(env, &s.caio, &f.w1, Method::POST, "/pipelines", Some(component)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let cid = created["id"].as_str().unwrap().to_string();
+    // listed apart from the pipelines, with its ports and parameters
+    let (_, pipes) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipelines", None).await;
+    assert!(pipes["pipelines"].as_array().unwrap().iter().all(|p| p["id"] != json!(cid)));
+    let (_, comps) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipeline-components", None).await;
+    let c = &comps["components"][0];
+    assert_eq!((c["type"].clone(), c["inputs"].clone(), c["outputs"].clone()), (json!(format!("custom.{cid}")), json!(["readings"]), json!(["kept"])), "{comps}");
+    // a component is not run itself
+    let (status, _) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{cid}/runs"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // a pipeline that uses it, in a container, with an e-mail notification after it
+    let pipeline = json!({
+        "name": "Uses it",
+        "definition": {
+            "version": 1, "mode": "batch",
+            "nodes": [
+                { "id": "box", "type": "control.container" },
+                { "id": "src", "type": "source.inline", "config": { "text": "v\n5\n-1\n7" }, "parent": "box" },
+                { "id": "pos", "type": format!("custom.{cid}"), "config": { "params": { "minimum": "6" } }, "parent": "box" },
+                { "id": "dst", "type": "sink.connection", "config": { "connection": "default", "table": "t", "mode": "append" }, "parent": "box" },
+                { "id": "mail", "type": "notify.email", "config": { "provider": "smtp", "host": "mail.example.com", "to": "ops@example.com", "password": "hunter22-secret" } }
+            ],
+            "edges": [
+                { "from": "src", "to": "pos", "toPort": "readings" },
+                { "from": "pos", "fromPort": "kept", "to": "dst" },
+                { "from": "box", "fromPort": "done", "to": "mail", "toPort": "after" }
+            ]
+        }
+    });
+    let (status, used) = pipelines_call(env, &s.caio, &f.w1, Method::POST, "/pipelines", Some(pipeline)).await;
+    assert_eq!(status, StatusCode::CREATED, "{used}");
+    let pid = used["id"].as_str().unwrap().to_string();
+    // the password is never sent back, nor in an export
+    assert!(!used.to_string().contains("hunter22"), "{used}");
+    let (_, read) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{pid}"), None).await;
+    let mail = read["definition"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "mail").unwrap().clone();
+    assert_eq!(mail["config"]["password"], "••••••••");
+    assert_eq!(read["definition"]["nodes"][1]["parent"], "box");
+    let (_, xml) = pipelines_raw(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{pid}/export?format=xml"), None).await;
+    assert!(xml.contains("container=\"box\"") && !xml.contains("hunter22"), "{xml}");
+    // saved back as it was read, it keeps the password: still masked, and still there
+    let (status, saved) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{pid}"), Some(json!({ "definition": read["definition"] }))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let stored = cubeserver::pipelines::store::get(&store, uuid::Uuid::parse_str(&pid).unwrap()).await.unwrap().unwrap();
+    assert!(stored.definition.to_string().contains("hunter22-secret"));
+
+    // the preview of the custom node: the rows its output gives, the parameter applied
+    let (status, p) = pipelines_call(env, &s.ana, &f.w1, Method::POST, "/pipelines/preview", Some(json!({ "definition": read["definition"], "node": "pos", "port": "kept", "pipeline": pid }))).await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(p["rows"], json!([[7]]), "{p}");
+
+    // a component in use is not deleted
+    let (status, refused) = pipelines_call(env, &s.caio, &f.w1, Method::DELETE, &format!("/pipelines/{cid}"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["problems"]["usedBy"], json!(["Uses it"]), "{refused}");
 });

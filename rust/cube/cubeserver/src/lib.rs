@@ -18,6 +18,7 @@ pub mod meta_adapter;
 pub mod metrics;
 pub mod model_index;
 pub mod orchestrator_adapter;
+pub mod pipelines;
 pub mod planner_adapter;
 pub mod playground;
 pub mod rbac;

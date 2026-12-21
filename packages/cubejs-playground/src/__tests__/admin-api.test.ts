@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   adminApi, assignableDataSources, attributesFromPairs, moveTargets, ownerLabel,
-  restrictionSummary, withImplied,
+  PERMISSION_LABELS, restrictionSummary, withImplied,
 } from '../pages/Admin/api';
 
 function answer(status: number, body: unknown) {
@@ -256,6 +256,10 @@ describe('the Admin page API client', () => {
       ['view', 'query', 'read_objects', 'write_objects', 'write_data', 'read_files', 'write_files', 'execute', 'manage']
     );
     expect(withImplied(['write_files'])).toEqual(['view', 'read_files', 'write_files']);
+    // Writing with SQL needs its own grant: manage does not bring it, and it brings query.
+    expect(withImplied(['sql_write'])).toEqual(['view', 'query', 'sql_write']);
+    expect(withImplied(['manage', 'sql_write'])).toContain('sql_write');
+    expect(PERMISSION_LABELS.sql_write).toBe('Write with SQL (SQL Runner: INSERT, UPDATE, DELETE, DROP...)');
     expect(withImplied([])).toEqual([]);
   });
 

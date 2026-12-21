@@ -64,6 +64,8 @@ const FOLDERS_OPENED: usize = 50;
 const FOLDER_ENTRIES: usize = 200;
 /// Pages read for one listing at most.
 const MAX_PAGES: usize = 20;
+/// Bytes one request of a download reads.
+pub const DOWNLOAD_CHUNK: u64 = 32 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct AzureStorageConfig {
@@ -202,8 +204,11 @@ struct Api {
 
 impl AzureStorageDriver {
     pub fn new(config: AzureStorageConfig) -> Result<Self> {
+        // A page of a listing (5,000 blobs, a few MB of XML) can take more
+        // than 30 s over a slow link: a request has 2 minutes, a connection 15 s.
         let http = reqwest::Client::builder()
-            .timeout(Duration::from_secs(30))
+            .connect_timeout(Duration::from_secs(15))
+            .timeout(Duration::from_secs(120))
             .build()
             .map_err(|e| DriverError::Config(e.to_string()))?;
         Ok(Self { api: Api { config, http }, engine: None })
@@ -367,7 +372,9 @@ impl AzureStorageDriver {
         let size = max.min(5000).to_string();
         let mut out = Vec::new();
         let mut marker: Option<String> = None;
-        for _ in 0..MAX_PAGES {
+        // Pages of 5,000 at most (Azure's limit), and some may come short.
+        let pages = MAX_PAGES.max(max.div_ceil(5000) * 2);
+        for _ in 0..pages {
             let mut query = vec![("restype", "container"), ("comp", "list"), ("maxresults", size.as_str())];
             if !prefix.is_empty() {
                 query.push(("prefix", prefix));
@@ -464,8 +471,30 @@ impl AzureStorageDriver {
         ))
     }
 
+    /// Downloads the blob `path` of `container` into the file `dest`, in
+    /// ranges of [`DOWNLOAD_CHUNK`] bytes (each one request, so a large blob
+    /// never meets the request timeout); its size.
+    pub async fn download_to(&self, container: &str, path: &str, dest: &std::path::Path) -> Result<u64> {
+        use crate::minio::catalog::Ranged;
+        use tokio::io::AsyncWriteExt;
+        let blob = BlobRange::open(self.api.clone(), container, path).await?;
+        let write_error = |e: std::io::Error| DriverError::Query(format!("{}: {e}", dest.display()));
+        let mut file = tokio::fs::File::create(dest).await.map_err(write_error)?;
+        let mut offset = 0u64;
+        while offset < blob.size {
+            let bytes = blob.read(offset, DOWNLOAD_CHUNK.min(blob.size - offset)).await?;
+            if bytes.is_empty() {
+                return Err(DriverError::Query(format!("{container}/{path}: the download stopped at byte {offset}")));
+            }
+            file.write_all(&bytes).await.map_err(write_error)?;
+            offset += bytes.len() as u64;
+        }
+        file.flush().await.map_err(write_error)?;
+        Ok(blob.size)
+    }
+
     /// The header of the HDF5 blob `path` of `container`, read in ranges.
-    async fn h5_header(&self, container: &str, path: &str) -> Result<crate::minio::catalog::Header> {
+    pub async fn h5_header(&self, container: &str, path: &str) -> Result<crate::minio::catalog::Header> {
         let blob = BlobRange::open(self.api.clone(), container, path).await?;
         crate::minio::catalog::hdf5::read_header(std::sync::Arc::new(blob))
             .await
@@ -576,15 +605,33 @@ impl Driver for AzureStorageDriver {
             ));
         };
         let prefixes = crate::azure_sql::ls_prefixes(sql)?;
+        // A ClickHouse query connection takes the listings beside the
+        // statement as tables, so a prefix may hold a million files; any
+        // other gets them written in the statement, a thousand at most.
+        let external = !prefixes.is_empty() && {
+            let probe = engine(name.clone()).await?;
+            let yes = probe.supports_external_tables();
+            let _ = probe.release().await;
+            yes
+        };
+        let max = if external { crate::azure_sql::MAX_LS_ROWS } else { crate::azure_sql::MAX_INLINE_LS_ROWS };
         let mut listed = std::collections::HashMap::new();
+        let mut tables = Vec::new();
         for (container, prefix) in &prefixes {
-            let blobs = self.blobs_under(container, prefix, crate::azure_sql::MAX_LS_ROWS).await?;
-            listed.insert((container.clone(), prefix.clone()), blobs);
+            let blobs = self.blobs_under(container, prefix, max).await?;
+            if external {
+                let table = crate::azure_sql::ls_table_name(tables.len());
+                tables.push(cubedriver_external(&table, container, &blobs));
+                listed.insert((container.clone(), prefix.clone()), (Some(table), Vec::new()));
+            } else {
+                listed.insert((container.clone(), prefix.clone()), (None, blobs));
+            }
         }
         let budget = crate::azure_sql::MAX_LS_BYTES / prefixes.len().max(1);
-        let sql = crate::azure_sql::with_ls(sql, &|c, p| {
-            let blobs = listed.get(&(c.to_string(), p.to_string())).map(Vec::as_slice).unwrap_or(&[]);
-            crate::azure_sql::ls_subquery(c, blobs, budget)
+        let sql = crate::azure_sql::with_ls(sql, &|c, p| match listed.get(&(c.to_string(), p.to_string())) {
+            Some((Some(table), _)) => crate::azure_sql::ls_table_subquery(table),
+            Some((None, blobs)) => crate::azure_sql::ls_subquery(c, blobs, budget),
+            None => crate::azure_sql::ls_subquery(c, &[], budget),
         })?;
         // h5_sample and h5_slice share the values: counted as written.
         let readers = crate::azure_sql::readers(&sql);
@@ -654,7 +701,11 @@ impl Driver for AzureStorageDriver {
             )));
         }
         let driver = engine(name.clone()).await?;
-        let result = driver.query(&sql, params, options).await;
+        let result = if tables.is_empty() {
+            driver.query(&sql, params, options).await
+        } else {
+            driver.query_with_tables(&sql, params, options, &tables).await
+        };
         let _ = driver.release().await;
         result.map_err(|e| DriverError::Query(crate::azure_sql::scrub(&e.to_string(), &secrets)))
     }
@@ -665,6 +716,15 @@ impl Driver for AzureStorageDriver {
 
     async fn tables_schema(&self) -> Result<DatabaseStructure> {
         self.listing().await
+    }
+}
+
+/// The listing of `blob_ls` as the table `name` sent beside a statement.
+fn cubedriver_external(name: &str, container: &str, blobs: &[crate::azure_sql::Blob]) -> crate::driver::ExternalTable {
+    crate::driver::ExternalTable {
+        name: name.to_string(),
+        structure: crate::azure_sql::LS_STRUCTURE.to_string(),
+        tsv: crate::azure_sql::ls_tsv(container, blobs),
     }
 }
 
@@ -1016,4 +1076,39 @@ mod tests {
         let text = err.to_string();
         assert!(text.contains("curated/GEO: no such file") && text.contains("blob_ls('curated'"), "{text}");
     }
+
+    #[tokio::test]
+    async fn a_blob_is_downloaded_in_ranges() {
+        // The server answers the range asked, as Azure does.
+        let content: Vec<u8> = (0u8..10).collect();
+        let body = content.clone();
+        let server = MockServer::start(move |req| {
+            let range = req.header("x-ms-range").unwrap_or("bytes=0-9").trim_start_matches("bytes=").to_string();
+            let (from, to) = range.split_once('-').unwrap();
+            let (from, to): (usize, usize) = (from.parse().unwrap(), to.parse::<usize>().unwrap().min(9));
+            MockResponse {
+                status: 206,
+                headers: vec![("Content-Range".to_string(), format!("bytes {from}-{to}/10"))],
+                body: body[from..=to].to_vec(),
+            }
+        })
+        .await;
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_USER", "acct"),
+            ("CUBEJS_DB_AZURE_SAS_TOKEN", "sv=1&sig=x"),
+            ("CUBEJS_DB_AZURE_BLOB_ENDPOINT", &server.endpoint),
+            ("CUBEJS_DB_AZURE_FILE_ENDPOINT", &server.endpoint),
+        ])
+        .unwrap();
+        let driver = AzureStorageDriver::new(c).unwrap();
+        let dir = std::env::temp_dir().join(format!("azure-download-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("a.h5");
+        assert_eq!(driver.download_to("raw", "day/a.h5", &dest).await.unwrap(), 10);
+        assert_eq!(std::fs::read(&dest).unwrap(), content);
+        assert!(server.requests().iter().all(|r| r.target.contains("/raw/day/a.h5")), "{:?}", server.requests().iter().map(|r| r.target.clone()).collect::<Vec<_>>());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
 }

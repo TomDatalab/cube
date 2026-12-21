@@ -30,12 +30,13 @@ use crate::rbac::{authz_error, ObjectRef, Rbac, Relationship, RelationshipFilter
 use crate::services::RequestContext;
 
 /// The workspace permissions a role can grant, in display order.
-pub const PERMISSIONS: [&str; 9] = [
+pub const PERMISSIONS: [&str; 10] = [
     "view",
     "query",
     "read_objects",
     "write_objects",
     "write_data",
+    "sql_write",
     "read_files",
     "write_files",
     "execute",
@@ -83,6 +84,7 @@ fn can_relation(permission: &str) -> &'static str {
         "read_objects" => "can_read_objects",
         "write_objects" => "can_write_objects",
         "write_data" => "can_write_data",
+        "sql_write" => "can_sql_write",
         "execute" => "can_execute",
         "manage" => "can_manage",
         "read_files" => "can_read_files",
@@ -105,9 +107,10 @@ pub(crate) fn wildcard_grants(role: Uuid, permissions: &[String]) -> Vec<Relatio
 }
 
 /// The permissions, each known, with what they imply added (`manage`
-/// implies all; `write_objects` implies `read_objects`, `write_files`
-/// `read_files`; any implies
-/// `view`), in [`PERMISSIONS`] order. 400 for an unknown or empty list.
+/// implies all but `sql_write`, which only an explicit grant gives;
+/// `write_objects` implies `read_objects`, `write_files` `read_files`,
+/// `sql_write` `query`; any implies `view`), in [`PERMISSIONS`] order. 400
+/// for an unknown or empty list.
 pub(crate) fn normalize(permissions: &[String]) -> Result<Vec<String>, ApiError> {
     if let Some(unknown) = permissions
         .iter()
@@ -129,6 +132,9 @@ pub(crate) fn normalize(permissions: &[String]) -> Result<Vec<String>, ApiError>
         "view" => true,
         "read_objects" => manage || has("read_objects") || has("write_objects"),
         "read_files" => manage || has("read_files") || has("write_files"),
+        "query" => manage || has("query") || has("sql_write"),
+        // No rule filters a write: never implied, only granted.
+        "sql_write" => has("sql_write"),
         other => manage || has(other),
     };
     Ok(PERMISSIONS
@@ -536,7 +542,12 @@ mod tests {
             n(&["write_objects"]),
             ["view", "read_objects", "write_objects"]
         );
-        assert_eq!(n(&["manage"]), PERMISSIONS);
+        // All but sql_write, which only an explicit grant gives.
+        assert_eq!(
+            n(&["manage"]),
+            PERMISSIONS.iter().filter(|p| **p != "sql_write").copied().collect::<Vec<_>>()
+        );
+        assert_eq!(n(&["sql_write"]), ["view", "query", "sql_write"]);
         assert_eq!(n(&["execute", "view", "execute"]), ["view", "execute"]);
     }
 

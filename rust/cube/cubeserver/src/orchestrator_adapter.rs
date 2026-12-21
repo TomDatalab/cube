@@ -214,6 +214,20 @@ fn driver_factory_over(env: Arc<dyn EnvSource>) -> cubeorch::DriverFactory {
     })
 }
 
+/// The Azure Storage account of the connection `data_source`, to list and
+/// download its files (pipelines); an error when it is not one.
+#[cfg(feature = "all-drivers")]
+pub(crate) fn azure_storage(data_source: &str) -> Result<cubedriver::azure_storage::AzureStorageDriver, String> {
+    use cubedriver::azure_storage::{AzureStorageConfig, AzureStorageDriver};
+    let env: Arc<dyn EnvSource> = Arc::new(DeclaredEnv);
+    let config = DriverConfig::from_env_source(env.as_ref(), Some(data_source), false).map_err(|e| e.to_string())?;
+    if config.data_source.db_type.as_deref() != Some("azurestorage") {
+        return Err(format!("{data_source} is not an Azure Storage connection"));
+    }
+    let azure = AzureStorageConfig::from_env_source(config, env.as_ref()).map_err(|e| e.to_string())?;
+    AzureStorageDriver::new(azure).map_err(|e| e.to_string())
+}
+
 fn make_driver(env: Arc<dyn EnvSource>, data_source: &str) -> Result<Arc<dyn Driver>, OrchError> {
     let source = if data_source == "default" {
         None
@@ -414,6 +428,42 @@ impl OrchestratedQueryService {
     }
 }
 
+impl OrchestratedQueryService {
+    /// One statement on `data_source` through the orchestrator, so it shares
+    /// the queue and the connection pools with `/v1/load`; `fresh`: past the
+    /// cache (the SQL runner's statements). Its rows come back as they are,
+    /// under the `data` key.
+    async fn run_statement(
+        &self,
+        ctx: &RequestContext,
+        data_source: &str,
+        sql: String,
+        fresh: bool,
+    ) -> Result<Value, ApiError> {
+        let body = QueryBody {
+            query: Some(sql),
+            values: Some(Vec::new()),
+            data_source: Some(data_source.to_string()),
+            request_id: Some(ctx.request_id.clone()),
+            force_no_cache: fresh,
+            ..QueryBody::default()
+        };
+        // The orchestrator answers "continue wait" after its timeout; the
+        // runner has no polling contract, so it asks again a few times.
+        for _ in 0..6 {
+            match self.load.api().execute_query(&body).await.map_err(orch_error)? {
+                LoadOutcome::Result(fetched) => return Ok(json!({ "data": fetched.data })),
+                LoadOutcome::ContinueWait { .. } => continue,
+                _ => return Err(ApiError::internal()),
+            }
+        }
+        Err(ApiError::new(
+            axum::http::StatusCode::GATEWAY_TIMEOUT,
+            "The query is still running, try again",
+        ))
+    }
+}
+
 #[async_trait]
 impl QueryService for OrchestratedQueryService {
     fn data_sources(&self) -> Option<Arc<crate::planner_adapter::DataSources>> {
@@ -493,26 +543,16 @@ impl QueryService for OrchestratedQueryService {
         data_source: &str,
         sql: String,
     ) -> Result<Value, ApiError> {
-        let body = QueryBody {
-            query: Some(sql),
-            values: Some(Vec::new()),
-            data_source: Some(data_source.to_string()),
-            request_id: Some(ctx.request_id.clone()),
-            ..QueryBody::default()
-        };
-        // The orchestrator answers "continue wait" after its timeout; the
-        // runner has no polling contract, so it asks again a few times.
-        for _ in 0..6 {
-            match self.load.api().execute_query(&body).await.map_err(orch_error)? {
-                LoadOutcome::Result(fetched) => return Ok(json!({ "data": fetched.data })),
-                LoadOutcome::ContinueWait { .. } => continue,
-                _ => return Err(ApiError::internal()),
-            }
-        }
-        Err(ApiError::new(
-            axum::http::StatusCode::GATEWAY_TIMEOUT,
-            "The query is still running, try again",
-        ))
+        self.run_statement(ctx, data_source, sql, false).await
+    }
+
+    async fn execute_sql_fresh(
+        &self,
+        ctx: &RequestContext,
+        data_source: &str,
+        sql: String,
+    ) -> Result<Value, ApiError> {
+        self.run_statement(ctx, data_source, sql, true).await
     }
 
     /// `load` plans through [`PlannerQueryService::plan_query`]; `sql` and

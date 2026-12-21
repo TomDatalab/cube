@@ -41,6 +41,9 @@ definition workspace {
     permission write_objects = rule->write_objects + edit
     // Inserir, alterar e apagar linhas pelas ações de um formulário.
     permission write_data = rule->write_data + edit
+    // Rodar no SQL Runner o que não é SELECT (INSERT, DELETE, DROP...): nenhuma
+    // regra filtra, então só uma role que conceda ou um admin da organização.
+    permission sql_write = rule->sql_write + organization->admin
     permission execute = rule->execute + manage
     // Arquivos do STORAGE (pastas `storage` do workspace).
     permission read_files = viewer + viewer_rule->members + rule->read_files + edit
@@ -55,6 +58,7 @@ definition role {
     relation can_read_objects: user:*
     relation can_write_objects: user:*
     relation can_write_data: user:*
+    relation can_sql_write: user:*
     relation can_execute: user:*
     relation can_manage: user:*
     relation can_read_files: user:*
@@ -81,6 +85,7 @@ definition rule {
     permission read_objects = members & role->can_read_objects
     permission write_objects = members & role->can_write_objects
     permission write_data = members & role->can_write_data
+    permission sql_write = members & role->can_sql_write
     permission execute = members & role->can_execute
     permission manage = members & role->can_manage
     permission read_files = members & role->can_read_files

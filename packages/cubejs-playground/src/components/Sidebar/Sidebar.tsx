@@ -10,6 +10,7 @@ import {
   ConsoleSqlOutlined,
   DashboardOutlined,
   DatabaseOutlined,
+  DeploymentUnitOutlined,
   DownOutlined,
   FolderOpenOutlined,
   IdcardOutlined,
@@ -84,6 +85,8 @@ export const NAV_PAGES: NavPage[] = [
       // The connections first: the model is built on them.
       { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
       { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
+      // pipelines that move and prepare the data, their runs and their monitor
+      { path: '/pipelines', label: 'Data Pipelines', icon: <DeploymentUnitOutlined /> },
     ],
   },
   {
@@ -265,12 +268,14 @@ const row = css<RowProps>`
     justify-content: ${(props) => (props.$collapsed ? 'center' : 'flex-start')};
     gap: 10px;
     width: 100%;
-    height: 30px;
+    /* A long name wraps onto a second line instead of being cut off. */
+    min-height: 30px;
     margin: 3.6px 0;
-    padding: ${(props) => (props.$depth && !props.$collapsed ? `0 5px 0 ${5 + 18 * props.$depth}px` : '0 5px')};
+    padding: ${(props) => (props.$depth && !props.$collapsed ? `5px 5px 5px ${5 + 18 * props.$depth}px` : '5px')};
     border: 0;
     border-radius: 8px;
-    white-space: nowrap;
+    white-space: normal;
+    line-height: 1.25;
     font: inherit;
     font-size: ${(props) => (props.$depth ? '13px' : '14px')};
     text-align: left;

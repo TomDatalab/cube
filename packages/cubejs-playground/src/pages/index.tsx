@@ -10,3 +10,4 @@ export * from './Dashboard/DashboardPage';
 export * from './Explorer/DashboardsPage';
 export * from './Storage/StoragePage';
 export * from './Storage/StorageMonitorPage';
+export * from './Pipelines/PipelinesRoutes';

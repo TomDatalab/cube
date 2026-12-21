@@ -321,6 +321,49 @@ impl ClickHouseDriver {
         Ok(body)
     }
 
+    /// Sends `sql` with `tables` as ClickHouse's external data: a multipart
+    /// body, a part per table, the statement in the URL's `query`
+    /// (<https://clickhouse.com/docs/engines/table-engines/special/external-data>).
+    async fn send_with_tables(
+        &self,
+        sql: String,
+        query_id: &str,
+        default_format: Option<&str>,
+        tables: &[crate::driver::ExternalTable],
+    ) -> Result<String> {
+        let boundary = format!("cube-external-{}", uuid_v4().replace('-', ""));
+        let mut body: Vec<u8> = Vec::with_capacity(tables.iter().map(|t| t.tsv.len() + 256).sum());
+        let mut request = self.request(query_id, default_format).query(&[("query", sql.as_str())]);
+        for t in tables {
+            request = request.query(&[
+                (format!("{}_structure", t.name), t.structure.clone()),
+                (format!("{}_format", t.name), "TabSeparated".to_string()),
+            ]);
+            body.extend_from_slice(
+                format!(
+                    "--{boundary}\r\nContent-Disposition: form-data; name=\"{0}\"; filename=\"{0}.tsv\"\r\nContent-Type: text/tab-separated-values\r\n\r\n",
+                    t.name
+                )
+                .as_bytes(),
+            );
+            body.extend_from_slice(&t.tsv);
+            body.extend_from_slice(b"\r\n");
+        }
+        body.extend_from_slice(format!("--{boundary}--\r\n").as_bytes());
+        let response = request
+            .header(reqwest::header::CONTENT_TYPE, format!("multipart/form-data; boundary={boundary}"))
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| DriverError::Connection { pool_name: self.config.url.clone(), message: e.to_string() })?;
+        let status = response.status();
+        let text = response.text().await.map_err(|e| DriverError::Query(e.to_string()))?;
+        if !status.is_success() {
+            return Err(DriverError::Database { message: text.trim().to_string(), code: Some(status.as_u16().to_string()) });
+        }
+        Ok(text)
+    }
+
     /// `queryResponse`: runs the query in `JSONCompact` and parses the envelope.
     async fn query_response(
         &self,
@@ -328,12 +371,25 @@ impl ClickHouseDriver {
         params: &[Value],
         options: &QueryOptions,
     ) -> Result<(Vec<Column>, Vec<Row>)> {
+        self.query_response_with(sql, params, options, &[]).await
+    }
+
+    async fn query_response_with(
+        &self,
+        sql: &str,
+        params: &[Value],
+        options: &QueryOptions,
+        tables: &[crate::driver::ExternalTable],
+    ) -> Result<(Vec<Column>, Vec<Row>)> {
         let formatted = format_mysql(sql, params);
         let query_id = self.build_query_id(options.request_id.as_deref());
 
-        let body = self
-            .send(formatted, &query_id, Some("JSONCompact"))
-            .await
+        let sent = if tables.is_empty() {
+            self.send(formatted, &query_id, Some("JSONCompact")).await
+        } else {
+            self.send_with_tables(formatted, &query_id, Some("JSONCompact"), tables).await
+        };
+        let body = sent
             .map_err(|e| DriverError::Query(format!("Query failed: {e}; query id: {query_id}")))?;
 
         if body.trim().is_empty() {
@@ -467,6 +523,21 @@ impl Driver for ClickHouseDriver {
         options: &QueryOptions,
     ) -> Result<QueryResult> {
         let (columns, rows) = self.query_response(sql, params, options).await?;
+        Ok(QueryResult::new(columns, rows))
+    }
+
+    fn supports_external_tables(&self) -> bool {
+        true
+    }
+
+    async fn query_with_tables(
+        &self,
+        sql: &str,
+        params: &[Value],
+        options: &QueryOptions,
+        tables: &[crate::driver::ExternalTable],
+    ) -> Result<QueryResult> {
+        let (columns, rows) = self.query_response_with(sql, params, options, tables).await?;
         Ok(QueryResult::new(columns, rows))
     }
 
