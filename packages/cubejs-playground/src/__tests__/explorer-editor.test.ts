@@ -136,6 +136,46 @@ describe('DashboardEditor', () => {
     expect(JSON.parse(JSON.parse(put![1].body).content).settings.layout).toBe('free');
   });
 
+  it('shows the whole dashboard on the screen, with nothing to edit, and back', async () => {
+    const chart = { ...newChart('text', {}, []), id: 'c1' };
+    await render(object(true, serialize([chart])));
+    const canvas = () => q('.dashboard-canvas')!;
+    const button = q('[data-testid="dashboard-fullscreen"]')!;
+    // Before Export, in the ribbon, for readers too.
+    expect(button.nextElementSibling?.getAttribute('data-testid')).toBe('export-xml');
+    // The browser's full screen of the canvas, when it allows it.
+    const request = vi.fn(function (this: HTMLElement) {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: this });
+      document.dispatchEvent(new Event('fullscreenchange'));
+      return Promise.resolve();
+    });
+    (HTMLElement.prototype as any).requestFullscreen = request;
+    (document as any).exitFullscreen = vi.fn(() => {
+      Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+      document.dispatchEvent(new Event('fullscreenchange'));
+      return Promise.resolve();
+    });
+    await act(async () => button.click());
+    expect(request.mock.contexts[0]).toBe(canvas());
+    expect(canvas().dataset.presenting).toBe('screen');
+    expect(q('[aria-label="Move visual"]')).toBeNull();
+    expect(q('[aria-label="Remove visual"]')).toBeNull();
+    expect(q('[data-testid="chart-fullscreen"]')).toBeNull();
+    expect(q('[aria-label="Focus mode"]')).toBeNull();
+    await act(async () => q('[data-testid="dashboard-exit-fullscreen"]')!.click());
+    expect(canvas().dataset.presenting).toBeUndefined();
+    expect(q('[aria-label="Remove visual"]')).not.toBeNull();
+    // When the browser refuses it: the dashboard covers the page; Esc leaves.
+    (HTMLElement.prototype as any).requestFullscreen = vi.fn(() => Promise.reject(new Error('denied')));
+    await act(async () => button.click());
+    expect(canvas().dataset.presenting).toBe('page');
+    await act(async () => { document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })); });
+    expect(canvas().dataset.presenting).toBeUndefined();
+    delete (HTMLElement.prototype as any).requestFullscreen;
+    delete (document as any).exitFullscreen;
+    Object.defineProperty(document, 'fullscreenElement', { configurable: true, value: null });
+  });
+
   it('says so when someone saved first, without overwriting', async () => {
     saveStatus = 409;
     await render(object(true));

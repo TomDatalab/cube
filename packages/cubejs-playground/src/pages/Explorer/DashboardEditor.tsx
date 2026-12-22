@@ -17,7 +17,7 @@ import { lookup, ChartView } from './ChartView';
 import { Ear, EarTabs } from './ChartEars';
 import {
   changeVisual, chartFields, chartsIn, ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
-  ParentRef, removeWithChildren, saveDashboard, topCharts, cardLook, gridBehavior, CanvasLayout,
+  ParentRef, removeWithChildren, saveDashboard, topCharts, cardLook, gridBehavior, CanvasLayout, fitRowHeight, layoutRows,
 } from './dashboards';
 import { PanelStackView, shownPanel } from './panelStack';
 import { useWorkspaceMeta } from './meta';
@@ -139,7 +139,12 @@ export function DashboardEditor({
     [modelCubes, metaError, settings.sources, measureKey],
   );
   const look = useMemo(() => lookup(cubes), [cubes]);
-  const readOnly = !dashboard?.canWrite;
+  // The whole dashboard on the screen: the browser's full screen of the canvas, or, when the
+  // browser does not allow it, the canvas over the whole page. Nothing is edited meanwhile.
+  const [presenting, setPresenting] = useState<null | 'screen' | 'page'>(null);
+  const canvasRef = useRef<HTMLDivElement>(null);
+  const [canvasHeight, setCanvasHeight] = useState(0);
+  const readOnly = !dashboard?.canWrite || presenting !== null;
   // The canvas lays out its own visuals; those in a stack's panels are laid out in the panel.
   const top = useMemo(() => topCharts(charts), [charts]);
   const layout = useMemo<GridItemLayout[]>(
@@ -299,6 +304,43 @@ export function DashboardEditor({
     document.addEventListener('fullscreenchange', sync);
     return () => document.removeEventListener('fullscreenchange', sync);
   }, []);
+  useEffect(() => {
+    const sync = () => {
+      if (document.fullscreenElement && document.fullscreenElement === canvasRef.current) setPresenting('screen');
+      else setPresenting((p) => (p === 'screen' ? null : p));
+    };
+    document.addEventListener('fullscreenchange', sync);
+    return () => document.removeEventListener('fullscreenchange', sync);
+  }, []);
+  useEffect(() => {
+    if (presenting !== 'page') return undefined;
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setPresenting(null); };
+    document.addEventListener('keydown', esc);
+    return () => document.removeEventListener('keydown', esc);
+  }, [presenting]);
+  // While presenting, the rows grow to fill the screen's height.
+  useEffect(() => {
+    const el = canvasRef.current;
+    if (!presenting || !el) return undefined;
+    const measure = () => setCanvasHeight(el.clientHeight);
+    measure();
+    const watch = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(measure) : null;
+    watch?.observe(el);
+    return () => watch?.disconnect();
+  }, [presenting]);
+  const present = () => {
+    setSelected(null);
+    const el = canvasRef.current;
+    if (el?.requestFullscreen && document.fullscreenEnabled !== false) {
+      el.requestFullscreen().catch(() => setPresenting('page'));
+    } else {
+      setPresenting('page');
+    }
+  };
+  const stopPresenting = () => {
+    if (presenting === 'screen' && document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    setPresenting(null);
+  };
   const toggleFullscreen = (el: HTMLElement | null) => {
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     else el?.requestFullscreen?.().catch(() => notify.error('The browser did not allow full screen.'));
@@ -382,7 +424,7 @@ export function DashboardEditor({
           className="dashboard-grid panel-grid tw:min-h-full"
           layout={kids.map((c) => ({ i: c.id, ...c.layout, minW: 2, minH: 3 }))}
           cols={GRID_COLUMNS}
-          rowHeight={ROW_HEIGHT}
+          rowHeight={rowHeight}
           margin={[10, 10]}
           isDraggable={!readOnly}
           isResizable={!readOnly}
@@ -470,6 +512,7 @@ export function DashboardEditor({
               {chart.title || spec.label}
             </span>
           ) : null}
+          {presenting ? null : (
           <div className="dashboard-chrome tw:absolute tw:right-2 tw:top-1.5 tw:z-[3] tw:flex tw:items-center tw:gap-0.5 tw:rounded-md tw:border tw:border-border tw:bg-card tw:p-0.5 tw:opacity-0 tw:shadow-sm tw:transition-opacity tw:group-hover:opacity-100 tw:focus-within:opacity-100">
             <button
               type="button"
@@ -498,7 +541,7 @@ export function DashboardEditor({
               </span>
             ) : null}
             {/* Full screen: not for filters, whose menus open outside the card. */}
-            {canFullscreen && !isFilter(chart.visual) ? (
+            {canFullscreen && !presenting && !isFilter(chart.visual) ? (
               <button
                 type="button"
                 aria-label={fullId === chart.id ? 'Exit full screen' : 'Full screen'}
@@ -524,6 +567,7 @@ export function DashboardEditor({
               </>
             )}
           </div>
+          )}
         </div>
         <div className={cn('tw:min-h-0 tw:flex-1', bleed ? 'tw:overflow-hidden tw:rounded-xl' : cn('tw:px-2 tw:pb-2', floating && 'tw:pt-2'))} data-testid="chart-body" data-bleed={bleed || undefined}>
           {isFilter(chart.visual) ? <SlicerView chart={chart} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} /> : null}
@@ -572,6 +616,10 @@ export function DashboardEditor({
   };
 
   const focused = charts.find((c) => c.id === focus);
+  // 24px: the canvas's padding.
+  const rowHeight = presenting && canvasHeight
+    ? fitRowHeight(layoutRows(charts), canvasHeight - 24, 12, ROW_HEIGHT)
+    : ROW_HEIGHT;
 
   return (
     <SourcesProvider basePath={basePath} workspaceId={dashboard.workspaceId} sources={settings.sources}>
@@ -595,6 +643,9 @@ export function DashboardEditor({
         {readOnly ? <Tag title="Your role in this workspace reads dashboards only">Read only</Tag> : null}
         {dirty ? <span className="tw:text-xs tw:text-muted-foreground" data-testid="unsaved">Unsaved changes</span> : null}
         <div className="tw:ml-auto tw:flex tw:items-center tw:gap-2">
+          <Button variant="outline" size="icon-sm" onClick={present} aria-label="Full screen" title="Show the whole dashboard on the screen (Esc leaves)" data-testid="dashboard-fullscreen">
+            <Maximize2 />
+          </Button>
           <Button variant="outline" size="icon-sm" onClick={exportXml} aria-label="Export as XML" title="Export as XML (images embedded)" data-testid="export-xml">
             <FileDown />
           </Button>
@@ -672,7 +723,13 @@ export function DashboardEditor({
       <div className="tw:flex tw:min-h-0 tw:flex-1">
         {/* The canvas */}
         <div
-          className="dashboard-canvas tw:relative tw:min-w-0 tw:flex-1 tw:overflow-auto tw:p-3"
+          ref={canvasRef}
+          data-presenting={presenting ?? undefined}
+          className={cn(
+            'dashboard-canvas tw:relative tw:min-w-0 tw:flex-1 tw:overflow-auto tw:p-3',
+            presenting && 'tw:bg-background',
+            presenting === 'page' && 'tw:fixed tw:inset-0 tw:z-50',
+          )}
           onClick={() => setSelected(null)}
           // While it scrolls, the cards passing under the pointer keep their toolbars hidden.
           onScroll={(e) => {
@@ -682,6 +739,19 @@ export function DashboardEditor({
             scrollEnd.current = window.setTimeout(() => { delete el.dataset.scrolling; }, 200);
           }}
         >
+          {presenting ? (
+            <Button
+              variant="outline"
+              size="icon-sm"
+              onClick={(e) => { e.stopPropagation(); stopPresenting(); }}
+              aria-label="Exit full screen"
+              title="Exit full screen (Esc)"
+              data-testid="dashboard-exit-fullscreen"
+              className="tw:fixed tw:right-3 tw:top-3 tw:z-[60] tw:bg-card/80 tw:opacity-60 tw:shadow-md tw:backdrop-blur tw:transition-opacity tw:hover:opacity-100"
+            >
+              <Minimize2 />
+            </Button>
+          ) : null}
           {focused ? (
             <div className="tw:h-[calc(100vh-170px)] tw:min-h-80">{card(focused, Boolean(focused.parent))}</div>
           ) : (
@@ -695,7 +765,7 @@ export function DashboardEditor({
                 className="dashboard-grid tw:min-h-[70vh]"
                 layout={layout}
                 cols={GRID_COLUMNS}
-                rowHeight={ROW_HEIGHT}
+                rowHeight={rowHeight}
                 margin={[12, 12]}
                 isDraggable={!readOnly}
                 isResizable={!readOnly}

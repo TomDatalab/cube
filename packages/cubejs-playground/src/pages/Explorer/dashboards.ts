@@ -1166,3 +1166,18 @@ export function sendToBack(charts: ChartSpec[], id: string): ChartSpec[] {
     return sameCanvas(c, me) ? withZ(c, c.format.z + 1) : c;
   });
 }
+
+// ---- A dashboard on the whole screen ----
+
+/** The rows the canvas's own visuals take (visuals inside a stack are inside its rows). */
+export function layoutRows(charts: ChartSpec[]): number {
+  return charts.filter((c) => !c.parent).reduce((rows, c) => Math.max(rows, c.layout.y + c.layout.h), 0);
+}
+
+/** The row height that fills `height` with `rows` rows and their `margin` gaps: never under
+ * half `base`, the usual one (the screen then scrolls), nor over three times it. */
+export function fitRowHeight(rows: number, height: number, margin: number, base: number): number {
+  if (rows <= 0) return base;
+  const fit = (height - margin * (rows + 1)) / rows;
+  return Math.min(base * 3, Math.max(base / 2, fit));
+}
