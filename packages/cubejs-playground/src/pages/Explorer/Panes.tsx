@@ -823,6 +823,14 @@ function SlicerFormat({ chart, readOnly, onChange }: { chart: ChartSpec; readOnl
           <Choice label="Style" value={s.style} disabled={readOnly} options={[['chips', 'Chips'], ['segmented', 'Segmented bar']]} onChange={(o) => set({ style: o })} />
         </Section>
       ) : null}
+      {chart.visual === 'slicerToggle' ? (
+        <Section title="Value">
+          <Field label="Value it turns on">
+            <Input value={s.toggleValue} disabled={readOnly} onChange={(e) => set({ toggleValue: e.target.value || 'true' })} className="tw:h-8 tw:text-xs" data-testid="slicer-toggle-value" />
+          </Field>
+          <p className="tw:text-[11px] tw:leading-relaxed tw:text-muted-foreground">The button shows the title; on, the dashboard keeps the rows whose field has this value.</p>
+        </Section>
+      ) : null}
       {chart.visual === 'slicerDate' ? (
         <Section title="Layout">
           <Toggle label="Previous / next day and Today" checked={s.stepper} disabled={readOnly} onChange={(x) => set({ stepper: x })} testid="slicer-stepper-toggle" />
@@ -1142,12 +1150,23 @@ function FormatPane({
               ) : null}
               <Toggle label="Popup on click" checked={f.mapPopup} disabled={off} onChange={(x) => set({ mapPopup: x })} />
               <Toggle label="Blink markers" checked={f.mapBlink} disabled={off} onChange={(x) => set({ mapBlink: x })} />
+              <Choice
+                label="Route layer"
+                value={f.pathStyle}
+                disabled={off}
+                testid="format-path-style"
+                options={[['line', 'Lines'], ['outline', 'Outlines (closed, dashed)']] as const}
+                onChange={(x) => set({ pathStyle: x })}
+              />
+              <NumberField label="Join groups under zoom" value={f.clusterZoom} min={0} placeholder="8" disabled={off} onChange={(x) => set({ clusterZoom: x ?? 8 })} />
+              <Toggle label="Map / Satellite switch" checked={f.mapQuickSwitch} disabled={off} onChange={(x) => set({ mapQuickSwitch: x })} />
+              <Toggle label="Pointer coordinates" checked={f.mapCoords} disabled={off} onChange={(x) => set({ mapCoords: x })} />
             </>
           )}
           <p className="tw:text-xs tw:text-muted-foreground">
             {v === 'filledMap'
               ? 'Location takes countries (English or Portuguese names, ISO codes) or Brazil\'s states (names, UF) and regions.'
-              : 'Latitude and Longitude take fields in degrees. Route joins the points of each route in Order; a point whose Markers field is set is a marker (Blink markers makes it pulse), and a click shows its Popup fields. The Route layer wells draw routes from another cube under the points (e.g. the cables under the events).'}
+              : 'Latitude and Longitude take fields in degrees. Route joins the points of each route in Order; a point whose Markers field is set is a marker (Blink markers makes it pulse), and a click shows its Popup fields. The Route layer wells draw routes from another cube under the points (e.g. the cables under the events), or outlines (e.g. fields). Icon draws an asset per point (FPSO, fixed, semi-submersible, onshore, well) with its Label; points of one Group join with their count under the zoom set.'}
           </p>
         </Section>
       ) : null}

@@ -8,6 +8,7 @@ import {
   Map as MapIcon, MapPin, PanelsTopLeft, ListFilter, RectangleHorizontal, ChartBarDecreasing, ListTree, FolderTree, CalendarDays, CalendarRange, CalendarClock,
   SlidersHorizontal, TextSearch, Activity, ChartColumnBig, Waves, Sparkles, Footprints, Blend, ArrowLeftRight,
   CircleDot as Bubbles, Grid3x3, TrendingUp, BoxSelect,
+  ListChecks, RotateCcw, ToggleRight,
 } from 'lucide-react';
 import { ReactNode } from 'react';
 
@@ -17,7 +18,7 @@ export const VISUAL_IDS = [
   'combo', 'waterfall', 'pyramid', 'scatter', 'bubble',
   'pie', 'donut', 'gauge', 'radar', 'radialBar', 'treemap', 'sunburst', 'funnel',
   'rangeBar', 'timeline', 'candlestick', 'boxPlot', 'nightingale', 'twoLevelPie', 'windRose',
-  'card', 'table',
+  'card', 'table', 'laneTimeline',
   // Big data: drawn on a canvas by uPlot, for hundreds of thousands of points.
   'bigLine', 'bigSpline', 'bigStepped', 'bigArea', 'bigStackedArea', 'bigBand', 'bigDualAxis',
   'bigScatter', 'bigBubble', 'bigColumn', 'bigStackedColumn', 'bigBar',
@@ -28,14 +29,15 @@ export const VISUAL_IDS = [
   'text', 'image', 'panelStack',
   // Filters: their selection narrows the other visuals' queries.
   'slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown', 'slicerDate', 'slicerDateRange', 'slicerPeriod',
-  'slicerSlider', 'slicerSearch', 'slicerBars',
+  'slicerSlider', 'slicerSearch', 'slicerBars', 'slicerList', 'slicerToggle', 'slicerReset',
 ] as const;
 export type VisualId = (typeof VISUAL_IDS)[number];
 
 export const WELL_IDS = [
   'axis', 'legend', 'values', 'values2', 'size', 'details', 'columns', 'line',
   'open', 'high', 'low', 'close', 'qmin', 'q1', 'median', 'q3', 'qmax', 'latitude', 'longitude',
-  'route', 'order', 'mark', 'popup',
+  'route', 'order', 'mark', 'popup', 'icon', 'label', 'cluster',
+  'group', 'groupDetails', 'lane', 'tags', 'start', 'end', 'status',
   'pathLatitude', 'pathLongitude', 'pathRoute', 'pathOrder',
   'field', 'levels',
 ] as const;
@@ -163,6 +165,23 @@ export const VISUALS: VisualSpec[] = [
   // A Trend field draws the Tiny chart under the number.
   { id: 'card', label: 'Card', icon: icon(Hash), wells: [{ ...VALUE, label: 'Fields' }, { id: 'axis', label: 'Trend axis', accepts: 'dimension', max: 1 }], size: { w: 3, h: 4 } },
   { id: 'table', label: 'Table', icon: icon(Table), wells: [{ id: 'columns', label: 'Columns', accepts: 'any', required: true }], size: { w: 6, h: 8 } },
+  // Bars over a day, a lane per row (e.g. interrogator) under its group (e.g. well): a Gantt.
+  {
+    id: 'laneTimeline',
+    label: 'Lane timeline',
+    icon: icon(ChartGantt, 'tw:text-primary'),
+    wells: [
+      { id: 'group', label: 'Group (e.g. well)', accepts: 'dimension', max: 1 },
+      { id: 'groupDetails', label: 'Group details', accepts: 'dimension' },
+      { id: 'lane', label: 'Lane (e.g. interrogator)', accepts: 'dimension', max: 1, required: true },
+      { id: 'tags', label: 'Lane tags', accepts: 'dimension' },
+      { id: 'start', label: 'Start', accepts: 'dimension', max: 1, required: true },
+      { id: 'end', label: 'End', accepts: 'dimension', max: 1, required: true },
+      { id: 'label', label: 'Bar label', accepts: 'dimension', max: 1 },
+      { id: 'status', label: 'Status (bar style)', accepts: 'dimension', max: 1 },
+    ],
+    size: { w: 12, h: 16 },
+  },
   // Big data (uPlot): one X-axis field and the fields each chart draws; plain fields give the
   // rows as they are, a measure groups them by X.
   ...([
@@ -208,6 +227,11 @@ export const VISUALS: VisualSpec[] = [
       { id: 'size', label: 'Bubble size', accepts: 'measure', max: 1 },
       LEGEND,
       { id: 'details', label: 'Tooltips', accepts: 'dimension', max: 1 },
+      // An asset icon per point (FPSO, fixed platform, semi-submersible, onshore base, well) with
+      // its label under it; points of one group join in a mark with their count when zoomed out.
+      { id: 'icon', label: 'Icon (kind of asset)', accepts: 'dimension', max: 1 },
+      { id: 'label', label: 'Label under the icon', accepts: 'dimension', max: 1 },
+      { id: 'cluster', label: 'Group when zoomed out', accepts: 'dimension', max: 1 },
       // Points joined into a line per route, in order (Format › Draw).
       { id: 'route', label: 'Route', accepts: 'dimension', max: 1 },
       { id: 'order', label: 'Order along the route', accepts: 'any', max: 1 },
@@ -235,6 +259,23 @@ export const VISUALS: VisualSpec[] = [
   { id: 'slicerPeriod', label: 'Filter · Period', icon: icon(CalendarClock), wells: [TIME_FIELD], size: { w: 6, h: 4 } },
   { id: 'slicerSlider', label: 'Filter · Number range', icon: icon(SlidersHorizontal), wells: [FIELD], size: { w: 4, h: 3 } },
   { id: 'slicerSearch', label: 'Filter · Search', icon: icon(TextSearch), wells: [FIELD], size: { w: 3, h: 3 } },
+  // Items with an icon, a title and a subtitle, under a search box (e.g. the units on a map).
+  {
+    id: 'slicerList',
+    label: 'Filter · List',
+    icon: icon(ListChecks),
+    wells: [
+      { ...FIELD, label: 'Title' },
+      { id: 'details', label: 'Subtitle', accepts: 'dimension' },
+      { id: 'icon', label: 'Icon (kind of asset)', accepts: 'dimension', max: 1 },
+      AMOUNT,
+    ],
+    size: { w: 3, h: 14 },
+  },
+  // One button that turns a value of its field on and off (e.g. "Only HDF5 sets").
+  { id: 'slicerToggle', label: 'Filter · Toggle', icon: icon(ToggleRight), wells: [FIELD], size: { w: 3, h: 2 } },
+  // Clears every filter of the dashboard.
+  { id: 'slicerReset', label: 'Filter · Clear all', icon: icon(RotateCcw), wells: [], size: { w: 2, h: 2 } },
 ];
 
 export const VISUAL_BY_ID = Object.fromEntries(VISUALS.map((v) => [v.id, v])) as Record<VisualId, VisualSpec>;
@@ -255,4 +296,4 @@ export const FILTERS = new Set<VisualId>(VISUAL_IDS.filter((v) => v.startsWith('
 export const isFilter = (v: VisualId) => FILTERS.has(v);
 export const TREE_FILTERS = new Set<VisualId>(['slicerTree', 'slicerTreeDropdown']);
 export const DATE_FILTERS = new Set<VisualId>(['slicerDate', 'slicerDateRange', 'slicerPeriod']);
-export const LIST_FILTERS = new Set<VisualId>(['slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown', 'slicerBars']);
+export const LIST_FILTERS = new Set<VisualId>(['slicerDropdown', 'slicerButtons', 'slicerTree', 'slicerTreeDropdown', 'slicerBars', 'slicerList']);

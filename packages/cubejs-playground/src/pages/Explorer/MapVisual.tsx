@@ -9,7 +9,7 @@ import type { FeatureCollection, Point } from 'geojson';
 import type { RequestTransformFunction } from 'maplibre-gl';
 
 import {
-  Map, MapClusterLayer, MapControls, MapGeoJSON, MapPopup, MapRoute, useMap,
+  Map, MapClusterLayer, MapControls, MapGeoJSON, MapMarker, MapPopup, MapRoute, MarkerContent, useMap,
 } from '@/components/ui/map';
 
 import {
@@ -19,8 +19,10 @@ import { useThemeColor } from '../../shared/useThemeColor';
 import { Row } from '../Schema/preview';
 import { ChartSpec, pathQuery } from './dashboards';
 import {
-  boundsOf, Boundaries, filledFeatures, PointProps, pointFeatures, PopupField, routeLines,
+  boundsOf, Boundaries, closeRing, filledFeatures, framePadding, iconLegend, MapMark, mapMarks, PointProps, pointFeatures, PopupField, routeLines,
 } from './maps';
+import type { RouteLine } from './maps';
+import { AssetIconView } from './assetIcons';
 import type { Lookup } from './shape';
 import {
   Basemap, BasemapProps, basemapStyle, MAP_OVERLAYS, MapOverlay, overlayTiles,
@@ -139,7 +141,7 @@ function ModelOverlay({
         type: 'Feature',
         geometry: { type: 'Point', coordinates: [lng, lat] },
         properties: {
-          label: String(at(r, 'unit_name') ?? ''), group: '', color, radius: 5, size: null, text, index: -1, route: '', order: 0, mark: '', fields: [],
+          label: String(at(r, 'unit_name') ?? ''), group: '', color, radius: 5, size: null, text, index: -1, route: '', order: 0, mark: '', fields: [], icon: '', category: '', name: '', cluster: '',
         },
       });
     });
@@ -163,7 +165,7 @@ function withLogin(basePath: string): RequestTransformFunction {
 }
 
 /** Frames the map on a box once it is loaded, and again when the box changes. */
-function Frame({ bounds }: { bounds: [[number, number], [number, number]] | null }) {
+function Frame({ bounds, icons = false }: { bounds: [[number, number], [number, number]] | null; icons?: boolean }) {
   const { map, isLoaded } = useMap();
   const key = JSON.stringify(bounds);
   useEffect(() => {
@@ -171,12 +173,9 @@ function Frame({ bounds }: { bounds: [[number, number], [number, number]] | null
     const [[w, s], [e, n]] = bounds;
     // A single point gets a box around it.
     const pad = w === e && s === n ? 0.5 : 0;
-    // Room for what sits over the map: the legend and attribution below, the zoom buttons right.
-    map.fitBounds([[w - pad, s - pad], [e + pad, n + pad]], {
-      padding: { top: 24, left: 24, right: 56, bottom: 64 }, maxZoom: 12, duration: 0,
-    });
+    map.fitBounds([[w - pad, s - pad], [e + pad, n + pad]], { padding: framePadding(icons), maxZoom: 12, duration: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, isLoaded, key]);
+  }, [map, isLoaded, key, icons]);
   return null;
 }
 
@@ -349,6 +348,135 @@ function Markers({
   return null;
 }
 
+/** The map's zoom, kept in step as it changes. */
+function useZoom(): number {
+  const { map, isLoaded } = useMap();
+  const [zoom, setZoom] = useState(() => map?.getZoom() ?? 1);
+  useEffect(() => {
+    if (!map || !isLoaded) return undefined;
+    const update = () => setZoom(map.getZoom());
+    update();
+    map.on('zoomend', update);
+    return () => { map.off('zoomend', update); };
+  }, [map, isLoaded]);
+  return zoom;
+}
+
+/** The asset icons: a mark per point, or per group with its count while zoomed out (under
+ * `clusterZoom`); the label under each. A group opens by zooming to its points; a point, its popup. */
+function IconMarks({
+  data, clusterZoom, onPick,
+}: { data: FeatureCollection<Point, PointProps>; clusterZoom: number; onPick: (index: number) => void }) {
+  const { map } = useMap();
+  const zoom = useZoom();
+  const marks = useMemo(() => mapMarks(data, zoom < clusterZoom), [data, zoom, clusterZoom]);
+  const open = (m: MapMark) => {
+    if (m.count === 1) {
+      onPick(m.indexes[0]);
+      return;
+    }
+    const pts = m.indexes.map((i) => data.features.find((f) => f.properties.index === i)!.geometry.coordinates as [number, number]);
+    const xs = pts.map((p) => p[0]);
+    const ys = pts.map((p) => p[1]);
+    map?.fitBounds([[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]], {
+      padding: 80, maxZoom: Math.max(clusterZoom + 0.5, (map?.getZoom() ?? 0) + 1), duration: 600,
+    });
+  };
+  return (
+    <>
+      {marks.map((m) => (
+        <MapMarker key={m.key} longitude={m.longitude} latitude={m.latitude} anchor="bottom" onClick={() => open(m)}>
+          <MarkerContent className="tw:flex tw:flex-col tw:items-center">
+            <div className="tw:relative tw:drop-shadow-md" data-testid="map-icon" data-count={m.count}>
+              <AssetIconView kind={m.icon} size={m.count > 1 ? 48 : 40} />
+              {m.count > 1 ? (
+                <span className="tw:absolute tw:-right-1.5 tw:-top-1.5 tw:flex tw:size-6 tw:items-center tw:justify-center tw:rounded-full tw:border-2 tw:border-white tw:bg-amber-400 tw:text-[11px] tw:font-bold tw:text-neutral-900 tw:shadow" data-testid="map-icon-count">
+                  {m.count}
+                </span>
+              ) : null}
+            </div>
+            {m.title ? (
+              <span className="tw:mt-0.5 tw:max-w-40 tw:truncate tw:rounded-full tw:bg-white/95 tw:px-2.5 tw:py-0.5 tw:text-[11px] tw:font-semibold tw:text-neutral-900 tw:shadow" data-testid="map-icon-label">
+                {m.title}
+              </span>
+            ) : null}
+          </MarkerContent>
+        </MapMarker>
+      ))}
+    </>
+  );
+}
+
+/** The route layer as outlines: each route a closed ring, dashed, lightly filled (e.g. fields). */
+function Outlines({ lines, color }: { lines: RouteLine[]; color: string }) {
+  const { map, isLoaded } = useMap();
+  const id = `outlines-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
+  const data = useMemo(() => ({
+    type: 'FeatureCollection' as const,
+    features: lines.filter((l) => l.coordinates.length > 2).map((l) => ({
+      type: 'Feature' as const, properties: { name: l.name }, geometry: { type: 'Polygon' as const, coordinates: [closeRing(l.coordinates)] },
+    })),
+  }), [lines]);
+  useEffect(() => {
+    if (!map || !isLoaded) return undefined;
+    map.addSource(id, { type: 'geojson', data });
+    map.addLayer({ id: `${id}-fill`, type: 'fill', source: id, paint: { 'fill-color': color, 'fill-opacity': 0.08 } });
+    map.addLayer({
+      id: `${id}-line`, type: 'line', source: id, paint: { 'line-color': color, 'line-width': 1.6, 'line-dasharray': [2, 1.5] },
+    });
+    return () => {
+      [`${id}-line`, `${id}-fill`].forEach((l) => map.getLayer(l) && map.removeLayer(l));
+      if (map.getSource(id)) map.removeSource(id);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [map, isLoaded, id, color]);
+  useEffect(() => {
+    const source: any = map?.getSource(id);
+    source?.setData?.(data);
+  }, [map, id, data]);
+  return null;
+}
+
+/** The latitude and longitude under the pointer. */
+function Coordinates() {
+  const { map, isLoaded } = useMap();
+  const [at, setAt] = useState<{ lat: number; lng: number } | null>(null);
+  useEffect(() => {
+    if (!map || !isLoaded) return undefined;
+    const move = (e: any) => setAt({ lat: e.lngLat.lat, lng: e.lngLat.lng });
+    map.on('mousemove', move);
+    return () => { map.off('mousemove', move); };
+  }, [map, isLoaded]);
+  if (!at) return null;
+  const deg = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(3)}° ${v < 0 ? neg : pos}`;
+  return (
+    <div className="tw:pointer-events-none tw:absolute tw:bottom-2 tw:left-2 tw:z-10 tw:rounded-md tw:bg-neutral-900/80 tw:px-2.5 tw:py-1 tw:text-[11px] tw:font-medium tw:tabular-nums tw:text-white" data-testid="map-coords">
+      {deg(at.lat, 'N', 'S')}&nbsp;&nbsp;{deg(at.lng, 'E', 'W')}
+    </div>
+  );
+}
+
+/** A Map / Satellite switch over the map's top left corner. */
+function QuickSwitch({ basemap, onBasemap }: { basemap: Basemap; onBasemap: (b: Basemap) => void }) {
+  const satellite = basemap === 'satellite';
+  const button = (on: boolean, label: string, target: Basemap) => (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={() => onBasemap(target)}
+      className={`tw:cursor-pointer tw:rounded-md tw:border-0 tw:px-3 tw:py-1 tw:text-xs tw:font-semibold ${on ? 'tw:bg-white tw:text-neutral-900 tw:shadow-sm' : 'tw:bg-transparent tw:text-neutral-600 tw:hover:text-neutral-900'}`}
+    >
+      {label}
+    </button>
+  );
+  return (
+    <div className="tw:absolute tw:left-2 tw:top-2 tw:z-10 tw:flex tw:gap-0.5 tw:rounded-lg tw:bg-neutral-100/95 tw:p-1 tw:shadow" role="group" aria-label="Basemap" data-testid="map-quick-switch">
+      {button(!satellite, 'Map', 'voyager')}
+      {button(satellite, 'Satellite', 'satellite')}
+    </div>
+  );
+}
+
 export type MapVisualProps = {
   chart: ChartSpec; rows: Row[]; look: Lookup; load?: (query: Record<string, any>) => Promise<Row[]>;
   // Takes the basemap and layers chosen on the map into the chart; absent where it cannot change.
@@ -512,6 +640,8 @@ function PointMap({
     [features],
   );
   const drawsPoints = format.mapDraw !== 'routes' || !lines.length;
+  const withIcons = Boolean(chart.wells.icon?.length);
+  const kinds = useMemo(() => iconLegend(features), [features]);
   const showPoints = drawsPoints && shows('points');
   const overlays: Overlay[] = [
     ...(layerLines.length ? [{ key: 'layer', label: 'Route layer', visible: shows('layer') }] : []),
@@ -542,9 +672,11 @@ function PointMap({
       <Map {...mapStyle} center={[0, 20]} zoom={1} scrollZoom={false} attributionControl={mapStyle.blank ? false : { compact: true }}>
         <MapControls position="top-right" />
         <CollapsedAttribution />
-        <Frame bounds={boundsOf(features)} />
+        <Frame bounds={boundsOf(features)} icons={withIcons} />
+        {format.mapCoords ? <Coordinates /> : null}
         <Rasters rasters={rasters} />
-        {(shows('layer') ? layerLines : []).map((l) => (
+        {shows('layer') && format.pathStyle === 'outline' ? <Outlines lines={layerLines} color="#5eead4" /> : null}
+        {(shows('layer') && format.pathStyle !== 'outline' ? layerLines : []).map((l) => (
           <MapRoute
             key={`layer-${l.name}`}
             id={`layer-route-${l.name}`}
@@ -600,7 +732,8 @@ function PointMap({
             }}
           />
         ))}
-        {showPoints ? (format.clusters ? (
+        {showPoints && withIcons ? <IconMarks data={plain} clusterZoom={format.clusterZoom} onPick={open} /> : null}
+        {showPoints && !withIcons ? (format.clusters ? (
           <MapClusterLayer
             data={plain as any}
             pointColor={palette[0]}
@@ -626,10 +759,21 @@ function PointMap({
         ) : null}
       </Map>
       <LayersButton switcher={switcher} rasters={rasters} overlays={overlays} onOverlay={toggle} />
+      {format.mapQuickSwitch && switcher ? <QuickSwitch basemap={switcher.basemap} onBasemap={switcher.onBasemap} /> : null}
+      {kinds.length && format.legend !== 'none' ? (
+        <div className="tw:absolute tw:bottom-6 tw:right-2 tw:z-10 tw:flex tw:flex-wrap tw:items-center tw:gap-x-3 tw:gap-y-1 tw:rounded-lg tw:bg-white/95 tw:px-3 tw:py-1.5 tw:text-xs tw:font-medium tw:text-neutral-900 tw:shadow" data-testid="map-icon-legend">
+          {kinds.map((k) => (
+            <span key={k.name} className="tw:flex tw:items-center tw:gap-1">
+              <AssetIconView kind={k.icon} size={26} />
+              {k.name}
+            </span>
+          ))}
+        </div>
+      ) : null}
       {hovered ? (
         <div className="tw:pointer-events-none tw:absolute tw:left-2 tw:top-2 tw:rounded-md tw:border tw:border-border tw:bg-popover/90 tw:px-2 tw:py-1 tw:text-xs tw:text-popover-foreground">{hovered}</div>
       ) : null}
-      {groups.length && format.legend !== 'none' ? (
+      {groups.length && !withIcons && format.legend !== 'none' ? (
         <div className="tw:absolute tw:bottom-2 tw:left-2 tw:flex tw:max-w-[70%] tw:flex-wrap tw:gap-x-3 tw:gap-y-1 tw:rounded-md tw:border tw:border-border tw:bg-popover/90 tw:px-2 tw:py-1 tw:text-xs tw:text-popover-foreground" data-testid="map-legend">
           {groups.map((g) => (
             <span key={g.name} className="tw:flex tw:items-center tw:gap-1">

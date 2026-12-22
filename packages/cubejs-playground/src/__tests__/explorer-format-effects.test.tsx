@@ -162,7 +162,8 @@ const AT_REST = /Animat|Duration|Easing|Speed|Tooltip|Sync|Zoom|Scroll|Grow on h
 // The maps draw with WebGL (MapLibre), which jsdom has not: their options are checked in a browser.
 // Filters have their own pane (Selection, Layout, Default), tested with the filters.
 // The big data visuals draw on a canvas (uPlot): big-data.test.ts covers them.
-const CHARTS = VISUALS.map((v) => v.id).filter((v) => !['text', 'image', 'panelStack', 'filledMap', 'pointMap'].includes(v) && !isFilter(v) && !isBig(v));
+// The lane timeline needs its start and end: lane-timeline*.test.ts cover it.
+const CHARTS = VISUALS.map((v) => v.id).filter((v) => !['text', 'image', 'panelStack', 'laneTimeline', 'filledMap', 'pointMap'].includes(v) && !isFilter(v) && !isBig(v));
 const report: string[] = [];
 
 describe('format options', () => {

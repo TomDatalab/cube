@@ -1,4 +1,5 @@
 import {
+  Component, ErrorInfo,
   lazy, ReactNode, Suspense, useEffect, useMemo, useRef, useState,
 } from 'react';
 import {
@@ -20,6 +21,7 @@ import { CubeMeta, findMember } from './meta';
 import { loadQuery } from './load';
 import { useLoader } from './sourceLoad';
 import { useDashboardFilters } from './filterContext';
+import { laneQuery, localDay } from './lanes';
 import {
   bestFit, boxes, candles, cartesian, compact, fitLine, hierarchy, label, Lookup, pairs, points, ranges, referenceAt,
   slices, sunburstRings, total, waterfall,
@@ -30,6 +32,7 @@ import { isBig, VISUAL_BY_ID } from './visuals';
 const MapVisual = lazy(() => import('./MapVisual'));
 // uPlot comes with the first big data visual.
 const BigChart = lazy(() => import('./BigChart'));
+const LaneTimeline = lazy(() => import('./LaneTimeline'));
 
 const AXIS = { stroke: 'currentColor', fontSize: 11, tickLine: false, axisLine: false } as const;
 const TOOLTIP_STYLE = {
@@ -82,7 +85,8 @@ export function useChartRows(basePath: string, workspaceId: string, chart: Chart
     let live = true;
     setState((s) => ({ ...s, loading: true, error: null }));
     // With the dashboard's filters that reach it.
-    filtered(query, undefined, chart.id).then(loader).then(
+    // A lane timeline asks one day (lanes.ts).
+    filtered(query, undefined, chart.id).then((q) => laneQuery(q, chart, localDay(new Date()))).then(loader).then(
       (rows) => live && setState({ rows, error: null, loading: false }),
       (e) => live && setState({ rows: null, error: e?.message || 'The query failed', loading: false })
     );
@@ -427,6 +431,33 @@ const legendLayout = (position: ChartFormat['legend']) => (position === 'right'
 
 const LEGEND_ICON = { circle: 'circle', square: 'square', line: 'plainline' } as const;
 
+/** A visual that throws while drawing (e.g. a map in a browser without WebGL2) shows its error in its
+ * own card and leaves the rest of the dashboard standing; it draws again when `resetKey` changes. */
+export class VisualBoundary extends Component<{ resetKey: string; children?: ReactNode }, { error: string | null; key: string }> {
+  state = { error: null as string | null, key: this.props.resetKey };
+
+  static getDerivedStateFromError(e: unknown) {
+    return { error: e instanceof Error ? e.message : String(e) };
+  }
+
+  static getDerivedStateFromProps(props: { resetKey: string }, state: { error: string | null; key: string }) {
+    return props.resetKey !== state.key ? { error: null, key: props.resetKey } : null;
+  }
+
+  componentDidCatch(e: unknown, info: ErrorInfo) {
+    console.error('A visual failed to draw', e, info.componentStack);
+  }
+
+  render() {
+    if (this.state.error === null) return this.props.children;
+    return (
+      <div role="alert" className="tw:flex tw:h-full tw:items-center tw:justify-center tw:px-4 tw:text-center tw:text-xs tw:text-destructive" data-testid="chart-error">
+        {`This visual could not be drawn: ${this.state.error}`}
+      </div>
+    );
+  }
+}
+
 /** Draws rows that already arrived, as the chart's visual; text boxes and images draw themselves (elements.tsx). */
 export function ChartBody(props: Props) {
   if (props.chart.visual === 'text' || props.chart.visual === 'image') return null;
@@ -434,6 +465,13 @@ export function ChartBody(props: Props) {
     return (
       <Suspense fallback={<div className="tw:flex tw:h-full tw:items-center tw:justify-center"><Spinner /></div>}>
         <MapVisual chart={props.chart} rows={props.rows} look={props.look} load={props.load} onFormat={props.onFormat} />
+      </Suspense>
+    );
+  }
+  if (props.chart.visual === 'laneTimeline') {
+    return (
+      <Suspense fallback={<div className="tw:flex tw:h-full tw:items-center tw:justify-center"><Spinner /></div>}>
+        <LaneTimeline chart={props.chart} rows={props.rows} look={props.look} />
       </Suspense>
     );
   }
@@ -1186,7 +1224,11 @@ export function ChartView({
   } else if (!rows.length) {
     body = <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:text-xs">No data</div>;
   } else {
-    body = seen ? <ChartBody chart={chart} rows={rows} look={look} syncId={syncId} load={load} onFormat={onFormat} /> : null;
+    body = seen ? (
+      <VisualBoundary resetKey={`${chart.visual}|${JSON.stringify(chart.wells)}|${JSON.stringify(chart.format)}`}>
+        <ChartBody chart={chart} rows={rows} look={look} syncId={syncId} load={load} onFormat={onFormat} />
+      </VisualBoundary>
+    ) : null;
   }
   return (
     <div ref={ref} className="tw:relative tw:h-full">

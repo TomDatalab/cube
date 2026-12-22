@@ -24,6 +24,10 @@ const EXCEPTIONS: [string, string][] = [
   ['components/ui/map.tsx', ''],
   // file-manager icons (folder, dashboard sheet): like a desktop's, the same in both themes
   ['pages/Explorer/fileIcons.tsx', ''],
+  // asset icons on the map and in list filters (FPSO, platform, well...): drawings, the same in both themes
+  ['pages/Explorer/assetIcons.tsx', ''],
+  // field outlines on the map: MapLibre paint takes concrete colors, one that reads on map and satellite
+  ['pages/Explorer/MapVisual.tsx', 'color="#5eead4"'],
   // terminal (ANSI) palette of the error output
   ['components/Error/utils.ts', ''],
   // recharts default pie fill, replaced by each Cell

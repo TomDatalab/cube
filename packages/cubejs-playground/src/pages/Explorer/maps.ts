@@ -121,7 +121,91 @@ export type PointProps = {
   // Its place in the list (MapLibre hands properties back flattened: the popup reads the list).
   index: number;
   route: string; order: number | string; mark: string; fields: PopupField[];
+  // The asset icon (see ASSET_ICON_KINDS) and the kind as the data names it; the label under it;
+  // the group it joins when zoomed out.
+  icon: AssetIcon | ''; category: string; name: string; cluster: string;
 };
+
+export const ASSET_ICON_KINDS = ['fpso', 'fixed', 'semisub', 'onshore', 'well', 'pin'] as const;
+export type AssetIcon = (typeof ASSET_ICON_KINDS)[number];
+
+/** The icon of a kind of asset, read from its name (Portuguese or English). */
+export function assetIconKind(kind: string): AssetIcon {
+  const k = normalizeName(kind);
+  if (!k) return 'pin';
+  if (/\bfpso\b|\bfso\b|navio|ship/.test(k)) return 'fpso';
+  if (/semi/.test(k)) return 'semisub';
+  if (/\bfix|jaqueta|jacket|fixed/.test(k)) return 'fixed';
+  if (/onshore|em terra|base|estacao|station|terminal/.test(k)) return 'onshore';
+  if (/\bpoco|\bwell/.test(k)) return 'well';
+  return 'pin';
+}
+
+/** The room the frame leaves around the points: what sits over the map (the legend and attribution
+ * below, the zoom buttons right) and, with icons, the icon above each point and half its label to each side. */
+export function framePadding(icons: boolean): { top: number; left: number; right: number; bottom: number } {
+  return icons ? { top: 72, left: 96, right: 96, bottom: 72 } : { top: 24, left: 24, right: 56, bottom: 64 };
+}
+
+export type MapMark = {
+  key: string; longitude: number; latitude: number; title: string; count: number; icon: AssetIcon; indexes: number[];
+};
+
+/** The marks the icons draw: with `merge`, the points of one group are one mark at their centre
+ * with their count and most common icon (a group of one stays the point itself); else a mark per point. */
+export function mapMarks(points: FeatureCollection<Point, PointProps>, merge: boolean): MapMark[] {
+  const single = (f: Feature<Point, PointProps>): MapMark => {
+    const [longitude, latitude] = f.geometry.coordinates as [number, number];
+    const p = f.properties;
+    return {
+      key: `p${p.index}`, longitude, latitude, title: p.name || p.label || p.category, count: 1, icon: p.icon || 'pin', indexes: [p.index],
+    };
+  };
+  if (!merge) return points.features.map(single);
+  const groups = new Map<string, Feature<Point, PointProps>[]>();
+  const out: (MapMark | string)[] = [];
+  points.features.forEach((f) => {
+    const g = f.properties.cluster;
+    if (!g) {
+      out.push(single(f));
+      return;
+    }
+    if (!groups.has(g)) {
+      groups.set(g, []);
+      out.push(g);
+    }
+    groups.get(g)!.push(f);
+  });
+  return out.map((m) => {
+    if (typeof m !== 'string') return m;
+    const list = groups.get(m)!;
+    if (list.length === 1) return single(list[0]);
+    const tally = new Map<AssetIcon, number>();
+    list.forEach((f) => tally.set(f.properties.icon || 'pin', (tally.get(f.properties.icon || 'pin') ?? 0) + 1));
+    const icon = [...tally.entries()].sort((a, b) => b[1] - a[1])[0][0];
+    const mean = (i: 0 | 1) => list.reduce((a, f) => a + (f.geometry.coordinates[i] as number), 0) / list.length;
+    return {
+      key: `g${m}`, longitude: mean(0), latitude: mean(1), title: m, count: list.length, icon, indexes: list.map((f) => f.properties.index),
+    };
+  });
+}
+
+/** The kinds of asset on the map, once each, in order: the icon legend. */
+export function iconLegend(points: FeatureCollection<Point, PointProps>): { icon: AssetIcon; name: string }[] {
+  const seen = new Map<string, AssetIcon>();
+  points.features.forEach((f) => {
+    const p = f.properties;
+    if (p.icon && p.category && !seen.has(p.category)) seen.set(p.category, p.icon);
+  });
+  return [...seen.entries()].map(([name, icon]) => ({ icon, name }));
+}
+
+/** A ring's coordinates ending where they start. */
+export function closeRing(coords: [number, number][]): [number, number][] {
+  if (coords.length < 2) return coords;
+  const [a, b] = [coords[0], coords[coords.length - 1]];
+  return a[0] === b[0] && a[1] === b[1] ? coords : [...coords, a];
+}
 
 /** The point map: a circle per row with a valid latitude and longitude, its legend's color and its
  * size's radius; the legend's groups in order. */
@@ -134,6 +218,7 @@ export function pointFeatures(
   };
   const [lat, lng, size, legend, details] = [key('latitude'), key('longitude'), key('size'), key('legend'), key('details')];
   const [route, order, mark] = [key('route'), key('order'), key('mark')];
+  const [iconKey, labelKey, clusterKey] = [key('icon'), key('label'), key('cluster')];
   const popup = (chart.wells.popup ?? []).map((f) => ({ field: f, key: rowKey(f, look.kind(f), chart) }));
   const text = (field: string, v: unknown) => (v === null || v === undefined || v === '' ? '' : formatValue(v, look.type(field)) ?? String(v));
   if (!lat || !lng) return { features: { type: 'FeatureCollection', features: [] }, groups: [] };
@@ -171,6 +256,10 @@ export function pointFeatures(
         order: num(rawOrder) ?? String(rawOrder ?? ''),
         mark: mark ? text(mark.field, r[mark.key]) : '',
         fields: popup.map((p) => ({ name: look.title(p.field), value: text(p.field, r[p.key]) })).filter((f) => f.value !== ''),
+        category: iconKey ? text(iconKey.field, r[iconKey.key]) : '',
+        icon: iconKey ? assetIconKind(text(iconKey.field, r[iconKey.key])) : '',
+        name: labelKey ? text(labelKey.field, r[labelKey.key]) : '',
+        cluster: clusterKey ? text(clusterKey.field, r[clusterKey.key]) : '',
       },
     });
   });

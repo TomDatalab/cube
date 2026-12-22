@@ -5,7 +5,7 @@ import {
   ReactNode, useEffect, useMemo, useState,
 } from 'react';
 import {
-  Check, ChevronDown, ChevronLeft, ChevronRight, Minus, Search, X,
+  Check, ChevronDown, ChevronLeft, ChevronRight, Minus, RotateCcw, Search, X,
 } from 'lucide-react';
 
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -16,11 +16,13 @@ import { formatValue, Row } from '../Schema/preview';
 import { lookup } from './ChartView';
 import { useLoader } from './sourceLoad';
 import {
-  ChartSpec, DATE_RANGES, DateRange, Selection,
+  ChartSpec, DATE_RANGES, DateRange, defaultSlicer, Selection,
 } from './dashboards';
 import {
-  barRows, boundsQueries, buildTree, nodeState, optionsQuery, slicerFields, stepDay, toggleNode, TreeNode,
+  barRows, boundsQueries, buildTree, listItems, nodeState, optionsQuery, slicerFields, stepDay, toggleNode, TreeNode,
 } from './filters';
+import { normalizeName } from './maps';
+import { AssetIconView } from './assetIcons';
 import { useDashboardFilters } from './filterContext';
 import type { CubeMeta } from './meta';
 import { VISUAL_BY_ID } from './visuals';
@@ -179,9 +181,7 @@ export function SlicerView({
   const set = (s: Selection | null) => select(chart.id, s);
   const fields = slicerFields(chart);
   const field = fields[0];
-  const slicer = chart.slicer ?? {
-    multi: true, orientation: 'horizontal' as const, style: 'chips' as const, stepper: false, selectAll: true, defaults: null,
-  };
+  const slicer = chart.slicer ?? defaultSlicer(chart.visual);
   // The other filters are applied by useRows.
   const opts = useMemo(() => (cubes ? optionsQuery(chart, [], cubes) : null), [chart, cubes]);
   const bounds = useMemo(() => (cubes ? boundsQueries(chart, [], cubes) : null), [chart, cubes]);
@@ -190,6 +190,7 @@ export function SlicerView({
   const hi = useRows(basePath, workspaceId, bounds?.[1] ?? null, chart.id);
   const label = (f: string, v: unknown) => formatValue(v, look.type(f)) ?? String(v);
 
+  if (chart.visual === 'slicerReset') return <ResetButton chart={chart} />;
   if (!field) {
     return (
       <div className="tw:flex tw:h-full tw:items-center tw:justify-center tw:px-2 tw:text-center tw:text-xs tw:text-muted-foreground" data-testid="chart-hint">
@@ -385,12 +386,50 @@ export function SlicerView({
         : (lo.error || hi.error ? null : <div className="tw:flex tw:flex-1 tw:items-center tw:justify-center"><Spinner /></div>);
       break;
     }
+    case 'slicerToggle': {
+      const value = slicer.toggleValue || 'true';
+      const on = chosen.length === 1 && chosen[0] === value;
+      body = (
+        <button
+          type="button"
+          aria-pressed={on}
+          onClick={() => set(on ? null : { values: [value] })}
+          data-testid="slicer-toggle"
+          className={cn(
+            'tw:flex tw:h-9 tw:w-full tw:cursor-pointer tw:items-center tw:justify-center tw:gap-2 tw:rounded-lg tw:border tw:px-3 tw:text-sm tw:font-medium tw:transition-colors',
+            on ? 'tw:border-primary tw:bg-primary/10 tw:text-primary' : 'tw:border-border tw:bg-background tw:text-foreground tw:hover:bg-accent',
+          )}
+        >
+          {on ? <Check className="tw:size-4" /> : null}
+          <span className="tw:truncate">{chart.title || `${look.title(field)}: ${value}`}</span>
+        </button>
+      );
+      break;
+    }
+    case 'slicerList':
+      body = loading ?? (
+        <ItemList
+          title={chart.title}
+          items={listItems(options.rows ?? [], chart, label)}
+          chosen={chosen}
+          amount={(n) => amountText(n ?? undefined)}
+          onPick={(v) => pickValue(v)}
+        />
+      );
+      break;
     case 'slicerSearch':
       body = <SearchBox text={sel?.text ?? ''} onChange={(t) => set(t ? { text: t } : null)} placeholder={`Search ${look.title(field)}`} />;
       break;
     default:
   }
 
+  if (chart.visual === 'slicerList' || chart.visual === 'slicerToggle') {
+    return (
+      <div className="tw:relative tw:flex tw:h-full tw:min-h-0 tw:flex-col" data-testid="slicer" data-slicer={chart.visual}>
+        {error ? <div role="alert" className="tw:text-xs tw:text-destructive">{error}</div> : body}
+      </div>
+    );
+  }
   return (
     <div className="tw:relative tw:flex tw:h-full tw:min-h-0 tw:flex-col tw:gap-1.5" data-testid="slicer" data-slicer={chart.visual}>
       <div className="tw:flex tw:min-h-5 tw:items-center tw:gap-1 tw:text-[11px] tw:font-medium tw:uppercase tw:tracking-wide tw:text-muted-foreground">
@@ -488,6 +527,87 @@ function RangeSlider({
       <div className="tw:flex tw:justify-between tw:text-[11px] tw:tabular-nums tw:text-muted-foreground">
         <span>{format(lo)}</span>
         <span>{format(hi)}</span>
+      </div>
+    </div>
+  );
+}
+
+/** "Clear filters": empties every filter of the dashboard (their defaults too). */
+function ResetButton({ chart }: { chart: ChartSpec }) {
+  const { selections, select } = useDashboardFilters();
+  const any = Object.values(selections).some((x) => !isEmpty(x));
+  return (
+    <div className="tw:flex tw:h-full tw:items-center" data-testid="slicer" data-slicer="slicerReset">
+      <button
+        type="button"
+        disabled={!any}
+        onClick={() => Object.keys(selections).forEach((id) => select(id, null))}
+        data-testid="slicer-reset"
+        className="tw:flex tw:cursor-pointer tw:items-center tw:gap-1.5 tw:rounded-md tw:border-0 tw:bg-transparent tw:px-2 tw:py-1 tw:text-sm tw:font-medium tw:text-muted-foreground tw:hover:text-foreground tw:disabled:cursor-default tw:disabled:opacity-50"
+      >
+        <RotateCcw className="tw:size-4" />
+        {chart.title || 'Clear filters'}
+      </button>
+    </div>
+  );
+}
+
+/** The list filter: a search box, the count, and each item with its icon, title and subtitle. */
+function ItemList({
+  title, items, chosen, amount, onPick,
+}: {
+  title: string; items: ReturnType<typeof listItems>; chosen: string[]; amount: (n: number | null) => string | null; onPick: (v: string) => void;
+}) {
+  const [text, setText] = useState('');
+  const needle = normalizeName(text);
+  const shown = needle ? items.filter((i) => normalizeName(`${i.title} ${i.subtitle}`).includes(needle)) : items;
+  return (
+    <div className="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:gap-2">
+      <label className="tw:flex tw:h-10 tw:flex-none tw:items-center tw:gap-2 tw:rounded-lg tw:bg-muted tw:px-3 tw:text-muted-foreground">
+        <Search className="tw:size-4 tw:flex-none" />
+        <input
+          type="search"
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          placeholder="Search"
+          aria-label="Search the list"
+          data-testid="slicer-list-search"
+          className="tw:h-full tw:min-w-0 tw:flex-1 tw:border-0 tw:bg-transparent tw:text-sm tw:text-foreground tw:outline-none"
+        />
+      </label>
+      <div className="tw:flex tw:flex-none tw:items-center tw:gap-2 tw:px-1 tw:text-xs tw:font-medium tw:text-muted-foreground">
+        {title ? <span className="tw:truncate">{title}</span> : null}
+        <span className="tw:rounded tw:bg-muted tw:px-1.5 tw:py-0.5 tw:tabular-nums tw:text-foreground" data-testid="slicer-list-count">{shown.length}</span>
+      </div>
+      <div className="tw:flex tw:min-h-0 tw:flex-1 tw:flex-col tw:overflow-y-auto" role="group" aria-label={title || 'List'}>
+        {shown.map((i) => {
+          const on = chosen.includes(i.value);
+          const n = amount(i.amount);
+          return (
+            <button
+              key={i.value}
+              type="button"
+              aria-pressed={on}
+              onClick={() => onPick(i.value)}
+              data-testid="slicer-list-item"
+              className={cn(
+                'tw:flex tw:w-full tw:cursor-pointer tw:items-center tw:gap-3 tw:rounded-lg tw:border-0 tw:px-1.5 tw:py-1.5 tw:text-left tw:transition-colors',
+                on ? 'tw:bg-primary/10' : 'tw:bg-transparent tw:hover:bg-accent',
+              )}
+            >
+              <span className="tw:flex tw:size-11 tw:flex-none tw:items-center tw:justify-center tw:rounded-lg tw:border tw:border-border tw:bg-background">
+                <AssetIconView kind={i.icon} size={34} />
+              </span>
+              <span className="tw:flex tw:min-w-0 tw:flex-1 tw:flex-col">
+                <span className={cn('tw:truncate tw:text-sm tw:text-foreground', on ? 'tw:font-bold' : 'tw:font-semibold')} data-testid="slicer-list-title">{i.title}</span>
+                {i.subtitle ? <span className="tw:truncate tw:text-xs tw:text-muted-foreground">{i.subtitle}</span> : null}
+              </span>
+              {n !== null ? <span className="tw:flex-none tw:text-xs tw:tabular-nums tw:text-muted-foreground">{n}</span> : null}
+              <ChevronRight className="tw:size-4 tw:flex-none tw:text-muted-foreground" />
+            </button>
+          );
+        })}
+        {!shown.length ? <div className="tw:px-1.5 tw:py-2 tw:text-xs tw:text-muted-foreground">Nothing found</div> : null}
       </div>
     </div>
   );

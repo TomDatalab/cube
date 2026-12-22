@@ -119,6 +119,14 @@ export type ChartFormat = {
   mapPopup: boolean;
   // The markers pulse (a halo that grows and fades).
   mapBlink: boolean;
+  // The route layer as lines, or as outlines (closed, dashed, lightly filled: e.g. fields).
+  pathStyle: 'line' | 'outline';
+  // Under this zoom the points of one group (Group well) are one mark with their count.
+  clusterZoom: number;
+  // A Map / Satellite switch over the map's top left corner.
+  mapQuickSwitch: boolean;
+  // The latitude and longitude under the pointer, over the map's bottom left corner.
+  mapCoords: boolean;
 };
 
 export type Layout = { x: number; y: number; w: number; h: number };
@@ -219,10 +227,12 @@ export type SlicerSpec = {
   byName: boolean;
   // The visuals it narrows (ids); empty: every visual that joins its field.
   targets: string[];
+  // A toggle filter: the value of its field it turns on.
+  toggleValue: string;
 };
 
 export const defaultSlicer = (visual: VisualId): SlicerSpec => ({
-  multi: visual !== 'slicerButtons', orientation: 'horizontal', style: 'chips', stepper: false, selectAll: true, defaults: null, byName: false, targets: [],
+  multi: !['slicerButtons', 'slicerList', 'slicerToggle'].includes(visual), orientation: 'horizontal', style: 'chips', stepper: false, selectAll: true, defaults: null, byName: false, targets: [], toggleValue: 'true',
 });
 
 // A panel stack (MicroStrategy): panels in the same place, one shown at a time, picked with
@@ -347,6 +357,10 @@ export const defaultFormat = (): ChartFormat => ({
   routeWidth: 3,
   mapPopup: true,
   mapBlink: true,
+  pathStyle: 'line',
+  clusterZoom: 8,
+  mapQuickSwitch: false,
+  mapCoords: false,
 });
 
 // `sources`: the connection tables and statements its visuals may read (sources.ts).
@@ -441,6 +455,7 @@ function parseSlicer(raw: unknown, visual: VisualId): SlicerSpec {
     defaults: parseSelection(e.defaults),
     byName: e.byName === true,
     targets: strings(e.targets),
+    toggleValue: typeof e.toggleValue === 'string' && e.toggleValue ? e.toggleValue : d.toggleValue,
   };
 }
 
@@ -496,6 +511,7 @@ const ONE_OF: Partial<Record<keyof ChartFormat, readonly unknown[]>> = {
   basemap: BASEMAPS,
   mapRegion: MAP_REGIONS,
   mapDraw: MAP_DRAWS,
+  pathStyle: ['line', 'outline'],
 };
 const NULLABLE = new Set<keyof ChartFormat>(['yMin', 'yMax', 'referenceValue', 'gaugeMax', 'radarMax']);
 
@@ -835,6 +851,13 @@ export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberK
   if (measures.length) query.measures = measures;
   if (dimensions.length) query.dimensions = dimensions;
   const range = chart.time.dateRange !== 'All time' ? { dateRange: chart.time.dateRange } : {};
+  // A lane timeline draws its start and end as they are: plain dimensions, in order of start.
+  if (chart.visual === 'laneTimeline') {
+    if (times.length) query.dimensions = [...dimensions, ...times];
+    const start = chart.wells.start?.[0];
+    if (start) query.order = { [start]: 'asc' };
+    return query;
+  }
   if (times.length) {
     query.timeDimensions = times.map((t, i) => ({ dimension: t, granularity: chart.time.granularity, ...(i === 0 ? range : {}) }));
     query.order = { [times[0]]: 'asc' };

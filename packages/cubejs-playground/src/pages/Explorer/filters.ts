@@ -6,6 +6,8 @@ import {
   ChartSpec, DateRange, MemberKind, Selection, toCubeQuery,
 } from './dashboards';
 import { isFilter } from './visuals';
+import { assetIconKind } from './maps';
+import type { AssetIcon } from './maps';
 
 export type CubeFilter = Record<string, any>;
 // A cube's join group (`connectedComponent` of `/v1/meta`; views have none) and its fields.
@@ -58,6 +60,8 @@ export function selectionFilters(chart: ChartSpec, sel: Selection | undefined | 
     case 'slicerDropdown':
     case 'slicerButtons':
     case 'slicerBars':
+    case 'slicerList':
+    case 'slicerToggle':
       return sel.values?.length ? [equals(field, sel.values)] : [];
     case 'slicerTree':
     case 'slicerTreeDropdown': {
@@ -214,18 +218,52 @@ export function reachCount(
 
 /** The values a list or tree filter offers, narrowed by the other filters. */
 export function optionsQuery(filter: ChartSpec, active: ActiveFilter[], meta: JoinInfo[] | null): Record<string, any> | null {
-  if (['slicerDate', 'slicerDateRange', 'slicerPeriod', 'slicerSlider', 'slicerSearch'].includes(filter.visual)) return null;
-  const fields = slicerFields(filter);
+  if (['slicerDate', 'slicerDateRange', 'slicerPeriod', 'slicerSlider', 'slicerSearch', 'slicerToggle', 'slicerReset'].includes(filter.visual)) return null;
+  const own = slicerFields(filter);
+  // A list asks its subtitle and icon fields too, ordered by its title.
+  const fields = filter.visual === 'slicerList' && own.length
+    ? [...new Set([own[0], ...(filter.wells.details ?? []), ...(filter.wells.icon ?? [])])]
+    : own;
   if (!fields.length) return null;
   // A list filter may show a measure beside each value; bars are sorted by it.
   const amount = LIST_AMOUNT.has(filter.visual) ? filter.wells.values?.[0] : undefined;
   const order = filter.visual === 'slicerBars' && amount
     ? { [amount]: 'desc' }
-    : Object.fromEntries(fields.map((f) => [f, 'asc']));
+    : Object.fromEntries((filter.visual === 'slicerList' ? own.slice(0, 1) : fields).map((f) => [f, 'asc']));
   return applyFilters({ dimensions: fields, ...(amount ? { measures: [amount] } : {}), order, limit: OPTION_LIMIT }, active, meta, filter.id);
 }
 
-const LIST_AMOUNT = new Set(['slicerButtons', 'slicerBars']);
+const LIST_AMOUNT = new Set(['slicerButtons', 'slicerBars', 'slicerList']);
+
+export type ListItem = { value: string; title: string; subtitle: string; icon: AssetIcon; amount: number | null };
+
+/** A list filter's items: one per title, its subtitle the other fields joined with " · ", the
+ * icon read from the icon field, the amount (if any). */
+export function listItems(rows: Row[], chart: ChartSpec, label: (field: string, v: unknown) => string): ListItem[] {
+  const title = chart.wells.field?.[0];
+  if (!title) return [];
+  const details = chart.wells.details ?? [];
+  const icon = chart.wells.icon?.[0];
+  const amount = chart.wells.values?.[0];
+  const seen = new Set<string>();
+  const out: ListItem[] = [];
+  rows.forEach((r) => {
+    const v = r[title];
+    if (v === null || v === undefined || v === '') return;
+    const value = String(v);
+    if (seen.has(value)) return;
+    seen.add(value);
+    const n = amount ? Number(r[amount]) : NaN;
+    out.push({
+      value,
+      title: label(title, v),
+      subtitle: details.map((d) => (r[d] === null || r[d] === undefined || r[d] === '' ? '' : label(d, r[d]))).filter(Boolean).join(' · '),
+      icon: assetIconKind(icon ? String(r[icon] ?? '') : ''),
+      amount: amount && r[amount] !== null && Number.isFinite(n) ? n : null,
+    });
+  });
+  return out;
+}
 
 export type BarRow = { value: string; label: string; amount: number; share: number };
 
