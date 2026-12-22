@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 
-import { dataSourceSections, scopeDataSources, scopeOrganizations } from '../pages/DataSources/sections';
+import {
+  dataSourceSections, ownableOrganizations, scopeDataSources, scopeOrganizations,
+} from '../pages/DataSources/sections';
 import type { MetaGroup } from '../shared/meta-groups';
 
 const digital = { id: 'o1', name: 'Digital' };
@@ -85,5 +87,19 @@ describe('scopeOrganizations', () => {
   it('keeps the chosen organization, or all of them', () => {
     expect(scopeOrganizations(orgs, { workspace: null, organizationId: 'o1' }, null)).toEqual([orgs[0]]);
     expect(scopeOrganizations(orgs, { workspace: null, organizationId: null }, null)).toEqual(orgs);
+  });
+});
+
+describe('the organizations a data source may be added to', () => {
+  const orgs = [digital, { id: 'o2', name: 'Campos' }, { id: 'o3', name: 'Santos' }];
+
+  it('are all of them for a platform admin', () => {
+    expect(ownableOrganizations(orgs, { isAdmin: true, owned: [] })).toEqual(orgs);
+  });
+
+  it('are only the ones an owner administers, not those it is a member of', () => {
+    expect(ownableOrganizations(orgs, { isAdmin: false, owned: [{ id: 'o3' }] }).map((o) => o.name))
+      .toEqual(['Santos']);
+    expect(ownableOrganizations(orgs, { isAdmin: false, owned: [] })).toEqual([]);
   });
 });

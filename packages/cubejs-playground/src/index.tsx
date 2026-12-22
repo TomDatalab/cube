@@ -104,7 +104,7 @@ ReactDOM.render(
         <Route
           key="data-sources"
           path="/data-sources"
-          render={() => <AdminOnly><DataSourcesPage /></AdminOnly>}
+          render={() => <OwnerOrAdmin><DataSourcesPage /></OwnerOrAdmin>}
         />
         <Route
           key="connection"

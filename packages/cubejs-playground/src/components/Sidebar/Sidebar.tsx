@@ -83,7 +83,8 @@ export const NAV_PAGES: NavPage[] = [
     section: 'engineering',
     children: [
       // The connections first: the model is built on them.
-      { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, admin: true },
+      // Platform admins, and organization owners for their own organizations.
+      { path: '/data-sources', label: 'Data Source', icon: <DatabaseOutlined />, model: true },
       { path: '/schema', label: 'Data Model', icon: <ApiOutlined />, model: true },
       // pipelines that move and prepare the data, their runs and their monitor
       { path: '/pipelines', label: 'Data Pipelines', icon: <DeploymentUnitOutlined /> },

@@ -91,3 +91,15 @@ export function scopeDataSources<T extends { name: string; organization?: { id: 
   }
   return list;
 }
+
+// The organizations a new data source may belong to: any for a platform
+// admin; for an organization owner, only those it administers (the server
+// refuses the others).
+export function ownableOrganizations<T extends { id: string }>(
+  list: T[],
+  who: { isAdmin: boolean; owned: { id: string }[] },
+): T[] {
+  if (who.isAdmin) return list;
+  const owned = new Set(who.owned.map((o) => o.id));
+  return list.filter((o) => owned.has(o.id));
+}

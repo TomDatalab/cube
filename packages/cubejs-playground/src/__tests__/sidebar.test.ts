@@ -60,13 +60,22 @@ describe('Sidebar', () => {
   const engineering = () => host.querySelector('[data-testid="nav-group-data-engineering"]') as HTMLButtonElement | null;
   const engineeringLinks = () => [...host.querySelectorAll('#nav-group-data-engineering a')].map((a) => a.getAttribute('title'));
 
-  it('shows Data Model, and nothing of the admin, to an organization owner', () => {
+  it('shows Data Source and Data Model, and nothing of the admin, to an organization owner', () => {
     rbac = { enabled: true, isAdmin: false, canModel: true, session: { token: 't', user: { id: 'u' } } } as any;
     render();
     act(() => engineering()!.click());
+    // Data sources of its own organizations (the server keeps the others out).
+    expect(labels()).toContain('Data Source');
     expect(labels()).toContain('Data Model');
-    expect(labels()).not.toContain('Data Source');
+    expect(labels()).not.toContain('Server Monitor');
     expect(group()).toBeNull();
+  });
+
+  it('keeps Data Source from a member who owns no organization', () => {
+    rbac = { ...USER, canModel: false };
+    render();
+    if (engineering()) act(() => engineering()!.click());
+    expect(labels()).not.toContain('Data Source');
   });
 
   it('lists every page for a platform admin, with no Administration section (it is in Settings)', () => {

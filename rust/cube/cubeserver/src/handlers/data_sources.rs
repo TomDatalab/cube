@@ -75,7 +75,7 @@ const DEFAULT_DRIVER_PREFIXES: &[&str] = &["CUBEJS_DB_", "CUBEJS_AWS_", "CUBEJS_
 pub(crate) static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `GET /playground/data-sources`
-pub async fn list(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let active: Vec<&str> = state
         .config
         .data_sources
@@ -212,6 +212,13 @@ pub struct TestRequest {
     /// `CUBEJS_DB_*` variables, as the form sends them.
     #[serde(default)]
     variables: BTreeMap<String, String>,
+}
+
+impl TestRequest {
+    /// The configured data source it tests, if any.
+    pub(crate) fn data_source(&self) -> Option<&str> {
+        self.data_source.as_deref()
+    }
 }
 
 /// `POST /playground/data-sources/test`

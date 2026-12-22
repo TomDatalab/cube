@@ -4603,6 +4603,140 @@ impl cubeserver::services::AuthService for Unverified {
     }
 }
 
+/// A SQLite data source in `dir` for organization `org`, as the Data Source
+/// page adds it.
+fn sqlite_source(name: &str, org: &str, dir: &tempfile::TempDir) -> Value {
+    json!({
+        "name": name,
+        "organizationId": org,
+        "variables": {
+            "CUBEJS_DB_TYPE": "sqlite",
+            "CUBEJS_DB_NAME": dir.path().join(format!("{name}.db")).to_string_lossy(),
+        },
+    })
+}
+
+db_test!(an_organization_owner_manages_its_own_data_sources, |store| {
+    let dir = tempfile::tempdir().unwrap();
+    let s = scenario_with(store, playground_server(&dir)).await;
+    let router = &s.env.router;
+    let org_b = create_org(&s.env, &s.admin, "B", "bia").await;
+    let names = |body: &Value| -> Vec<String> {
+        body["dataSources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // The admin adds one for B.
+    let (status, body) = playground(
+        router,
+        Method::POST,
+        "/playground/data-sources",
+        Some(&s.admin),
+        Some(sqlite_source("theirs", &org_b, &dir)),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+
+    // `ana` owns A: she adds one for A...
+    let (status, body) = playground(
+        router,
+        Method::POST,
+        "/playground/data-sources",
+        Some(&s.ana),
+        Some(sqlite_source("mine", &s.org_a, &dir)),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let row = s.env.rbac.store.connection("mine").await.unwrap().expect("a connection row");
+    assert_eq!(row.organization_id.to_string(), s.org_a);
+
+    // ...and sees only A's: not B's, not the platform's (`default`).
+    let (status, body) =
+        playground(router, Method::GET, "/playground/data-sources", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(names(&body), ["mine"], "{body}");
+    assert_eq!(body["dataSources"][0]["organization"]["id"], json!(s.org_a), "{body}");
+    // The admin still sees them all.
+    let (_, body) =
+        playground(router, Method::GET, "/playground/data-sources", Some(&s.admin), None).await;
+    for name in ["default", "mine", "theirs"] {
+        assert!(names(&body).iter().any(|n| n == name), "{name}: {body}");
+    }
+
+    // Not for B, not without an organization.
+    for request in [
+        sqlite_source("intruder", &org_b, &dir),
+        json!({ "name": "nowhere", "variables": { "CUBEJS_DB_TYPE": "sqlite" } }),
+    ] {
+        let (status, body) = playground(
+            router,
+            Method::POST,
+            "/playground/data-sources",
+            Some(&s.ana),
+            Some(request),
+        )
+        .await;
+        assert!(status.is_client_error(), "{body}");
+    }
+    assert!(s.env.rbac.store.connection("intruder").await.unwrap().is_none());
+
+    // Hers she reads, tests, edits and deletes; the others she cannot touch.
+    let (status, body) =
+        playground(router, Method::GET, "/playground/data-sources/mine", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = playground(
+        router,
+        Method::POST,
+        "/playground/data-sources/test",
+        Some(&s.ana),
+        Some(json!({ "variables": sqlite_source("probe", &s.org_a, &dir)["variables"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for other in ["theirs", "default"] {
+        let path = format!("/playground/data-sources/{other}");
+        for (method, request) in [
+            (Method::GET, None),
+            (Method::PUT, Some(json!({ "variables": {} }))),
+            (Method::DELETE, None),
+        ] {
+            let (status, body) =
+                playground(router, method.clone(), &path, Some(&s.ana), request).await;
+            assert!(
+                status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+                "{method} {path}: {status} {body}"
+            );
+        }
+        let (status, body) = playground(
+            router,
+            Method::POST,
+            "/playground/data-sources/test",
+            Some(&s.ana),
+            Some(json!({ "dataSource": other })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+            "test {other}: {status} {body}"
+        );
+    }
+    assert!(s.env.rbac.store.connection("theirs").await.unwrap().is_some());
+    let (status, body) = playground(
+        router,
+        Method::DELETE,
+        "/playground/data-sources/mine",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    assert!(s.env.rbac.store.connection("mine").await.unwrap().is_none());
+});
+
 db_test!(playground_helpers_need_a_platform_admin, |store| {
     let dir = tempfile::tempdir().unwrap();
     let s = scenario_with(store, playground_server(&dir)).await;
@@ -4617,9 +4751,17 @@ db_test!(playground_helpers_need_a_platform_admin, |store| {
                 "{method} {path}: {answer}"
             );
         }
+        // `caio` administers nothing: refused everywhere.
         let (status, answer) =
-            playground(router, method.clone(), path, Some(&s.ana), body.clone()).await;
+            playground(router, method.clone(), path, Some(&s.caio), body.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answer}");
+        // `ana` owns an organization: only its data sources open to her
+        // (an_organization_owner_manages_its_own_data_sources).
+        if !path.starts_with("/playground/data-sources") {
+            let (status, answer) =
+                playground(router, method.clone(), path, Some(&s.ana), body.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answer}");
+        }
     }
 
     // A platform admin gets through.

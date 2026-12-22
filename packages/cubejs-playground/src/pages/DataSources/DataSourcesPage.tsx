@@ -31,7 +31,7 @@ import {
 } from '@ant-design/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { usePlaygroundContext } from '../../hooks';
+import { usePlaygroundContext, useRbac } from '../../hooks';
 import { authHeaders, ORGANIZATION_HEADER, onUnauthorized } from '../../shared/auth';
 import { cubeCountByDataSource, fetchMetaGroups, MetaGroup, mergeMetaGroups } from '../../shared/meta-groups';
 import { adminApi, Organization } from '../Admin/api';
@@ -41,7 +41,9 @@ import { playgroundKeyHeaders, setPlaygroundKey } from '../../shared/helpers';
 import Base64Upload from '../ConnectionWizard/components/Base64Upload';
 import { connectionLabel, DATA_SOURCE_DRAG_TYPE, deleteConfirmation } from './organizationDrop';
 import { OrganizationDropPanel } from './OrganizationDropPanel';
-import { dataSourceSections, scopeDataSources, scopeOrganizations } from './sections';
+import {
+  dataSourceSections, ownableOrganizations, scopeDataSources, scopeOrganizations,
+} from './sections';
 import { useScope } from '../../hooks/scope';
 import { Content, Header } from '../components/Ui';
 import { CONNECTOR_LOGOS } from '../../shared/connector-logos';
@@ -153,6 +155,10 @@ function SettingControl({ setting, ...props }: { setting: Setting; [prop: string
 
 export function DataSourcesPage() {
   const { basePath = '', rbac = false } = usePlaygroundContext() || {};
+  // An organization owner gets here too: the server lists and accepts only
+  // its own organizations' data sources. Moving one between organizations
+  // stays with platform admins.
+  const { isAdmin, session } = useRbac();
   const api = useMemo(() => adminApi(basePath), [basePath]);
   // With RBAC on every new data source belongs to an organization.
   const [organizations, setOrganizations] = useState<Organization[]>([]);
@@ -426,7 +432,7 @@ export function DataSourcesPage() {
 
   // With RBAC on, rows drag onto an organization of the side panel; never
   // `default`, which stays Platform.
-  const draggable = (ds: DataSource) => rbac && ds.name !== 'default' && !restarting;
+  const draggable = (ds: DataSource) => rbac && isAdmin && ds.name !== 'default' && !restarting;
 
   function statusTag(ds: DataSource) {
     if (ds.error) {
@@ -704,7 +710,9 @@ export function DataSourcesPage() {
               <Form.Item
                 label="Organization"
                 name="organizationId"
-                extra="The organization that owns the data source. Its owners release it to their workspaces; only platform admins edit or delete it."
+                extra={isAdmin
+                  ? 'The organization that owns the data source. Its owners release it to their workspaces; only platform admins edit or delete it.'
+                  : 'The organization that owns the data source. Its owners edit it, delete it and release it to their workspaces.'}
                 rules={[{ required: true, message: 'Choose the organization that owns the data source' }]}
               >
                 <Select
@@ -712,7 +720,10 @@ export function DataSourcesPage() {
                   optionFilterProp="label"
                   placeholder="Organization"
                   aria-label="Organization"
-                  options={organizations.map((o) => ({ value: o.id, label: o.name }))}
+                  options={ownableOrganizations(organizations, {
+                    isAdmin,
+                    owned: session?.user.ownedOrganizations ?? [],
+                  }).map((o) => ({ value: o.id, label: o.name }))}
                 />
               </Form.Item>
             ) : null}
@@ -854,7 +865,7 @@ export function DataSourcesPage() {
         ) : null}
 
         <Row gutter={[24, 24]}>
-          <Col xs={24} xl={rbac ? 15 : 24}>
+          <Col xs={24} xl={rbac && isAdmin ? 15 : 24}>
             {rbac ? (
               <Space direction="vertical" size={16} style={{ width: '100%' }}>
                 <Select
@@ -932,7 +943,7 @@ export function DataSourcesPage() {
               />
             )}
           </Col>
-          {rbac ? (
+          {rbac && isAdmin ? (
             // Beside the table, as Admin → Users; below it on narrow screens.
             <Col xs={24} xl={9}>
               <Title level={5}>Organizations</Title>
