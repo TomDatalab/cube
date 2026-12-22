@@ -1,12 +1,19 @@
 //! HTTP routes that exist only with RBAC on.
 
+pub mod accounts;
 pub mod auth;
 pub mod connections;
+pub mod cube_models;
+pub mod folders;
+pub mod storage;
+pub mod groups;
 pub mod model;
+pub mod forms;
 pub mod objects;
 pub mod organizations;
 pub mod roles;
 pub mod rules;
+pub mod sql_queries;
 pub mod users;
 pub mod workspaces;
 
@@ -22,12 +29,23 @@ use crate::app::AppState;
 use crate::error::ApiError;
 use crate::rbac::identity::validate_user_id;
 use crate::rbac::store::{Search, StoreError, User};
-use crate::rbac::{unauthenticated, Rbac};
+use crate::rbac::{authz_error, unauthenticated, Rbac, RelationshipFilter};
 use crate::services::RequestContext;
 
 /// Routes reachable without a token (`POST /v1/auth/login`).
 pub fn public_routes(base: &str) -> Router<AppState> {
-    Router::new().route(&format!("{base}/v1/auth/login"), post(auth::login))
+    Router::new()
+        .route(&format!("{base}/v1/auth/login"), post(auth::login))
+        .route(&format!("{base}/v1/auth/options"), get(accounts::options))
+        .route(&format!("{base}/v1/auth/signup/start"), post(accounts::signup_start))
+        .route(&format!("{base}/v1/auth/signup/verify"), post(accounts::signup_verify))
+        .route(&format!("{base}/v1/auth/signup/complete"), post(accounts::signup_complete))
+        .route(&format!("{base}/v1/auth/password/forgot"), post(accounts::password_forgot))
+        .route(&format!("{base}/v1/auth/password/verify"), post(accounts::password_verify))
+        .route(&format!("{base}/v1/auth/password/reset"), post(accounts::password_reset))
+        .route(&format!("{base}/v1/auth/oauth/:provider/start"), get(accounts::oauth_start))
+        .route(&format!("{base}/v1/auth/oauth/:provider/callback"), get(accounts::oauth_callback))
+        .route(&format!("{base}/v1/auth/oauth/exchange"), post(accounts::oauth_exchange))
 }
 
 /// Routes behind the auth middleware.
@@ -37,16 +55,37 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             &format!("{base}/v1/auth/password"),
             put(auth::change_password),
         )
+        .route(&format!("{base}/v1/me/invitations"), get(accounts::my_invitations))
+        .route(
+            &format!("{base}/v1/invitations/:id/accept"),
+            post(accounts::accept_invitation),
+        )
+        .route(
+            &format!("{base}/v1/invitations/:id"),
+            axum::routing::delete(accounts::delete_invitation),
+        )
+        .route(
+            &format!("{base}/v1/workspaces/:id/invitations"),
+            get(accounts::workspace_invitations).post(accounts::invite),
+        )
+        .route(
+            &format!("{base}/v1/onboarding/organization"),
+            post(accounts::onboarding_organization),
+        )
         .route(
             &format!("{base}/v1/users"),
             get(users::list).post(users::create),
         )
-        .route(&format!("{base}/v1/users/:id"), patch(users::update))
+        .route(&format!("{base}/v1/users/:id"), patch(users::update).delete(users::delete))
         .route(
             &format!("{base}/v1/users/:id/password"),
             put(users::set_password),
         )
         .route(&format!("{base}/v1/users/:id/access"), get(users::access))
+        .route(
+            &format!("{base}/v1/users/:id/permissions"),
+            get(users::permissions),
+        )
         .route(
             &format!("{base}/v1/users/:id/attributes"),
             get(users::attributes).put(users::set_attributes),
@@ -138,9 +177,54 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             &format!("{base}/v1/rules/:id/members/:user"),
             put(rules::add_member).delete(rules::remove_member),
         )
+        .route(&format!("{base}/v1/groups"), get(groups::list_all))
+        .route(
+            &format!("{base}/v1/organizations/:id/groups"),
+            get(groups::of_organization).post(groups::create),
+        )
+        .route(
+            &format!("{base}/v1/groups/:id"),
+            get(groups::get).patch(groups::update).delete(groups::delete),
+        )
+        .route(&format!("{base}/v1/groups/:id/members"), get(groups::members))
+        .route(
+            &format!("{base}/v1/groups/:id/members/:user"),
+            put(groups::add_member).delete(groups::remove_member),
+        )
+        .route(&format!("{base}/v1/groups/:id/rules"), get(groups::rules))
+        .route(
+            &format!("{base}/v1/groups/:id/rules/:rule"),
+            put(groups::add_rule).delete(groups::remove_rule),
+        )
+        .route(
+            &format!("{base}/v1/sql-queries"),
+            get(sql_queries::list).post(sql_queries::create),
+        )
+        .route(
+            &format!("{base}/v1/sql-queries/:id"),
+            patch(sql_queries::update).delete(sql_queries::delete),
+        )
         .route(
             &format!("{base}/v1/workspaces/:id/objects"),
             get(objects::list).post(objects::create),
+        )
+        .route(
+            &format!("{base}/v1/workspaces/:id/folders"),
+            get(folders::list).post(folders::create),
+        )
+        .route(
+            &format!("{base}/v1/folders/:id"),
+            patch(folders::update).delete(folders::delete),
+        )
+        .route(&format!("{base}/v1/folders/:id/files"), get(storage::list))
+        .route(&format!("{base}/v1/storage/monitor"), get(storage::monitor))
+        .route(&format!("{base}/v1/storage/overview"), get(storage::overview))
+        .route(
+            &format!("{base}/v1/folders/:id/files/:name"),
+            get(storage::get)
+                .put(storage::put)
+                .patch(storage::update)
+                .delete(storage::delete),
         )
         .route(
             &format!("{base}/v1/organizations/:id/model"),
@@ -155,6 +239,36 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
         .route(
             &format!("{base}/v1/organizations/:id/model/generate"),
             post(model::org_generate),
+        )
+        .route(
+            &format!("{base}/v1/organizations/:id/cube-models"),
+            get(cube_models::list).post(cube_models::create),
+        )
+        .route(
+            &format!("{base}/v1/cube-models/:id"),
+            get(cube_models::get)
+                .put(cube_models::update)
+                .delete(cube_models::delete),
+        )
+        .route(
+            &format!("{base}/v1/cube-models/:id/lock"),
+            post(cube_models::lock).delete(cube_models::release_lock),
+        )
+        .route(
+            &format!("{base}/v1/cube-models/:id/lock/take"),
+            post(cube_models::take_lock),
+        )
+        .route(
+            &format!("{base}/v1/cube-models/:id/build"),
+            post(cube_models::build),
+        )
+        .route(
+            &format!("{base}/v1/cube-models/:id/create-tables"),
+            post(cube_models::create_tables),
+        )
+        .route(
+            &format!("{base}/v1/cube-models/:id/sql"),
+            post(cube_models::sql),
         )
         .route(
             &format!("{base}/v1/platform/model/generate"),
@@ -175,6 +289,7 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             put(model::move_file),
         )
         .route(&format!("{base}/v1/model/export"), get(model::export))
+        .route(&format!("{base}/v1/model/import"), post(model::import))
         .route(
             &format!("{base}/v1/model/sync/:connection/context"),
             get(model::sync_context),
@@ -188,6 +303,19 @@ pub fn authenticated_routes(base: &str) -> Router<AppState> {
             get(objects::get)
                 .put(objects::update)
                 .delete(objects::delete),
+        )
+        .route(
+            &format!("{base}/v1/objects/:id/folder"),
+            put(objects::move_to_folder),
+        )
+        .route(
+            &format!("{base}/v1/workspaces/:id/connections/:name/tables"),
+            get(forms::tables),
+        )
+        .route(&format!("{base}/v1/forms/:id/run"), post(forms::run))
+        .route(
+            &format!("{base}/v1/workspaces/:id/form-connections"),
+            get(forms::connections),
         )
 }
 
@@ -234,6 +362,17 @@ impl SearchParams {
     }
 }
 
+/// For `#[serde(default, deserialize_with = "present")]` on an
+/// `Option<Option<T>>` field: `None` when the field is absent, `Some(None)`
+/// for `null`.
+pub(crate) fn present<'de, D, T>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// The JSON body of a request, or 400.
 pub(crate) fn body<T>(request: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
     request
@@ -245,6 +384,7 @@ pub(crate) fn body<T>(request: Result<Json<T>, JsonRejection>) -> Result<T, ApiE
 pub(crate) fn store_error(error: StoreError, conflict: &str) -> ApiError {
     match error {
         StoreError::Conflict(_) => ApiError::new(StatusCode::CONFLICT, conflict),
+        StoreError::Invalid(m) => ApiError::bad_request(m),
         e => {
             tracing::error!("RBAC store failed: {e}");
             crate::rbac::unavailable()
@@ -262,6 +402,12 @@ pub(crate) fn caller<'a>(
     Ok((rbac, user))
 }
 
+/// The caller's username, what `created_by`/`updated_by` record; 401
+/// without an identity.
+pub(crate) fn actor(ctx: &RequestContext) -> Result<&str, ApiError> {
+    ctx.username.as_deref().ok_or_else(unauthenticated)
+}
+
 /// A resource id from the path. Anything that is not a UUID cannot exist: 404.
 pub(crate) fn resource_id(id: &str, kind: &str) -> Result<Uuid, ApiError> {
     id.parse()
@@ -277,16 +423,61 @@ pub(crate) fn resource_name(name: &str) -> Result<String, ApiError> {
     Ok(name.to_string())
 }
 
-/// A user to grant something to: 400 when the id is malformed or the user
-/// is disabled, 404 when unknown.
-pub(crate) async fn existing_user(rbac: &Rbac, id: &str) -> Result<User, ApiError> {
-    validate_user_id(id)?;
-    let user = rbac
-        .store
-        .user(id)
+/// The user a path segment or body field names, by UUID or by username
+/// (`Store::resolve_user`): 400 when the key is malformed, 404 when no user
+/// has it. Everything downstream takes the returned `User.id`.
+pub(crate) async fn named_user(rbac: &Rbac, key: &str) -> Result<User, ApiError> {
+    validate_user_id(key)?;
+    rbac.store
+        .resolve_user(key)
         .await
         .map_err(|e| store_error(e, "Conflict"))?
-        .ok_or_else(|| ApiError::not_found("User not found"))?;
+        .ok_or_else(user_not_found)
+}
+
+pub(crate) fn user_not_found() -> ApiError {
+    ApiError::not_found("User not found")
+}
+
+/// The SpiceDB subject id a member path names, to remove it from `kind`
+/// `id` by one of `relations`. The key itself when that resource relates a
+/// subject with exactly this id: a subject left without a user row (an
+/// orphan) is removed, even when a live user has since taken its name.
+/// Otherwise the user's UUID ([`named_user`]), or the key when no user has
+/// it. 400 when the key is malformed.
+pub(crate) async fn member_subject(
+    rbac: &Rbac,
+    key: &str,
+    kind: &'static str,
+    id: String,
+    relations: &[&str],
+) -> Result<String, ApiError> {
+    validate_user_id(key)?;
+    let literal = rbac
+        .authz
+        .read(&RelationshipFilter {
+            kind,
+            id: Some(id),
+            relation: None,
+            subject: Some(organizations::user_ref(key)),
+        })
+        .await
+        .map_err(authz_error)?;
+    if literal.iter().any(|r| relations.contains(&r.relation)) {
+        return Ok(key.to_string());
+    }
+    Ok(rbac
+        .store
+        .resolve_user(key)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?
+        .map_or_else(|| key.to_string(), |user| user.id))
+}
+
+/// A user to grant something to ([`named_user`]): also 400 when the user
+/// is disabled.
+pub(crate) async fn existing_user(rbac: &Rbac, key: &str) -> Result<User, ApiError> {
+    let user = named_user(rbac, key).await?;
     if user.disabled {
         return Err(ApiError::bad_request("User is disabled"));
     }

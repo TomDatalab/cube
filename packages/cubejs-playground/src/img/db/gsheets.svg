@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A spreadsheet document with a folded corner. -->
+  <path d="M11 4H30L39 13V42C39 43.1 38.1 44 37 44H11C9.9 44 9 43.1 9 42V6C9 4.9 9.9 4 11 4Z" fill="#0F9D58"/>
+  <path d="M30 4V13H39" fill="#87CEAC"/>
+  <rect x="15" y="21" width="18" height="15" rx="1" fill="#FFFFFF"/>
+  <path d="M15 26H33M15 31H33M22 21V36" stroke="#0F9D58" stroke-width="1.6"/>
+</svg>

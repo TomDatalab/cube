@@ -4,8 +4,10 @@ import { authHeaders, onUnauthorized } from '../../shared/auth';
 // The RBAC management API (`/v1/users`, `/v1/organizations`, ...). These
 // routes are not scoped to a workspace, so no `X-Cube-Workspace` goes out.
 
+// `id` is the UUID every call names the user by; `username` is what people see.
 export type User = {
   id: string;
+  username: string;
   name: string | null;
   email: string | null;
   disabled: boolean;
@@ -42,11 +44,20 @@ export type TrackedConnection = { name: string; organizationId: string; origin: 
 export const ROLES = ['owner', 'editor', 'viewer'] as const;
 export type Role = typeof ROLES[number];
 
-export type Member = { user: string; role: Role };
+// `user` is the user's id; `username` is null for a subject that no longer
+// has a user (show `user` then).
+export type Member = { user: string; username: string | null; role: Role };
+export type RuleMember = { user: string; username: string | null };
+// Someone asked by e-mail to join a workspace, who has not accepted yet.
+export type PendingInvitation = { id: string; email: string; role: Role; createdAt: string };
+
+// What to show for a member.
+export const memberName = (m: { user: string; username: string | null }) => m.username ?? m.user;
 
 // The workspace permissions an organization's role can grant, in order.
 export const PERMISSIONS = [
-  'view', 'query', 'read_objects', 'write_objects', 'execute', 'manage',
+  'view', 'query', 'read_objects', 'write_objects', 'write_data', 'sql_write', 'read_files', 'write_files',
+  'execute', 'manage',
 ] as const;
 export type Permission = typeof PERMISSIONS[number];
 
@@ -55,18 +66,27 @@ export const PERMISSION_LABELS: Record<Permission, string> = {
   query: 'Query data',
   read_objects: 'Read objects',
   write_objects: 'Write objects',
-  execute: 'Execute',
+  write_data: 'Write data (forms)',
+  sql_write: 'Write with SQL (SQL Runner: INSERT, UPDATE, DELETE, DROP...)',
+  read_files: 'Read files (storage)',
+  write_files: 'Write files (storage)',
+  execute: 'Execute (run pipelines)',
   manage: 'Manage (members, rules, the workspace)',
 };
 
-// What a permission implies, as the server adds it: `manage` implies all,
-// `write_objects` implies `read_objects`, any implies `view`.
+// What a permission implies, as the server adds it: `manage` implies all but
+// `sql_write` (granted only on its own; it implies `query`),
+// `write_objects` implies `read_objects`, `write_files` implies `read_files`,
+// any implies `view`.
 export function withImplied(chosen: readonly string[]): Permission[] {
   const has = (p: string) => chosen.includes(p);
   const manage = has('manage');
   return PERMISSIONS.filter((p) => {
     if (p === 'view') return chosen.length > 0;
     if (p === 'read_objects') return manage || has('read_objects') || has('write_objects');
+    if (p === 'read_files') return manage || has('read_files') || has('write_files');
+    if (p === 'query') return manage || has('query') || has('sql_write');
+    if (p === 'sql_write') return has('sql_write');
     return manage || has(p);
   });
 }
@@ -126,9 +146,12 @@ export function restrictionSummary(r: Restrictions): string {
   return parts.join(' · ');
 }
 
-// A role an organization defines, with how many rules use it.
+// A role an organization defines, with how many rules use it. Every
+// organization has three default roles, `builtin` "owner", "editor" and
+// "viewer" (whatever their names now are); the others have `builtin` null.
 export type OrgRole = {
   id: string;
+  builtin: Role | null;
   organizationId: string;
   name: string;
   permissions: Permission[];
@@ -150,8 +173,27 @@ export type Rule = {
   permissions: Permission[];
   workspaceId: string;
   workspaceName: string;
+  // A rule on a folder of the workspace grants there only (null: the whole workspace).
+  folderId?: string | null;
+  folderName?: string | null;
   organizationId: string;
   organizationName: string;
+  createdAt: string;
+  createdBy: string | null;
+};
+
+// A folder of a workspace's objects, as the rules form picks it.
+export type FolderChoice = { id: string; name: string; parentId: string | null };
+
+// A group of users of an organization. Placed in rules of that organization,
+// its members are members of them. `members` and `rules` are counts.
+export type Group = {
+  id: string;
+  organizationId: string;
+  organizationName: string;
+  name: string;
+  members: number;
+  rules: number;
   createdAt: string;
   createdBy: string | null;
 };
@@ -163,6 +205,8 @@ export type RulePatch = {
   description?: string;
   type?: string;
   workspaceId?: string;
+  // A folder of the rule's workspace; null puts the rule back on the whole workspace.
+  folderId?: string | null;
 } & Partial<{ role: Role; roleId: string }>;
 
 // A connection of an organization, with the workspaces it is released to.
@@ -264,13 +308,47 @@ export function adminApi(basePath: string) {
       page: number;
     }): Promise<Page<Rule>> => search('rules', 'rules', opts),
 
+    searchGroups: (opts: {
+      q: string;
+      organizationId?: string | null;
+      page: number;
+    }): Promise<Page<Group>> => search('groups', 'groups', opts),
+    createGroup: (org: string, name: string): Promise<Group> => call(
+      'POST', `/v1/organizations/${id(org)}/groups`, { name }
+    ),
+    renameGroup: (group: string, name: string): Promise<Group> => call(
+      'PATCH', `/v1/groups/${id(group)}`, { name }
+    ),
+    deleteGroup: (group: string) => call('DELETE', `/v1/groups/${id(group)}`),
+    groupMembers: async (group: string): Promise<RuleMember[]> => (
+      await call('GET', `/v1/groups/${id(group)}/members`)
+    ).members.map((m: RuleMember) => ({ user: m.user, username: m.username ?? null })),
+    addGroupMember: (group: string, user: string) => call(
+      'PUT', `/v1/groups/${id(group)}/members/${id(user)}`
+    ),
+    removeGroupMember: (group: string, user: string) => call(
+      'DELETE', `/v1/groups/${id(group)}/members/${id(user)}`
+    ),
+    groupRules: async (group: string): Promise<Rule[]> => (
+      await call('GET', `/v1/groups/${id(group)}/rules`)
+    ).rules,
+    addGroupRule: (group: string, rule: string) => call(
+      'PUT', `/v1/groups/${id(group)}/rules/${id(rule)}`
+    ),
+    removeGroupRule: (group: string, rule: string) => call(
+      'DELETE', `/v1/groups/${id(group)}/rules/${id(rule)}`
+    ),
+
     users: async (): Promise<User[]> => (await call('GET', '/v1/users')).users,
-    createUser: (user: { id: string; name?: string; email?: string; password: string }) => call(
+    createUser: (user: { username: string; name?: string; email?: string; password: string }) => call(
       'POST', '/v1/users', user
     ),
-    updateUser: (user: string, patch: { name?: string; email?: string; disabled?: boolean }) => call(
+    updateUser: (user: string, patch: { username?: string; name?: string; email?: string; disabled?: boolean }) => call(
       'PATCH', `/v1/users/${id(user)}`, patch
     ),
+    // With every access the user has; the server refuses oneself and the
+    // only owner of an organization.
+    deleteUser: (user: string) => call('DELETE', `/v1/users/${id(user)}`),
     userAttributes: async (user: string): Promise<Attributes> => (
       await call('GET', `/v1/users/${id(user)}/attributes`)
     ).attributes,
@@ -319,11 +397,19 @@ export function adminApi(basePath: string) {
     removeMember: (ws: string, user: string) => call(
       'DELETE', `/v1/workspaces/${id(ws)}/members/${id(user)}`
     ),
+    invitations: async (ws: string): Promise<PendingInvitation[]> => (
+      await call('GET', `/v1/workspaces/${id(ws)}/invitations`)
+    ).invitations,
+    invite: (ws: string, email: string, role: Role) => call(
+      'POST', `/v1/workspaces/${id(ws)}/invitations`, { email, role }
+    ),
+    withdrawInvitation: (invitation: string) => call('DELETE', `/v1/invitations/${id(invitation)}`),
 
     rulesOf: async (ws: string): Promise<Rule[]> => (
       await call('GET', `/v1/workspaces/${id(ws)}/rules`)
     ).rules,
-    createRule: (ws: string, rule: { description: string; type: string } & RuleGrant): Promise<Rule> => call(
+    // With `folderId`, the rule grants in that folder of the workspace only.
+    createRule: (ws: string, rule: { description: string; type: string; folderId?: string } & RuleGrant): Promise<Rule> => call(
       'POST', `/v1/workspaces/${id(ws)}/rules`, rule
     ),
     // `workspaceId` moves the rule, with its members, to that workspace.
@@ -331,9 +417,13 @@ export function adminApi(basePath: string) {
       'PATCH', `/v1/rules/${id(rule)}`, patch
     ),
     deleteRule: (rule: string) => call('DELETE', `/v1/rules/${id(rule)}`),
-    ruleMembers: async (rule: string): Promise<string[]> => (
+    // The workspace's folders the caller reads.
+    folders: async (ws: string): Promise<FolderChoice[]> => (
+      (await call('GET', `/v1/workspaces/${id(ws)}/folders`)).folders || []
+    ).map((f: any) => ({ id: String(f.id), name: String(f.name), parentId: f.parentId ? String(f.parentId) : null })),
+    ruleMembers: async (rule: string): Promise<RuleMember[]> => (
       await call('GET', `/v1/rules/${id(rule)}/members`)
-    ).members.map((m: { user: string }) => m.user),
+    ).members.map((m: RuleMember) => ({ user: m.user, username: m.username ?? null })),
     addRuleMember: (rule: string, user: string) => call(
       'PUT', `/v1/rules/${id(rule)}/members/${id(user)}`
     ),
@@ -370,6 +460,10 @@ export function adminApi(basePath: string) {
     dataSources: async (): Promise<DataSource[]> => (
       (await call('GET', '/v1/data-sources')).dataSources || []
     ).map((ds) => ({ name: ds.name, type: ds.type ?? null })),
+    // The names of the connections released to a workspace.
+    releasedConnections: async (ws: string): Promise<string[]> => (
+      (await call('GET', `/v1/workspaces/${id(ws)}/connections`)).connections || []
+    ).map((c: { name: string }) => c.name),
     // Every connection that belongs to an organization.
     trackedConnections: async (): Promise<TrackedConnection[]> => (
       await call('GET', '/v1/connections')

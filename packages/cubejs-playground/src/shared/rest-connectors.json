@@ -1,0 +1,6489 @@
+[
+ {
+  "id": "hubspot",
+  "title": "HubSpot",
+  "category": "business",
+  "color": "#FF7A59",
+  "mono": "HS",
+  "docs": "CRM objects, owners, pipelines and marketing assets through a <b>private app</b> access token (Settings → Integrations → Private apps) with the read scopes of what you want to see.",
+  "base": "https://api.hubapi.com",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Private app access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "contacts",
+    "path": "/crm/v3/objects/contacts",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "companies",
+    "path": "/crm/v3/objects/companies",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "deals",
+    "path": "/crm/v3/objects/deals",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "tickets",
+    "path": "/crm/v3/objects/tickets",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "products",
+    "path": "/crm/v3/objects/products",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "line_items",
+    "path": "/crm/v3/objects/line_items",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "quotes",
+    "path": "/crm/v3/objects/quotes",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "calls",
+    "path": "/crm/v3/objects/calls",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "emails",
+    "path": "/crm/v3/objects/emails",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "meetings",
+    "path": "/crm/v3/objects/meetings",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "notes",
+    "path": "/crm/v3/objects/notes",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "tasks",
+    "path": "/crm/v3/objects/tasks",
+    "query": {
+     "limit": "100",
+     "archived": "false"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "owners",
+    "path": "/crm/v3/owners",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "deal_pipelines",
+    "path": "/crm/v3/pipelines/deals",
+    "records": "/results"
+   },
+   {
+    "name": "ticket_pipelines",
+    "path": "/crm/v3/pipelines/tickets",
+    "records": "/results"
+   },
+   {
+    "name": "campaigns",
+    "path": "/marketing/v3/campaigns",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   },
+   {
+    "name": "forms",
+    "path": "/marketing/v3/forms",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/paging/next/after"
+    }
+   }
+  ]
+ },
+ {
+  "id": "dynamics365",
+  "title": "Microsoft Dynamics 365",
+  "category": "business",
+  "color": "#002050",
+  "mono": "DY",
+  "docs": "Dataverse tables (Dynamics 365 Sales, Customer Service, Field Service...) through the Dataverse Web API, read directly (no Azure Synapse Link). An app registration with client secret, added as an <b>application user</b> of the environment with a read role.",
+  "base": "${url}/api/data/v9.2",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://login.microsoftonline.com/${tenant_id}/oauth2/v2.0/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "scope": "${url}/.default"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "Environment URL (https://org.crm.dynamics.com)"
+   },
+   {
+    "key": "tenant_id",
+    "title": "Directory (tenant) ID"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "entities",
+    "title": "Entity sets, comma-separated",
+    "default": "accounts,contacts,leads,opportunities,incidents,systemusers"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "/${item}",
+    "items": "entities",
+    "records": "/value",
+    "headers": {
+     "Prefer": "odata.maxpagesize=5000"
+    },
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   }
+  ]
+ },
+ {
+  "id": "workday_hcm",
+  "title": "Workday HCM",
+  "category": "business",
+  "color": "#0875E1",
+  "mono": "WD",
+  "docs": "Workers, jobs and organizations through Workday's REST API (an <b>API client for integrations</b> with a refresh token; the REST endpoints must be enabled for the tenant).",
+  "base": "https://${host}/ccx/api",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://${host}/ccx/oauth2/${tenant}/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}"
+  },
+  "settings": [
+   {
+    "key": "host",
+    "title": "Workday host (wd2-impl-services1.workday.com)"
+   },
+   {
+    "key": "tenant",
+    "title": "Tenant"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "workers",
+    "path": "/staffing/v6/${tenant}/workers",
+    "records": "/data",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "jobs",
+    "path": "/staffing/v6/${tenant}/jobs",
+    "records": "/data",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "supervisory_organizations",
+    "path": "/staffing/v6/${tenant}/supervisoryOrganizations",
+    "records": "/data",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "job_profiles",
+    "path": "/staffing/v6/${tenant}/jobProfiles",
+    "records": "/data",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit"
+    }
+   }
+  ]
+ },
+ {
+  "id": "workday_reports",
+  "title": "Workday Reports",
+  "category": "business",
+  "color": "#0875E1",
+  "mono": "WR",
+  "docs": "Custom reports shared as web services (<b>Reports-as-a-Service</b>): each report URL a table. The user is an integration system user (<code>user@tenant</code>).",
+  "base": "",
+  "auth": {
+   "kind": "basic",
+   "user": "${user}",
+   "password": "${password}"
+  },
+  "settings": [
+   {
+    "key": "user",
+    "title": "Integration user (user@tenant)"
+   },
+   {
+    "key": "password",
+    "title": "Password",
+    "secret": true
+   },
+   {
+    "key": "report_urls",
+    "title": "Report URLs, comma-separated (…/ccx/service/customreport2/tenant/owner/Report)"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "${item}",
+    "items": "report_urls",
+    "query": {
+     "format": "json"
+    },
+    "records": "/Report_Entry"
+   }
+  ]
+ },
+ {
+  "id": "workday_activity",
+  "title": "Workday Activity Logging",
+  "category": "security",
+  "color": "#0875E1",
+  "mono": "WA",
+  "docs": "User activity events of the tenant (Privacy API <code>activityLogging</code>), the last days only.",
+  "base": "https://${host}/ccx/api/privacy/v1/${tenant}",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://${host}/ccx/oauth2/${tenant}/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}"
+  },
+  "settings": [
+   {
+    "key": "host",
+    "title": "Workday host (wd2-impl-services1.workday.com)"
+   },
+   {
+    "key": "tenant",
+    "title": "Tenant"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "activity_logs",
+    "path": "/activityLogging",
+    "query": {
+     "from": "${since}",
+     "to": "${now}"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 1000,
+     "size_param": "limit"
+    }
+   }
+  ]
+ },
+ {
+  "id": "quickbooks",
+  "title": "QuickBooks Online",
+  "category": "business",
+  "color": "#2CA01C",
+  "mono": "QB",
+  "docs": "Accounting entities of one company through the QuickBooks Online API (OAuth 2.0 refresh token; Intuit rotates it and the newest is kept by the server).",
+  "base": "https://quickbooks.api.intuit.com/v3/company/${realm_id}",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}",
+   "basic": true
+  },
+  "settings": [
+   {
+    "key": "realm_id",
+    "title": "Company ID (realm ID)"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   },
+   {
+    "key": "entities",
+    "title": "Entities, comma-separated",
+    "default": "Customer,Invoice,Bill,Payment,Account,Vendor,Item,Estimate,BillPayment,Purchase,JournalEntry"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "/query",
+    "items": "entities",
+    "query": {
+     "query": "select * from ${item} startposition ${offset} maxresults 1000",
+     "minorversion": "75"
+    },
+    "headers": {
+     "Accept": "application/json"
+    },
+    "records": "/QueryResponse/${item}",
+    "pagination": {
+     "kind": "offset",
+     "param": "",
+     "start": 1,
+     "size": 1000
+    }
+   }
+  ]
+ },
+ {
+  "id": "xero",
+  "title": "Xero",
+  "category": "business",
+  "color": "#13B5EA",
+  "mono": "XE",
+  "docs": "Accounting data of one Xero organisation (OAuth 2.0 refresh token, rotated and kept by the server; the tenant id is the organisation's connection id).",
+  "base": "https://api.xero.com/api.xro/2.0",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://identity.xero.com/connect/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}",
+   "basic": true
+  },
+  "settings": [
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   },
+   {
+    "key": "tenant_id",
+    "title": "Xero tenant ID"
+   }
+  ],
+  "tables": [
+   {
+    "name": "invoices",
+    "path": "/Invoices",
+    "records": "/Invoices",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "payments",
+    "path": "/Payments",
+    "records": "/Payments",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "contacts",
+    "path": "/Contacts",
+    "records": "/Contacts",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "banktransactions",
+    "path": "/BankTransactions",
+    "records": "/BankTransactions",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "creditnotes",
+    "path": "/CreditNotes",
+    "records": "/CreditNotes",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "accounts",
+    "path": "/Accounts",
+    "records": "/Accounts"
+   },
+   {
+    "name": "items",
+    "path": "/Items",
+    "records": "/Items"
+   }
+  ],
+  "headers": {
+   "xero-tenant-id": "${tenant_id}",
+   "Accept": "application/json"
+  }
+ },
+ {
+  "id": "zoho_books",
+  "title": "Zoho Books",
+  "category": "business",
+  "color": "#E42527",
+  "mono": "ZB",
+  "docs": "Invoices, bills, contacts and bank data of one organization (Zoho OAuth refresh token; the data centre is the domain ending: com, eu, in, com.au...).",
+  "base": "https://www.zohoapis.${dc}/books/v3",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://accounts.zoho.${dc}/oauth/v2/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}",
+   "header": "Zoho-oauthtoken ${token}"
+  },
+  "settings": [
+   {
+    "key": "dc",
+    "title": "Data centre (com, eu, in, com.au, jp)",
+    "default": "com"
+   },
+   {
+    "key": "organization_id",
+    "title": "Organization ID"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "invoices",
+    "path": "/invoices",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/invoices",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "bills",
+    "path": "/bills",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/bills",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "contacts",
+    "path": "/contacts",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/contacts",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "customerpayments",
+    "path": "/customerpayments",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/customerpayments",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "vendorpayments",
+    "path": "/vendorpayments",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/vendorpayments",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "items",
+    "path": "/items",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "bankaccounts",
+    "path": "/bankaccounts",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/bankaccounts",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "banktransactions",
+    "path": "/banktransactions",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/banktransactions",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   },
+   {
+    "name": "chartofaccounts",
+    "path": "/chartofaccounts",
+    "query": {
+     "organization_id": "${organization_id}"
+    },
+    "records": "/chartofaccounts",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/page_context/has_more_page"
+    }
+   }
+  ]
+ },
+ {
+  "id": "zoho_crm",
+  "title": "Zoho CRM",
+  "category": "business",
+  "color": "#E42527",
+  "mono": "ZC",
+  "docs": "Records of the CRM modules you list (Zoho OAuth refresh token with <code>ZohoCRM.modules.READ</code> and <code>ZohoCRM.settings.READ</code>).",
+  "base": "https://www.zohoapis.${dc}/crm/v2.1",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://accounts.zoho.${dc}/oauth/v2/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}",
+   "header": "Zoho-oauthtoken ${token}"
+  },
+  "settings": [
+   {
+    "key": "dc",
+    "title": "Data centre (com, eu, in, com.au, jp)",
+    "default": "com"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   },
+   {
+    "key": "modules",
+    "title": "Modules, comma-separated",
+    "default": "Leads,Contacts,Accounts,Deals,Tasks,Calls,Meetings"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "/${item}",
+    "items": "modules",
+    "records": "/data",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page",
+     "more": "/info/more_records"
+    }
+   },
+   {
+    "name": "modules",
+    "path": "/settings/modules",
+    "records": "/modules"
+   }
+  ]
+ },
+ {
+  "id": "servicenow",
+  "title": "ServiceNow",
+  "category": "business",
+  "color": "#62D84E",
+  "mono": "SN",
+  "docs": "Records of the tables you list through the Table API (a user with read roles on them).",
+  "base": "https://${instance}.service-now.com/api/now",
+  "auth": {
+   "kind": "basic",
+   "user": "${user}",
+   "password": "${password}"
+  },
+  "settings": [
+   {
+    "key": "instance",
+    "title": "Instance (acme for acme.service-now.com)"
+   },
+   {
+    "key": "user",
+    "title": "User"
+   },
+   {
+    "key": "password",
+    "title": "Password",
+    "secret": true
+   },
+   {
+    "key": "tables",
+    "title": "Tables, comma-separated",
+    "default": "incident,problem,change_request,sc_request,sc_req_item,sys_user,sys_user_group,cmdb_ci"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "/table/${item}",
+    "items": "tables",
+    "query": {
+     "sysparm_exclude_reference_link": "true"
+    },
+    "records": "/result",
+    "pagination": {
+     "kind": "offset",
+     "param": "sysparm_offset",
+     "start": 0,
+     "size": 1000,
+     "size_param": "sysparm_limit"
+    }
+   }
+  ]
+ },
+ {
+  "id": "zendesk",
+  "title": "Zendesk Support",
+  "category": "business",
+  "color": "#03363D",
+  "mono": "ZD",
+  "docs": "Tickets (incremental export of the window), users, organizations and groups. An agent's e-mail and an API token.",
+  "base": "https://${subdomain}.zendesk.com/api/v2",
+  "auth": {
+   "kind": "basic",
+   "user": "${email}/token",
+   "password": "${token}"
+  },
+  "settings": [
+   {
+    "key": "subdomain",
+    "title": "Subdomain (acme for acme.zendesk.com)"
+   },
+   {
+    "key": "email",
+    "title": "Agent e-mail"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "tickets",
+    "path": "/incremental/tickets/cursor.json",
+    "query": {
+     "start_time": "${since_epoch}"
+    },
+    "records": "/tickets",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/after_url"
+    }
+   },
+   {
+    "name": "ticket_events",
+    "path": "/incremental/ticket_events.json",
+    "query": {
+     "start_time": "${since_epoch}"
+    },
+    "records": "/ticket_events",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/next_page"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/users.json",
+    "query": {
+     "page[size]": "100"
+    },
+    "records": "/users",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "organizations",
+    "path": "/organizations.json",
+    "query": {
+     "page[size]": "100"
+    },
+    "records": "/organizations",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "groups",
+    "path": "/groups.json",
+    "query": {
+     "page[size]": "100"
+    },
+    "records": "/groups",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "ticket_fields",
+    "path": "/ticket_fields.json",
+    "records": "/ticket_fields"
+   }
+  ]
+ },
+ {
+  "id": "veeva_vault",
+  "title": "Veeva Vault",
+  "category": "business",
+  "color": "#F37021",
+  "mono": "VV",
+  "docs": "Vault objects through VQL (<code>SELECT FIELDS(ALL)</code>) and the audit trails of the window. A Vault user's name and password (a session is opened).",
+  "base": "https://${vault}/api/v24.1",
+  "auth": {
+   "kind": "session",
+   "url": "https://${vault}/api/v24.1/auth",
+   "form": {
+    "username": "${user}",
+    "password": "${password}"
+   },
+   "token": "/sessionId",
+   "header": "Authorization",
+   "value": "${token}",
+   "minutes": 15
+  },
+  "settings": [
+   {
+    "key": "vault",
+    "title": "Vault host (acme.veevavault.com)"
+   },
+   {
+    "key": "user",
+    "title": "User name"
+   },
+   {
+    "key": "password",
+    "title": "Password",
+    "secret": true
+   },
+   {
+    "key": "objects",
+    "title": "Objects, comma-separated",
+    "default": "user__sys,product__v,country__v"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "/query",
+    "items": "objects",
+    "method": "post",
+    "form": {
+     "q": "SELECT FIELDS(ALL) FROM ${item}"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/responseDetails/next_page"
+    }
+   },
+   {
+    "name": "login_audit_trail",
+    "path": "/audittrail/login_audit_trail",
+    "query": {
+     "start_date": "${since}",
+     "end_date": "${now}",
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/responseDetails/next_page"
+    }
+   },
+   {
+    "name": "document_audit_trail",
+    "path": "/audittrail/document_audit_trail",
+    "query": {
+     "start_date": "${since}",
+     "end_date": "${now}",
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/responseDetails/next_page"
+    }
+   },
+   {
+    "name": "object_audit_trail",
+    "path": "/audittrail/object_audit_trail",
+    "query": {
+     "start_date": "${since}",
+     "end_date": "${now}",
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/responseDetails/next_page"
+    }
+   },
+   {
+    "name": "system_audit_trail",
+    "path": "/audittrail/system_audit_trail",
+    "query": {
+     "start_date": "${since}",
+     "end_date": "${now}",
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/responseDetails/next_page"
+    }
+   }
+  ]
+ },
+ {
+  "id": "anaplan",
+  "title": "Anaplan",
+  "category": "business",
+  "color": "#0D1C3D",
+  "mono": "AN",
+  "docs": "Users, workspaces, models and the audit trail events of the window. An Anaplan user (basic authentication opens a token).",
+  "base": "https://api.anaplan.com/2/0",
+  "auth": {
+   "kind": "session",
+   "url": "https://auth.anaplan.com/token/authenticate",
+   "basic_user": "${user}",
+   "basic_password": "${password}",
+   "token": "/tokenInfo/tokenValue",
+   "header": "Authorization",
+   "value": "AnaplanAuthToken ${token}",
+   "minutes": 30
+  },
+  "settings": [
+   {
+    "key": "user",
+    "title": "User (e-mail)"
+   },
+   {
+    "key": "password",
+    "title": "Password",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "users",
+    "path": "/users",
+    "records": "/users",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 1000,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "workspaces",
+    "path": "/workspaces",
+    "records": "/workspaces",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 1000,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "models",
+    "path": "/models",
+    "records": "/models",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 1000,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "audit_events",
+    "path": "https://audit.anaplan.com/audit/api/1/events",
+    "query": {
+     "type": "all",
+     "dateFrom": "${since_ms}",
+     "dateTo": "${now_ms}"
+    },
+    "records": "/response",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 10000,
+     "size_param": "limit"
+    }
+   }
+  ]
+ },
+ {
+  "id": "workiva",
+  "title": "Workiva",
+  "category": "business",
+  "color": "#0F2B4A",
+  "mono": "WK",
+  "docs": "Organization users, roles and activities through the Workiva Platform API (an OAuth 2.0 client of the organization).",
+  "base": "https://api.app.wdesk.com",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://api.app.wdesk.com/oauth2/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}"
+  },
+  "settings": [
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "organization_id",
+    "title": "Organization ID"
+   }
+  ],
+  "tables": [
+   {
+    "name": "users",
+    "path": "/admin/v1/organizations/${organization_id}/users",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@nextLink"
+    }
+   },
+   {
+    "name": "roles",
+    "path": "/admin/v1/organizations/${organization_id}/roles",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@nextLink"
+    }
+   },
+   {
+    "name": "activities",
+    "path": "/admin/v1/organizations/${organization_id}/activities",
+    "query": {
+     "$filter": "occurredAt ge ${since}"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@nextLink"
+    }
+   }
+  ]
+ },
+ {
+  "id": "zip",
+  "title": "Zip",
+  "category": "business",
+  "color": "#111111",
+  "mono": "ZP",
+  "docs": "Requests, purchase orders, invoices and vendors of Zip's procurement API (an API key).",
+  "base": "https://api.ziphq.com",
+  "auth": {
+   "kind": "header",
+   "name": "Zip-Api-Key",
+   "value": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "requests",
+    "path": "/requests",
+    "records": "/list",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100,
+     "size_param": "page_size"
+    }
+   },
+   {
+    "name": "purchase_orders",
+    "path": "/purchase_orders",
+    "records": "/list",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100,
+     "size_param": "page_size"
+    }
+   },
+   {
+    "name": "invoices",
+    "path": "/invoices",
+    "records": "/list",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100,
+     "size_param": "page_size"
+    }
+   },
+   {
+    "name": "vendors",
+    "path": "/vendors",
+    "records": "/list",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100,
+     "size_param": "page_size"
+    }
+   }
+  ]
+ },
+ {
+  "id": "shopify",
+  "title": "Shopify",
+  "category": "business",
+  "color": "#95BF47",
+  "mono": "SH",
+  "docs": "Products, orders, customers, inventory and discounts of a store through the Admin REST API (a custom app's Admin API access token).",
+  "base": "https://${shop}.myshopify.com/admin/api/2025-01",
+  "auth": {
+   "kind": "header",
+   "name": "X-Shopify-Access-Token",
+   "value": "${token}"
+  },
+  "settings": [
+   {
+    "key": "shop",
+    "title": "Store (acme for acme.myshopify.com)"
+   },
+   {
+    "key": "token",
+    "title": "Admin API access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "products",
+    "path": "/products.json",
+    "query": {
+     "limit": "250"
+    },
+    "records": "/products",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "orders",
+    "path": "/orders.json",
+    "query": {
+     "status": "any",
+     "limit": "250",
+     "updated_at_min": "${since}"
+    },
+    "records": "/orders",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "customers",
+    "path": "/customers.json",
+    "query": {
+     "limit": "250"
+    },
+    "records": "/customers",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "locations",
+    "path": "/locations.json",
+    "records": "/locations"
+   },
+   {
+    "name": "inventory_levels",
+    "path": "/inventory_levels.json",
+    "query": {
+     "location_ids": "${each}",
+     "limit": "250"
+    },
+    "each": {
+     "table": "locations",
+     "field": "/id"
+    },
+    "records": "/inventory_levels",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "price_rules",
+    "path": "/price_rules.json",
+    "query": {
+     "limit": "250"
+    },
+    "records": "/price_rules",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "custom_collections",
+    "path": "/custom_collections.json",
+    "query": {
+     "limit": "250"
+    },
+    "records": "/custom_collections",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "fulfillments",
+    "path": "/orders/${each}/fulfillments.json",
+    "each": {
+     "table": "orders",
+     "field": "/id"
+    },
+    "records": "/fulfillments"
+   }
+  ]
+ },
+ {
+  "id": "adobe_commerce",
+  "title": "Adobe Commerce",
+  "category": "business",
+  "color": "#EB1000",
+  "mono": "AC",
+  "docs": "Products, customers, orders, invoices, categories and stores of an Adobe Commerce (Magento) store through its REST API (an integration's access token).",
+  "base": "${url}/rest/V1",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "Store URL (https://shop.example.com)"
+   },
+   {
+    "key": "token",
+    "title": "Integration access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "products",
+    "path": "/products",
+    "query": {
+     "searchCriteria[pageSize]": "100"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "searchCriteria[currentPage]",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "customers",
+    "path": "/customers/search",
+    "query": {
+     "searchCriteria[pageSize]": "100"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "searchCriteria[currentPage]",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "orders",
+    "path": "/orders",
+    "query": {
+     "searchCriteria[pageSize]": "100"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "searchCriteria[currentPage]",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "invoices",
+    "path": "/invoices",
+    "query": {
+     "searchCriteria[pageSize]": "100"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "searchCriteria[currentPage]",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "tax_rates",
+    "path": "/taxRates/search",
+    "query": {
+     "searchCriteria[pageSize]": "100"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "searchCriteria[currentPage]",
+     "start": 1,
+     "size": 100
+    }
+   },
+   {
+    "name": "categories",
+    "path": "/categories/list",
+    "query": {
+     "searchCriteria[pageSize]": "1000"
+    },
+    "records": "/items"
+   },
+   {
+    "name": "store_views",
+    "path": "/store/storeViews",
+    "records": ""
+   },
+   {
+    "name": "stock_items",
+    "path": "/stockItems/lowStock",
+    "query": {
+     "scopeId": "0",
+     "qty": "1000000",
+     "pageSize": "1000"
+    },
+    "records": "/items"
+   }
+  ]
+ },
+ {
+  "id": "paypal",
+  "title": "PayPal",
+  "category": "business",
+  "color": "#003087",
+  "mono": "PP",
+  "docs": "Transactions (the window, 31 days at most), balances, invoices and disputes (a REST app's client ID and secret).",
+  "base": "${url}",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "${url}/v1/oauth2/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "basic": true
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "API URL (sandbox: https://api-m.sandbox.paypal.com)",
+    "default": "https://api-m.paypal.com"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "transactions",
+    "path": "/v1/reporting/transactions",
+    "query": {
+     "start_date": "${since}",
+     "end_date": "${now}",
+     "fields": "all"
+    },
+    "records": "/transaction_details",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 500,
+     "size_param": "page_size"
+    }
+   },
+   {
+    "name": "balances",
+    "path": "/v1/reporting/balances",
+    "records": "/balances"
+   },
+   {
+    "name": "invoices",
+    "path": "/v2/invoicing/invoices",
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100,
+     "size_param": "page_size"
+    }
+   },
+   {
+    "name": "disputes",
+    "path": "/v1/customer/disputes",
+    "query": {
+     "page_size": "50"
+    },
+    "records": "/items"
+   }
+  ]
+ },
+ {
+  "id": "square",
+  "title": "Square",
+  "category": "business",
+  "color": "#3E4348",
+  "mono": "SQ",
+  "docs": "Payments, orders, customers, catalog, inventory and refunds (an access token).",
+  "base": "https://connect.squareup.com/v2",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "payments",
+    "path": "/payments",
+    "query": {
+     "begin_time": "${since}"
+    },
+    "records": "/payments",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/cursor"
+    }
+   },
+   {
+    "name": "refunds",
+    "path": "/refunds",
+    "query": {
+     "begin_time": "${since}"
+    },
+    "records": "/refunds",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/cursor"
+    }
+   },
+   {
+    "name": "customers",
+    "path": "/customers",
+    "records": "/customers",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/cursor"
+    }
+   },
+   {
+    "name": "catalog",
+    "path": "/catalog/list",
+    "records": "/objects",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/cursor"
+    }
+   },
+   {
+    "name": "locations",
+    "path": "/locations",
+    "records": "/locations"
+   },
+   {
+    "name": "orders",
+    "path": "/orders/search",
+    "method": "post",
+    "each": {
+     "table": "locations",
+     "field": "/id"
+    },
+    "body": {
+     "location_ids": [
+      "${each}"
+     ],
+     "limit": 500,
+     "cursor": "${cursor}"
+    },
+    "records": "/orders",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/cursor",
+     "omit_first": true
+    }
+   },
+   {
+    "name": "inventory",
+    "path": "/inventory/counts/batch-retrieve",
+    "method": "post",
+    "body": {
+     "cursor": "${cursor}"
+    },
+    "records": "/counts",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/cursor",
+     "omit_first": true
+    }
+   }
+  ],
+  "headers": {
+   "Square-Version": "2025-01-23"
+  }
+ },
+ {
+  "id": "netskope",
+  "title": "Netskope Logs",
+  "category": "security",
+  "color": "#2B3A8B",
+  "mono": "NK",
+  "docs": "Event and alert logs of the window through the REST API v2 (a token with read access to the endpoints).",
+  "base": "https://${tenant}.goskope.com/api/v2",
+  "auth": {
+   "kind": "header",
+   "name": "Netskope-Api-Token",
+   "value": "${token}"
+  },
+  "settings": [
+   {
+    "key": "tenant",
+    "title": "Tenant (acme for acme.goskope.com)"
+   },
+   {
+    "key": "token",
+    "title": "API v2 token",
+    "secret": true
+   },
+   {
+    "key": "event_types",
+    "title": "Event types, comma-separated",
+    "default": "application,page,network,audit,incident"
+   }
+  ],
+  "tables": [
+   {
+    "name": "events_${item}",
+    "path": "/events/data/${item}",
+    "items": "event_types",
+    "query": {
+     "starttime": "${since_epoch}",
+     "endtime": "${now_epoch}"
+    },
+    "records": "/result",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 10000,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "alerts",
+    "path": "/events/data/alert",
+    "query": {
+     "starttime": "${since_epoch}",
+     "endtime": "${now_epoch}"
+    },
+    "records": "/result",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 10000,
+     "size_param": "limit"
+    }
+   }
+  ]
+ },
+ {
+  "id": "adobe_analytics",
+  "title": "Adobe Analytics",
+  "category": "marketing",
+  "color": "#FA0F00",
+  "mono": "AA",
+  "docs": "Report suites, their dimensions and metrics, and a daily report of the window (visits, page views, visitors). An Adobe Developer Console project with OAuth Server-to-Server credentials and the Analytics API.",
+  "base": "https://analytics.adobe.io/api/${company_id}",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://ims-na1.adobelogin.com/ims/token/v3",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "scope": "openid,AdobeID,additional_info.projectedProductContext"
+  },
+  "settings": [
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "company_id",
+    "title": "Global company ID"
+   },
+   {
+    "key": "rsid",
+    "title": "Report suite ID"
+   }
+  ],
+  "tables": [
+   {
+    "name": "report_suites",
+    "path": "/collections/suites",
+    "records": "/content",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "dimensions",
+    "path": "/dimensions",
+    "query": {
+     "rsid": "${rsid}"
+    },
+    "records": ""
+   },
+   {
+    "name": "metrics",
+    "path": "/metrics",
+    "query": {
+     "rsid": "${rsid}"
+    },
+    "records": ""
+   },
+   {
+    "name": "daily",
+    "path": "/reports",
+    "method": "post",
+    "body": {
+     "rsid": "${rsid}",
+     "globalFilters": [
+      {
+       "type": "dateRange",
+       "dateRange": "${since}/${now}"
+      }
+     ],
+     "metricContainer": {
+      "metrics": [
+       {
+        "columnId": "0",
+        "id": "metrics/visits"
+       },
+       {
+        "columnId": "1",
+        "id": "metrics/pageviews"
+       },
+       {
+        "columnId": "2",
+        "id": "metrics/visitors"
+       }
+      ]
+     },
+     "dimension": "variables/daterangeday",
+     "settings": {
+      "limit": 400,
+      "page": 0
+     }
+    },
+    "records": "/rows"
+   }
+  ],
+  "headers": {
+   "x-api-key": "${client_id}",
+   "x-proxy-global-company-id": "${company_id}"
+  }
+ },
+ {
+  "id": "amplitude",
+  "title": "Amplitude",
+  "category": "marketing",
+  "color": "#1E61F0",
+  "mono": "AM",
+  "docs": "The raw events of the last day at most (Export API), cohorts and annotations. The project's API key and secret key.",
+  "base": "${url}",
+  "auth": {
+   "kind": "basic",
+   "user": "${api_key}",
+   "password": "${secret_key}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "API URL (EU: https://analytics.eu.amplitude.com)",
+    "default": "https://amplitude.com"
+   },
+   {
+    "key": "api_key",
+    "title": "API key"
+   },
+   {
+    "key": "secret_key",
+    "title": "Secret key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "events",
+    "path": "/api/2/export"
+   },
+   {
+    "name": "cohorts",
+    "path": "/api/3/cohorts",
+    "records": "/cohorts"
+   },
+   {
+    "name": "annotations",
+    "path": "/api/2/annotations",
+    "records": "/data"
+   },
+   {
+    "name": "event_types",
+    "path": "/api/2/events/list",
+    "records": "/data"
+   }
+  ],
+  "special": "amplitude"
+ },
+ {
+  "id": "marketo",
+  "title": "Marketo",
+  "category": "marketing",
+  "color": "#5C4C9F",
+  "mono": "MK",
+  "docs": "Leads of static lists, activities of the window, programs and custom objects through the REST API (a LaunchPoint service's client ID and secret).",
+  "base": "https://${munchkin_id}.mktorest.com",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://${munchkin_id}.mktorest.com/identity/oauth/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "get": true
+  },
+  "settings": [
+   {
+    "key": "munchkin_id",
+    "title": "Munchkin ID (123-ABC-456)"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "activity_types",
+    "title": "Activity type IDs, comma-separated (10 at most)",
+    "default": "1,2,6,7,8,9,10,11,12,13"
+   }
+  ],
+  "tables": [
+   {
+    "name": "activity_types",
+    "path": "/rest/v1/activities/types.json",
+    "records": "/result"
+   },
+   {
+    "name": "paging",
+    "path": "/rest/v1/activities/pagingtoken.json",
+    "query": {
+     "sinceDatetime": "${since}"
+    },
+    "records": "",
+    "hidden": true
+   },
+   {
+    "name": "activities",
+    "path": "/rest/v1/activities.json",
+    "query": {
+     "nextPageToken": "${each}",
+     "activityTypeIds": "${activity_types}"
+    },
+    "each": {
+     "table": "paging",
+     "field": "/nextPageToken",
+     "max": 1
+    },
+    "records": "/result",
+    "pagination": {
+     "kind": "cursor",
+     "param": "nextPageToken",
+     "from": "/nextPageToken",
+     "more": "/moreResult"
+    }
+   },
+   {
+    "name": "static_lists",
+    "path": "/rest/asset/v1/staticLists.json",
+    "records": "/result",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 200,
+     "size_param": "maxReturn"
+    }
+   },
+   {
+    "name": "leads",
+    "path": "/rest/v1/lists/${each}/leads.json",
+    "each": {
+     "table": "static_lists",
+     "field": "/id"
+    },
+    "records": "/result",
+    "pagination": {
+     "kind": "cursor",
+     "param": "nextPageToken",
+     "from": "/nextPageToken"
+    }
+   },
+   {
+    "name": "programs",
+    "path": "/rest/asset/v1/programs.json",
+    "records": "/result",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 200,
+     "size_param": "maxReturn"
+    }
+   },
+   {
+    "name": "custom_objects",
+    "path": "/rest/v1/customobjects.json",
+    "records": "/result"
+   }
+  ]
+ },
+ {
+  "id": "sfmc",
+  "title": "Salesforce Marketing Cloud",
+  "category": "marketing",
+  "color": "#00A1E0",
+  "mono": "MC",
+  "docs": "Journeys, campaigns and e-mail assets through the REST API (an installed package's server-to-server API integration).",
+  "base": "https://${subdomain}.rest.marketingcloudapis.com",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://${subdomain}.auth.marketingcloudapis.com/v2/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "json": true,
+   "extra": {
+    "account_id": "${account_id}"
+   }
+  },
+  "settings": [
+   {
+    "key": "subdomain",
+    "title": "Tenant subdomain (mc563885gzs27c5t9-63k636ttgm)"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "account_id",
+    "title": "MID of the business unit",
+    "optional": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "journeys",
+    "path": "/interaction/v1/interactions",
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "$page",
+     "start": 1,
+     "size": 50,
+     "size_param": "$pageSize"
+    }
+   },
+   {
+    "name": "campaigns",
+    "path": "/hub/v1/campaigns",
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "$page",
+     "start": 1,
+     "size": 50,
+     "size_param": "$pageSize"
+    }
+   },
+   {
+    "name": "assets",
+    "path": "/asset/v1/content/assets",
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "$page",
+     "start": 1,
+     "size": 50,
+     "size_param": "$pageSize"
+    }
+   },
+   {
+    "name": "event_definitions",
+    "path": "/interaction/v1/eventDefinitions",
+    "records": "/items",
+    "pagination": {
+     "kind": "page",
+     "param": "$page",
+     "start": 1,
+     "size": 50,
+     "size_param": "$pageSize"
+    }
+   }
+  ]
+ },
+ {
+  "id": "eloqua",
+  "title": "Oracle Eloqua",
+  "category": "marketing",
+  "color": "#C74634",
+  "mono": "EQ",
+  "docs": "Contacts, accounts, campaigns, e-mails and forms. Your pod's URL (shown after login, https://secure.p0N.eloqua.com) and a user of the instance.",
+  "base": "${url}",
+  "auth": {
+   "kind": "basic",
+   "user": "${company}\\${user}",
+   "password": "${password}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "Pod URL (https://secure.p03.eloqua.com)"
+   },
+   {
+    "key": "company",
+    "title": "Company name"
+   },
+   {
+    "key": "user",
+    "title": "User"
+   },
+   {
+    "key": "password",
+    "title": "Password",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "contacts",
+    "path": "/api/REST/1.0/data/contacts",
+    "query": {
+     "depth": "complete"
+    },
+    "records": "/elements",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 1000,
+     "size_param": "count"
+    }
+   },
+   {
+    "name": "accounts",
+    "path": "/api/REST/1.0/data/accounts",
+    "query": {
+     "depth": "complete"
+    },
+    "records": "/elements",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 1000,
+     "size_param": "count"
+    }
+   },
+   {
+    "name": "campaigns",
+    "path": "/api/REST/2.0/assets/campaigns",
+    "records": "/elements",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 1000,
+     "size_param": "count"
+    }
+   },
+   {
+    "name": "emails",
+    "path": "/api/REST/2.0/assets/emails",
+    "records": "/elements",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 1000,
+     "size_param": "count"
+    }
+   },
+   {
+    "name": "forms",
+    "path": "/api/REST/2.0/assets/forms",
+    "records": "/elements",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 1000,
+     "size_param": "count"
+    }
+   }
+  ]
+ },
+ {
+  "id": "reddit_ads",
+  "title": "Reddit Ads",
+  "category": "marketing",
+  "color": "#FF4500",
+  "mono": "RA",
+  "docs": "Campaigns, ad groups, ads and a daily report of the window for one ad account (Ads API v3; an app's refresh token).",
+  "base": "https://ads-api.reddit.com/api/v3",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://www.reddit.com/api/v1/access_token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}",
+   "basic": true
+  },
+  "settings": [
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   },
+   {
+    "key": "account_id",
+    "title": "Ad account ID"
+   }
+  ],
+  "tables": [
+   {
+    "name": "campaigns",
+    "path": "/ad_accounts/${account_id}/campaigns",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/pagination/next_url"
+    }
+   },
+   {
+    "name": "ad_groups",
+    "path": "/ad_accounts/${account_id}/ad_groups",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/pagination/next_url"
+    }
+   },
+   {
+    "name": "ads",
+    "path": "/ad_accounts/${account_id}/ads",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/pagination/next_url"
+    }
+   },
+   {
+    "name": "daily_report",
+    "path": "/ad_accounts/${account_id}/reports",
+    "method": "post",
+    "body": {
+     "data": {
+      "breakdowns": [
+       "DATE",
+       "CAMPAIGN_ID"
+      ],
+      "fields": [
+       "IMPRESSIONS",
+       "CLICKS",
+       "SPEND",
+       "ECPM",
+       "CTR",
+       "CPC"
+      ],
+      "starts_at": "${since_date}T00:00:00Z",
+      "ends_at": "${now_date}T00:00:00Z"
+     }
+    },
+    "records": "/data/metrics"
+   }
+  ],
+  "headers": {
+   "User-Agent": "cube-connector/1.0"
+  }
+ },
+ {
+  "id": "pendo",
+  "title": "Pendo",
+  "category": "marketing",
+  "color": "#E5156C",
+  "mono": "PE",
+  "docs": "Pages, features, guides, reports, visitors, accounts and the daily event totals of the window (an integration key).",
+  "base": "${url}/api/v1",
+  "auth": {
+   "kind": "header",
+   "name": "x-pendo-integration-key",
+   "value": "${token}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "App URL (EU: https://app.eu.pendo.io)",
+    "default": "https://app.pendo.io"
+   },
+   {
+    "key": "token",
+    "title": "Integration key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "pages",
+    "path": "/page",
+    "records": ""
+   },
+   {
+    "name": "features",
+    "path": "/feature",
+    "records": ""
+   },
+   {
+    "name": "guides",
+    "path": "/guide",
+    "records": ""
+   },
+   {
+    "name": "reports",
+    "path": "/report",
+    "records": ""
+   },
+   {
+    "name": "visitors",
+    "path": "/aggregation",
+    "method": "post",
+    "body": {
+     "response": {
+      "mimeType": "application/json"
+     },
+     "request": {
+      "pipeline": [
+       {
+        "source": {
+         "visitors": null
+        }
+       }
+      ]
+     }
+    },
+    "records": "/results"
+   },
+   {
+    "name": "accounts",
+    "path": "/aggregation",
+    "method": "post",
+    "body": {
+     "response": {
+      "mimeType": "application/json"
+     },
+     "request": {
+      "pipeline": [
+       {
+        "source": {
+         "accounts": null
+        }
+       }
+      ]
+     }
+    },
+    "records": "/results"
+   },
+   {
+    "name": "events",
+    "path": "/aggregation",
+    "method": "post",
+    "body": {
+     "response": {
+      "mimeType": "application/json"
+     },
+     "request": {
+      "pipeline": [
+       {
+        "source": {
+         "events": null,
+         "timeSeries": {
+          "period": "dayRange",
+          "first": "${num:since_ms}",
+          "count": "${num:days}"
+         }
+        }
+       }
+      ]
+     }
+    },
+    "records": "/results"
+   }
+  ]
+ },
+ {
+  "id": "appfigures",
+  "title": "Appfigures",
+  "category": "marketing",
+  "color": "#2E86DE",
+  "mono": "AF",
+  "docs": "Your apps and their sales, revenue, subscription, ad, rating and usage reports by day for the window (a personal access token).",
+  "base": "https://api.appfigures.com/v2",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Personal access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "products",
+    "path": "/products/mine",
+    "records": "/*"
+   },
+   {
+    "name": "sales",
+    "path": "/reports/sales",
+    "query": {
+     "group_by": "dates",
+     "start_date": "${since_date}",
+     "end_date": "${now_date}"
+    },
+    "records": "/*"
+   },
+   {
+    "name": "revenue",
+    "path": "/reports/revenue",
+    "query": {
+     "group_by": "dates",
+     "start_date": "${since_date}",
+     "end_date": "${now_date}"
+    },
+    "records": "/*"
+   },
+   {
+    "name": "subscriptions",
+    "path": "/reports/subscriptions",
+    "query": {
+     "group_by": "dates",
+     "start_date": "${since_date}",
+     "end_date": "${now_date}"
+    },
+    "records": "/*"
+   },
+   {
+    "name": "ads",
+    "path": "/reports/ads",
+    "query": {
+     "group_by": "dates",
+     "start_date": "${since_date}",
+     "end_date": "${now_date}"
+    },
+    "records": "/*"
+   },
+   {
+    "name": "usage",
+    "path": "/reports/usage",
+    "query": {
+     "group_by": "dates",
+     "start_date": "${since_date}",
+     "end_date": "${now_date}"
+    },
+    "records": "/*"
+   },
+   {
+    "name": "ratings",
+    "path": "/reports/ratings",
+    "query": {
+     "group_by": "product",
+     "start_date": "${since_date}",
+     "end_date": "${now_date}"
+    },
+    "records": "/*"
+   }
+  ]
+ },
+ {
+  "id": "surveymonkey",
+  "title": "SurveyMonkey",
+  "category": "marketing",
+  "color": "#00BF6F",
+  "mono": "SM",
+  "docs": "Surveys, collectors, responses and contacts (an app's access token).",
+  "base": "https://api.surveymonkey.com/v3",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "surveys",
+    "path": "/surveys",
+    "query": {
+     "per_page": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "collectors",
+    "path": "/surveys/${each}/collectors",
+    "each": {
+     "table": "surveys",
+     "field": "/id"
+    },
+    "query": {
+     "per_page": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "responses",
+    "path": "/surveys/${each}/responses/bulk",
+    "each": {
+     "table": "surveys",
+     "field": "/id"
+    },
+    "query": {
+     "per_page": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "contacts",
+    "path": "/contacts",
+    "query": {
+     "per_page": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   }
+  ]
+ },
+ {
+  "id": "jira",
+  "title": "Jira",
+  "category": "productivity",
+  "color": "#0052CC",
+  "mono": "JI",
+  "docs": "Projects, issues updated in the window, users, boards, sprints and statuses of Jira Cloud (an account's e-mail and API token).",
+  "base": "https://${site}.atlassian.net",
+  "auth": {
+   "kind": "basic",
+   "user": "${email}",
+   "password": "${token}"
+  },
+  "settings": [
+   {
+    "key": "site",
+    "title": "Site (acme for acme.atlassian.net)"
+   },
+   {
+    "key": "email",
+    "title": "Account e-mail"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "projects",
+    "path": "/rest/api/3/project/search",
+    "records": "/values",
+    "pagination": {
+     "kind": "offset",
+     "param": "startAt",
+     "start": 0,
+     "size": 50,
+     "size_param": "maxResults"
+    }
+   },
+   {
+    "name": "issues",
+    "path": "/rest/api/3/search/jql",
+    "query": {
+     "jql": "updated >= -${days}d ORDER BY updated DESC",
+     "fields": "*navigable",
+     "maxResults": "100"
+    },
+    "records": "/issues",
+    "pagination": {
+     "kind": "cursor",
+     "param": "nextPageToken",
+     "from": "/nextPageToken"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/rest/api/3/users/search",
+    "records": "",
+    "pagination": {
+     "kind": "offset",
+     "param": "startAt",
+     "start": 0,
+     "size": 100,
+     "size_param": "maxResults"
+    }
+   },
+   {
+    "name": "boards",
+    "path": "/rest/agile/1.0/board",
+    "records": "/values",
+    "pagination": {
+     "kind": "offset",
+     "param": "startAt",
+     "start": 0,
+     "size": 50,
+     "size_param": "maxResults"
+    }
+   },
+   {
+    "name": "sprints",
+    "path": "/rest/agile/1.0/board/${each}/sprint",
+    "each": {
+     "table": "boards",
+     "field": "/id"
+    },
+    "records": "/values",
+    "pagination": {
+     "kind": "offset",
+     "param": "startAt",
+     "start": 0,
+     "size": 50,
+     "size_param": "maxResults"
+    }
+   },
+   {
+    "name": "statuses",
+    "path": "/rest/api/3/status",
+    "records": ""
+   }
+  ]
+ },
+ {
+  "id": "confluence",
+  "title": "Confluence",
+  "category": "productivity",
+  "color": "#1868DB",
+  "mono": "CF",
+  "docs": "Spaces, pages, blog posts and comments of Confluence Cloud (an account's e-mail and API token; page bodies in storage format).",
+  "base": "https://${site}.atlassian.net/wiki/api/v2",
+  "auth": {
+   "kind": "basic",
+   "user": "${email}",
+   "password": "${token}"
+  },
+  "settings": [
+   {
+    "key": "site",
+    "title": "Site (acme for acme.atlassian.net)"
+   },
+   {
+    "key": "email",
+    "title": "Account e-mail"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "spaces",
+    "path": "/spaces",
+    "query": {
+     "limit": "250"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/_links/next"
+    }
+   },
+   {
+    "name": "pages",
+    "path": "/pages",
+    "query": {
+     "limit": "250",
+     "body-format": "storage"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/_links/next"
+    }
+   },
+   {
+    "name": "blogposts",
+    "path": "/blogposts",
+    "query": {
+     "limit": "250",
+     "body-format": "storage"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/_links/next"
+    }
+   },
+   {
+    "name": "footer_comments",
+    "path": "/footer-comments",
+    "query": {
+     "limit": "250",
+     "body-format": "storage"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/_links/next"
+    }
+   },
+   {
+    "name": "inline_comments",
+    "path": "/inline-comments",
+    "query": {
+     "limit": "250",
+     "body-format": "storage"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/_links/next"
+    }
+   }
+  ]
+ },
+ {
+  "id": "asana",
+  "title": "Asana",
+  "category": "productivity",
+  "color": "#F06A6A",
+  "mono": "AS",
+  "docs": "Workspaces, users, projects, tasks, portfolios and goals (a personal access token).",
+  "base": "https://app.asana.com/api/1.0",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Personal access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "workspaces",
+    "path": "/workspaces",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "offset",
+     "from": "/next_page/offset"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/workspaces/${each}/users",
+    "each": {
+     "table": "workspaces",
+     "field": "/gid"
+    },
+    "query": {
+     "limit": "100",
+     "opt_fields": "name,email"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "offset",
+     "from": "/next_page/offset"
+    }
+   },
+   {
+    "name": "projects",
+    "path": "/workspaces/${each}/projects",
+    "each": {
+     "table": "workspaces",
+     "field": "/gid"
+    },
+    "query": {
+     "limit": "100",
+     "opt_fields": "name,archived,color,created_at,modified_at,owner.name,team.name,due_on,current_status_update.title"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "offset",
+     "from": "/next_page/offset"
+    }
+   },
+   {
+    "name": "tasks",
+    "path": "/projects/${each}/tasks",
+    "each": {
+     "table": "projects",
+     "field": "/gid"
+    },
+    "query": {
+     "limit": "100",
+     "opt_fields": "name,completed,completed_at,created_at,modified_at,due_on,assignee.name,notes,num_subtasks,permalink_url"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "offset",
+     "from": "/next_page/offset"
+    }
+   },
+   {
+    "name": "portfolios",
+    "path": "/portfolios",
+    "each": {
+     "table": "workspaces",
+     "field": "/gid"
+    },
+    "query": {
+     "workspace": "${each}",
+     "owner": "me",
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "offset",
+     "from": "/next_page/offset"
+    }
+   },
+   {
+    "name": "goals",
+    "path": "/goals",
+    "each": {
+     "table": "workspaces",
+     "field": "/gid"
+    },
+    "query": {
+     "workspace": "${each}",
+     "limit": "100",
+     "opt_fields": "name,status,due_on,owner.name,time_period.display_name"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "offset",
+     "from": "/next_page/offset"
+    }
+   }
+  ]
+ },
+ {
+  "id": "monday",
+  "title": "Monday.com",
+  "category": "productivity",
+  "color": "#FF3D57",
+  "mono": "MO",
+  "docs": "Boards, their items and activity logs of the window, users and teams (GraphQL API; a personal API token).",
+  "base": "https://api.monday.com/v2",
+  "auth": {
+   "kind": "header",
+   "name": "Authorization",
+   "value": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "boards",
+    "path": "",
+    "method": "post",
+    "body": {
+     "query": "query { boards(limit: 500) { id name state board_kind workspace_id updated_at items_count } }"
+    },
+    "records": "/data/boards"
+   },
+   {
+    "name": "users",
+    "path": "",
+    "method": "post",
+    "body": {
+     "query": "query { users(limit: 1000) { id name email enabled is_admin is_guest created_at last_activity } }"
+    },
+    "records": "/data/users"
+   },
+   {
+    "name": "teams",
+    "path": "",
+    "method": "post",
+    "body": {
+     "query": "query { teams { id name users { id } } }"
+    },
+    "records": "/data/teams"
+   },
+   {
+    "name": "items",
+    "path": "",
+    "method": "post",
+    "each": {
+     "table": "boards",
+     "field": "/id"
+    },
+    "body": {
+     "query": "query { boards(ids: [${each}]) { items_page(limit: 500) { cursor items { id name state created_at updated_at group { title } column_values { id text } } } } }"
+    },
+    "records": "/data/boards/0/items_page/items",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/data/boards/0/items_page/cursor",
+     "next_body": {
+      "query": "query { next_items_page(limit: 500, cursor: \"${cursor}\") { cursor items { id name state created_at updated_at group { title } column_values { id text } } } }"
+     },
+     "next_records": "/data/next_items_page/items",
+     "next_from": "/data/next_items_page/cursor"
+    }
+   },
+   {
+    "name": "activity_logs",
+    "path": "",
+    "method": "post",
+    "each": {
+     "table": "boards",
+     "field": "/id"
+    },
+    "body": {
+     "query": "query { boards(ids: [${each}]) { activity_logs(from: \"${since}\", limit: 1000) { id event data created_at user_id entity } } }"
+    },
+    "records": "/data/boards/0/activity_logs"
+   }
+  ],
+  "headers": {
+   "API-Version": "2024-10"
+  }
+ },
+ {
+  "id": "notion",
+  "title": "Notion",
+  "category": "productivity",
+  "color": "#000000",
+  "mono": "NO",
+  "docs": "Pages, databases and their rows, blocks, comments and users shared with an internal integration (its secret).",
+  "base": "https://api.notion.com/v1",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Internal integration secret",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "pages",
+    "path": "/search",
+    "method": "post",
+    "body": {
+     "filter": {
+      "property": "object",
+      "value": "page"
+     },
+     "page_size": 100,
+     "start_cursor": "${cursor}"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/next_cursor",
+     "more": "/has_more",
+     "omit_first": true
+    }
+   },
+   {
+    "name": "databases",
+    "path": "/search",
+    "method": "post",
+    "body": {
+     "filter": {
+      "property": "object",
+      "value": "database"
+     },
+     "page_size": 100,
+     "start_cursor": "${cursor}"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/next_cursor",
+     "more": "/has_more",
+     "omit_first": true
+    }
+   },
+   {
+    "name": "database_rows",
+    "path": "/databases/${each}/query",
+    "method": "post",
+    "each": {
+     "table": "databases",
+     "field": "/id"
+    },
+    "body": {
+     "page_size": 100,
+     "start_cursor": "${cursor}"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/next_cursor",
+     "more": "/has_more",
+     "omit_first": true
+    }
+   },
+   {
+    "name": "blocks",
+    "path": "/blocks/${each}/children",
+    "each": {
+     "table": "pages",
+     "field": "/id"
+    },
+    "query": {
+     "page_size": "100"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "start_cursor",
+     "from": "/next_cursor",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "comments",
+    "path": "/comments",
+    "each": {
+     "table": "pages",
+     "field": "/id"
+    },
+    "query": {
+     "block_id": "${each}",
+     "page_size": "100"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "start_cursor",
+     "from": "/next_cursor",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/users",
+    "query": {
+     "page_size": "100"
+    },
+    "records": "/results",
+    "pagination": {
+     "kind": "cursor",
+     "param": "start_cursor",
+     "from": "/next_cursor",
+     "more": "/has_more"
+    }
+   }
+  ],
+  "headers": {
+   "Notion-Version": "2022-06-28"
+  }
+ },
+ {
+  "id": "smartsheet",
+  "title": "Smartsheet",
+  "category": "productivity",
+  "color": "#0073EC",
+  "mono": "SS",
+  "docs": "Sheets and their rows, workspaces and users (an API access token).",
+  "base": "https://api.smartsheet.com/2.0",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "API access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "sheets",
+    "path": "/sheets",
+    "query": {
+     "includeAll": "true"
+    },
+    "records": "/data"
+   },
+   {
+    "name": "rows",
+    "path": "/sheets/${each}",
+    "each": {
+     "table": "sheets",
+     "field": "/id"
+    },
+    "records": "/rows"
+   },
+   {
+    "name": "columns",
+    "path": "/sheets/${each}/columns",
+    "each": {
+     "table": "sheets",
+     "field": "/id"
+    },
+    "query": {
+     "includeAll": "true"
+    },
+    "records": "/data"
+   },
+   {
+    "name": "workspaces",
+    "path": "/workspaces",
+    "query": {
+     "includeAll": "true"
+    },
+    "records": "/data"
+   },
+   {
+    "name": "users",
+    "path": "/users",
+    "query": {
+     "includeAll": "true"
+    },
+    "records": "/data"
+   }
+  ]
+ },
+ {
+  "id": "aha",
+  "title": "Aha!",
+  "category": "productivity",
+  "color": "#0073CF",
+  "mono": "AH",
+  "docs": "Products, ideas, features, initiatives, releases, goals and users (an API key).",
+  "base": "https://${subdomain}.aha.io/api/v1",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "subdomain",
+    "title": "Subdomain (acme for acme.aha.io)"
+   },
+   {
+    "key": "token",
+    "title": "API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "products",
+    "path": "/products",
+    "records": "/products",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   },
+   {
+    "name": "ideas",
+    "path": "/ideas",
+    "records": "/ideas",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   },
+   {
+    "name": "features",
+    "path": "/features",
+    "records": "/features",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   },
+   {
+    "name": "initiatives",
+    "path": "/initiatives",
+    "records": "/initiatives",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   },
+   {
+    "name": "releases",
+    "path": "/releases",
+    "records": "/releases",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   },
+   {
+    "name": "goals",
+    "path": "/goals",
+    "records": "/goals",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/users",
+    "records": "/users",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   },
+   {
+    "name": "epics",
+    "path": "/epics",
+    "records": "/epics",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 200,
+     "size_param": "per_page"
+    }
+   }
+  ]
+ },
+ {
+  "id": "productboard",
+  "title": "Productboard",
+  "category": "productivity",
+  "color": "#0157FF",
+  "mono": "PB",
+  "docs": "Features, components, products, releases, objectives and notes (a public API access token).",
+  "base": "https://api.productboard.com",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "features",
+    "path": "/features",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "components",
+    "path": "/components",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "products",
+    "path": "/products",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "releases",
+    "path": "/releases",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "objectives",
+    "path": "/objectives",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "feature-statuses",
+    "path": "/feature-statuses",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "notes",
+    "path": "/notes",
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "pageCursor",
+     "from": "/pageCursor"
+    }
+   }
+  ],
+  "headers": {
+   "X-Version": "1"
+  }
+ },
+ {
+  "id": "teamdesk",
+  "title": "TeamDesk",
+  "category": "productivity",
+  "color": "#2D7FF9",
+  "mono": "TD",
+  "docs": "The tables you list of a TeamDesk database, with every column (a REST API token).",
+  "base": "https://${host}/secure/api/v2/${app_id}",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "host",
+    "title": "Host",
+    "default": "www.teamdesk.net"
+   },
+   {
+    "key": "app_id",
+    "title": "Database ID"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   },
+   {
+    "key": "tables",
+    "title": "Tables, comma-separated"
+   }
+  ],
+  "tables": [
+   {
+    "name": "tables",
+    "path": "/describe.json",
+    "records": "/tables"
+   },
+   {
+    "name": "${item}",
+    "path": "/${item}/select.json",
+    "items": "tables",
+    "query": {
+     "column": "*",
+     "top": "500"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "offset",
+     "param": "skip",
+     "start": 0,
+     "size": 500
+    }
+   }
+  ]
+ },
+ {
+  "id": "glean",
+  "title": "Glean",
+  "category": "productivity",
+  "color": "#343CED",
+  "mono": "GN",
+  "docs": "Shortcuts (go-links) and usage insights of a Glean deployment (a client API token).",
+  "base": "https://${instance}-be.glean.com/rest/api/v1",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "instance",
+    "title": "Instance (acme for acme-be.glean.com)"
+   },
+   {
+    "key": "token",
+    "title": "Client API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "shortcuts",
+    "path": "/listshortcuts",
+    "method": "post",
+    "body": {
+     "pageSize": 100,
+     "cursor": "${cursor}"
+    },
+    "records": "/shortcuts",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/meta/cursor",
+     "more": "/meta/hasMoreResults",
+     "omit_first": true
+    }
+   },
+   {
+    "name": "insights",
+    "path": "/insights",
+    "method": "post",
+    "body": {
+     "categories": [
+      "USERS",
+      "CONTENT",
+      "QUERIES"
+     ]
+    },
+    "records": ""
+   }
+  ]
+ },
+ {
+  "id": "github",
+  "title": "GitHub",
+  "category": "productivity",
+  "color": "#181717",
+  "mono": "GH",
+  "docs": "Your repositories and, for the ones you list (owner/repo), commits of the window, issues and pull requests (a fine-grained or classic token).",
+  "base": "https://api.github.com",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Personal access token",
+    "secret": true
+   },
+   {
+    "key": "repos",
+    "title": "Repositories, comma-separated (owner/repo)",
+    "optional": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "repositories",
+    "path": "/user/repos",
+    "query": {
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "commits",
+    "path": "/repos/${raw:each}/commits",
+    "needs": "repos",
+    "each": {
+     "setting": "repos"
+    },
+    "query": {
+     "since": "${since}",
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "issues",
+    "path": "/repos/${raw:each}/issues",
+    "needs": "repos",
+    "each": {
+     "setting": "repos"
+    },
+    "query": {
+     "state": "all",
+     "since": "${since}",
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "pull_requests",
+    "path": "/repos/${raw:each}/pulls",
+    "needs": "repos",
+    "each": {
+     "setting": "repos"
+    },
+    "query": {
+     "state": "all",
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   }
+  ],
+  "headers": {
+   "Accept": "application/vnd.github+json",
+   "X-GitHub-Api-Version": "2022-11-28"
+  }
+ },
+ {
+  "id": "gitlab",
+  "title": "GitLab",
+  "category": "productivity",
+  "color": "#FC6D26",
+  "mono": "GL",
+  "docs": "Projects, groups, users, issues and merge requests of the window, pipelines and vulnerabilities (a personal or group access token).",
+  "base": "${url}/api/v4",
+  "auth": {
+   "kind": "header",
+   "name": "PRIVATE-TOKEN",
+   "value": "${token}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "GitLab URL",
+    "default": "https://gitlab.com"
+   },
+   {
+    "key": "token",
+    "title": "Access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "projects",
+    "path": "/projects",
+    "query": {
+     "membership": "true",
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "groups",
+    "path": "/groups",
+    "query": {
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/users",
+    "query": {
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "issues",
+    "path": "/issues",
+    "query": {
+     "scope": "all",
+     "updated_after": "${since}",
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "merge_requests",
+    "path": "/merge_requests",
+    "query": {
+     "scope": "all",
+     "updated_after": "${since}",
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "pipelines",
+    "path": "/projects/${each}/pipelines",
+    "each": {
+     "table": "projects",
+     "field": "/id"
+    },
+    "query": {
+     "updated_after": "${since}",
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "vulnerabilities",
+    "path": "/projects/${each}/vulnerabilities",
+    "each": {
+     "table": "projects",
+     "field": "/id"
+    },
+    "query": {
+     "per_page": "100"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   }
+  ]
+ },
+ {
+  "id": "azure_devops",
+  "title": "Azure DevOps",
+  "category": "productivity",
+  "color": "#0078D7",
+  "mono": "AZ",
+  "docs": "Projects, repositories, work items changed in the window, builds, releases, pipelines and users of an organization (a personal access token with read scopes).",
+  "base": "https://dev.azure.com/${organization}",
+  "auth": {
+   "kind": "basic",
+   "user": "",
+   "password": "${token}"
+  },
+  "settings": [
+   {
+    "key": "organization",
+    "title": "Organization"
+   },
+   {
+    "key": "token",
+    "title": "Personal access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "projects",
+    "path": "/_apis/projects",
+    "query": {
+     "api-version": "7.1",
+     "$top": "1000"
+    },
+    "records": "/value"
+   },
+   {
+    "name": "repositories",
+    "path": "/${each}/_apis/git/repositories",
+    "each": {
+     "table": "projects",
+     "field": "/id"
+    },
+    "query": {
+     "api-version": "7.1"
+    },
+    "records": "/value"
+   },
+   {
+    "name": "work_item_refs",
+    "path": "/${each}/_apis/wit/wiql",
+    "method": "post",
+    "hidden": true,
+    "each": {
+     "table": "projects",
+     "field": "/id"
+    },
+    "query": {
+     "api-version": "7.1",
+     "$top": "1000"
+    },
+    "body": {
+     "query": "SELECT [System.Id] FROM WorkItems WHERE [System.ChangedDate] >= @Today - ${days}"
+    },
+    "records": "/workItems"
+   },
+   {
+    "name": "work_items",
+    "path": "${each}",
+    "each": {
+     "table": "work_item_refs",
+     "field": "/url",
+     "max": 1000
+    },
+    "query": {
+     "api-version": "7.1"
+    },
+    "records": ""
+   },
+   {
+    "name": "builds",
+    "path": "/${each}/_apis/build/builds",
+    "each": {
+     "table": "projects",
+     "field": "/id"
+    },
+    "query": {
+     "api-version": "7.1",
+     "minTime": "${since}",
+     "$top": "1000"
+    },
+    "records": "/value"
+   },
+   {
+    "name": "pipelines",
+    "path": "/${each}/_apis/pipelines",
+    "each": {
+     "table": "projects",
+     "field": "/id"
+    },
+    "query": {
+     "api-version": "7.1"
+    },
+    "records": "/value"
+   },
+   {
+    "name": "releases",
+    "path": "https://vsrm.dev.azure.com/${organization}/${each}/_apis/release/releases",
+    "each": {
+     "table": "projects",
+     "field": "/id"
+    },
+    "query": {
+     "api-version": "7.1",
+     "minCreatedTime": "${since}"
+    },
+    "records": "/value"
+   },
+   {
+    "name": "users",
+    "path": "https://vssps.dev.azure.com/${organization}/_apis/graph/users",
+    "query": {
+     "api-version": "7.1-preview.1"
+    },
+    "records": "/value"
+   }
+  ]
+ },
+ {
+  "id": "gmail",
+  "title": "Gmail",
+  "category": "productivity",
+  "color": "#EA4335",
+  "mono": "GM",
+  "docs": "Labels, drafts, filters and the messages of the window (their headers, labels and snippet) of one mailbox (an OAuth client and a refresh token with <code>gmail.readonly</code>).",
+  "base": "https://gmail.googleapis.com/gmail/v1/users/me",
+  "auth": {
+   "kind": "oauth_refresh",
+   "token_url": "https://oauth2.googleapis.com/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "refresh_token": "${refresh_token}"
+  },
+  "settings": [
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "refresh_token",
+    "title": "Refresh token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "labels",
+    "path": "/labels",
+    "records": "/labels"
+   },
+   {
+    "name": "message_ids",
+    "path": "/messages",
+    "hidden": true,
+    "query": {
+     "q": "after:${since_epoch}",
+     "maxResults": "500"
+    },
+    "records": "/messages",
+    "pagination": {
+     "kind": "cursor",
+     "param": "pageToken",
+     "from": "/nextPageToken"
+    }
+   },
+   {
+    "name": "messages",
+    "path": "/messages/${each}",
+    "each": {
+     "table": "message_ids",
+     "field": "/id",
+     "max": 2000
+    },
+    "query": {
+     "format": "metadata"
+    },
+    "records": ""
+   },
+   {
+    "name": "drafts",
+    "path": "/drafts",
+    "records": "/drafts",
+    "pagination": {
+     "kind": "cursor",
+     "param": "pageToken",
+     "from": "/nextPageToken"
+    }
+   },
+   {
+    "name": "filters",
+    "path": "/settings/filters",
+    "records": "/filter"
+   }
+  ]
+ },
+ {
+  "id": "outlook",
+  "title": "Outlook",
+  "category": "productivity",
+  "color": "#0078D4",
+  "mono": "OL",
+  "docs": "Messages of the window, mail folders and calendar events of a mailbox (an app registration with the <code>Mail.Read</code> and <code>Calendars.Read</code> application permissions).",
+  "base": "https://graph.microsoft.com/v1.0/users/${mailbox}",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://login.microsoftonline.com/${tenant_id}/oauth2/v2.0/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "scope": "https://graph.microsoft.com/.default"
+  },
+  "settings": [
+   {
+    "key": "tenant_id",
+    "title": "Directory (tenant) ID"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "mailbox",
+    "title": "Mailbox (user@acme.com)"
+   }
+  ],
+  "tables": [
+   {
+    "name": "messages",
+    "path": "/messages",
+    "query": {
+     "$top": "100",
+     "$filter": "receivedDateTime ge ${since}"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "mail_folders",
+    "path": "/mailFolders",
+    "query": {
+     "$top": "100"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "events",
+    "path": "/events",
+    "query": {
+     "$top": "100"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   }
+  ]
+ },
+ {
+  "id": "pagerduty",
+  "title": "PagerDuty",
+  "category": "productivity",
+  "color": "#06AC38",
+  "mono": "PD",
+  "docs": "Incidents and log entries of the window, services, users, teams, schedules, escalation policies, on-calls and audit records (a read-only REST API key).",
+  "base": "https://api.pagerduty.com",
+  "auth": {
+   "kind": "header",
+   "name": "Authorization",
+   "value": "Token token=${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "REST API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "incidents",
+    "path": "/incidents",
+    "query": {
+     "since": "${since}",
+     "until": "${now}"
+    },
+    "records": "/incidents",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "log_entries",
+    "path": "/log_entries",
+    "query": {
+     "since": "${since}"
+    },
+    "records": "/log_entries",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "services",
+    "path": "/services",
+    "records": "/services",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/users",
+    "records": "/users",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "teams",
+    "path": "/teams",
+    "records": "/teams",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "schedules",
+    "path": "/schedules",
+    "records": "/schedules",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "escalation_policies",
+    "path": "/escalation_policies",
+    "records": "/escalation_policies",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "oncalls",
+    "path": "/oncalls",
+    "records": "/oncalls",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 100,
+     "size_param": "limit",
+     "more": "/more"
+    }
+   },
+   {
+    "name": "audit_records",
+    "path": "/audit/records",
+    "query": {
+     "since": "${since}"
+    },
+    "records": "/records",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/next_cursor"
+    }
+   }
+  ],
+  "headers": {
+   "Accept": "application/vnd.pagerduty+json;version=2"
+  }
+ },
+ {
+  "id": "twilio",
+  "title": "Twilio",
+  "category": "productivity",
+  "color": "#F22F46",
+  "mono": "TW",
+  "docs": "Calls, messages, phone numbers, daily usage of the window, Conversations, Studio flows, SIP trunks and Verify services (the account SID and auth token).",
+  "base": "https://api.twilio.com/2010-04-01/Accounts/${account_sid}",
+  "auth": {
+   "kind": "basic",
+   "user": "${account_sid}",
+   "password": "${token}"
+  },
+  "settings": [
+   {
+    "key": "account_sid",
+    "title": "Account SID"
+   },
+   {
+    "key": "token",
+    "title": "Auth token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "calls",
+    "path": "/Calls.json",
+    "query": {
+     "PageSize": "1000"
+    },
+    "records": "/calls",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/next_page_uri"
+    }
+   },
+   {
+    "name": "messages",
+    "path": "/Messages.json",
+    "query": {
+     "PageSize": "1000"
+    },
+    "records": "/messages",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/next_page_uri"
+    }
+   },
+   {
+    "name": "phone_numbers",
+    "path": "/IncomingPhoneNumbers.json",
+    "query": {
+     "PageSize": "1000"
+    },
+    "records": "/incoming_phone_numbers",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/next_page_uri"
+    }
+   },
+   {
+    "name": "usage_daily",
+    "path": "/Usage/Records/Daily.json",
+    "query": {
+     "StartDate": "${since_date}",
+     "PageSize": "1000"
+    },
+    "records": "/usage_records",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/next_page_uri"
+    }
+   },
+   {
+    "name": "conversations",
+    "path": "https://conversations.twilio.com/v1/Conversations",
+    "query": {
+     "PageSize": "1000"
+    },
+    "records": "/conversations",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/meta/next_page_url"
+    }
+   },
+   {
+    "name": "studio_flows",
+    "path": "https://studio.twilio.com/v2/Flows",
+    "query": {
+     "PageSize": "1000"
+    },
+    "records": "/flows",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/meta/next_page_url"
+    }
+   },
+   {
+    "name": "sip_trunks",
+    "path": "https://trunking.twilio.com/v1/Trunks",
+    "query": {
+     "PageSize": "1000"
+    },
+    "records": "/trunks",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/meta/next_page_url"
+    }
+   },
+   {
+    "name": "verify_services",
+    "path": "https://verify.twilio.com/v2/Services",
+    "query": {
+     "PageSize": "1000"
+    },
+    "records": "/services",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/meta/next_page_url"
+    }
+   }
+  ]
+ },
+ {
+  "id": "sendgrid",
+  "title": "SendGrid",
+  "category": "productivity",
+  "color": "#1A82E2",
+  "mono": "SG",
+  "docs": "Subusers, IP access activity, teammates, daily statistics, bounces, blocks and spam reports of the window (an API key with read access).",
+  "base": "https://api.sendgrid.com/v3",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "subusers",
+    "path": "/subusers",
+    "records": "",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 500,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "ip_access_activity",
+    "path": "/access_settings/activity",
+    "query": {
+     "limit": "20"
+    },
+    "records": "/result"
+   },
+   {
+    "name": "teammates",
+    "path": "/teammates",
+    "records": "/result",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 500,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "stats",
+    "path": "/stats",
+    "query": {
+     "start_date": "${since_date}"
+    },
+    "records": ""
+   },
+   {
+    "name": "bounces",
+    "path": "/suppression/bounces",
+    "query": {
+     "start_time": "${since_epoch}"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 500,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "blocks",
+    "path": "/suppression/blocks",
+    "query": {
+     "start_time": "${since_epoch}"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 500,
+     "size_param": "limit"
+    }
+   },
+   {
+    "name": "spam_reports",
+    "path": "/suppression/spam_reports",
+    "query": {
+     "start_time": "${since_epoch}"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 500,
+     "size_param": "limit"
+    }
+   }
+  ]
+ },
+ {
+  "id": "vimeo",
+  "title": "Vimeo",
+  "category": "productivity",
+  "color": "#1AB7EA",
+  "mono": "VI",
+  "docs": "Videos, folders and team members of the account (a personal access token; team data needs a Vimeo Enterprise team).",
+  "base": "https://api.vimeo.com",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Access token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "videos",
+    "path": "/me/videos",
+    "query": {
+     "per_page": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/paging/next"
+    }
+   },
+   {
+    "name": "folders",
+    "path": "/me/projects",
+    "query": {
+     "per_page": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/paging/next"
+    }
+   },
+   {
+    "name": "team_members",
+    "path": "/me/team/members",
+    "query": {
+     "per_page": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/paging/next"
+    }
+   }
+  ],
+  "headers": {
+   "Accept": "application/vnd.vimeo.*+json;version=3.4"
+  }
+ },
+ {
+  "id": "celigo",
+  "title": "Celigo",
+  "category": "productivity",
+  "color": "#0D3B66",
+  "mono": "CE",
+  "docs": "The integrator.io audit log and the integrations, flows, connections and jobs of the window (an API token).",
+  "base": "${url}/v1",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "API URL (EU: https://api.eu.integrator.io)",
+    "default": "https://api.integrator.io"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "audit",
+    "path": "/audit",
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "integrations",
+    "path": "/integrations",
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "flows",
+    "path": "/flows",
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "connections",
+    "path": "/connections",
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "jobs",
+    "path": "/jobs",
+    "query": {
+     "createdAt_gte": "${since}"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   }
+  ]
+ },
+ {
+  "id": "cribl",
+  "title": "Cribl",
+  "category": "productivity",
+  "color": "#00CCCC",
+  "mono": "CR",
+  "docs": "Workers, sources, destinations and pipelines of a Cribl.Cloud workspace (an API credential's client ID and secret).",
+  "base": "https://${workspace}-${organization}.cribl.cloud/api/v1",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://login.cribl.cloud/oauth/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "json": true,
+   "extra": {
+    "audience": "https://api.cribl.cloud"
+   }
+  },
+  "settings": [
+   {
+    "key": "organization",
+    "title": "Organization ID"
+   },
+   {
+    "key": "workspace",
+    "title": "Workspace",
+    "default": "main"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "workers",
+    "path": "/master/workers",
+    "records": "/items"
+   },
+   {
+    "name": "sources",
+    "path": "/system/inputs",
+    "records": "/items"
+   },
+   {
+    "name": "destinations",
+    "path": "/system/outputs",
+    "records": "/items"
+   },
+   {
+    "name": "pipelines",
+    "path": "/pipelines",
+    "records": "/items"
+   },
+   {
+    "name": "leader_logs",
+    "path": "/system/logs",
+    "records": "/items"
+   }
+  ]
+ },
+ {
+  "id": "onepassword",
+  "title": "1Password Event Logs",
+  "category": "security",
+  "color": "#0572EC",
+  "mono": "1P",
+  "docs": "Audit events, item usages and sign-in attempts of the window (an Events Reporting bearer token; the URL of your region).",
+  "base": "${url}",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "Events API URL (events.ent.1password.com, events.1password.eu…)",
+    "default": "https://events.1password.com"
+   },
+   {
+    "key": "token",
+    "title": "Bearer token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "audit_events",
+    "path": "/api/v1/auditevents",
+    "method": "post",
+    "body": {
+     "limit": 1000,
+     "start_time": "${since}"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/cursor",
+     "more": "/has_more",
+     "next_body": {
+      "cursor": "${cursor}"
+     }
+    }
+   },
+   {
+    "name": "item_usages",
+    "path": "/api/v1/itemusages",
+    "method": "post",
+    "body": {
+     "limit": 1000,
+     "start_time": "${since}"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/cursor",
+     "more": "/has_more",
+     "next_body": {
+      "cursor": "${cursor}"
+     }
+    }
+   },
+   {
+    "name": "signin_attempts",
+    "path": "/api/v1/signinattempts",
+    "method": "post",
+    "body": {
+     "limit": 1000,
+     "start_time": "${since}"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/cursor",
+     "more": "/has_more",
+     "next_body": {
+      "cursor": "${cursor}"
+     }
+    }
+   }
+  ]
+ },
+ {
+  "id": "akamai_waf",
+  "title": "Akamai WAF",
+  "category": "security",
+  "color": "#0099CC",
+  "mono": "AK",
+  "docs": "Security events of a security configuration (SIEM API, the last 11 hours: the API keeps 12), signed with an EdgeGrid API client.",
+  "base": "https://${host}",
+  "auth": {
+   "kind": "edgegrid",
+   "client_token": "${client_token}",
+   "client_secret": "${client_secret}",
+   "access_token": "${access_token}"
+  },
+  "settings": [
+   {
+    "key": "host",
+    "title": "API host (akab-xxxx.luna.akamaiapis.net)"
+   },
+   {
+    "key": "client_token",
+    "title": "Client token",
+    "secret": true
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "access_token",
+    "title": "Access token",
+    "secret": true
+   },
+   {
+    "key": "config_id",
+    "title": "Security configuration ID"
+   }
+  ],
+  "tables": [
+   {
+    "name": "security_events",
+    "path": "/siem/v1/configs/${config_id}",
+    "query": {
+     "from": "${recent_epoch}",
+     "limit": "${max_rows}"
+    },
+    "format": "ndjson",
+    "records": "/attackData"
+   }
+  ]
+ },
+ {
+  "id": "atlassian_audit",
+  "title": "Atlassian Audit Logs",
+  "category": "security",
+  "color": "#0052CC",
+  "mono": "AT",
+  "docs": "Audit events of the window and managed users of an Atlassian organization (an organization API key).",
+  "base": "https://api.atlassian.com/admin/v1/orgs/${org_id}",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "org_id",
+    "title": "Organization ID"
+   },
+   {
+    "key": "token",
+    "title": "Organization API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "events",
+    "path": "/events",
+    "query": {
+     "from": "${since_ms}"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/users",
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   }
+  ]
+ },
+ {
+  "id": "box_audit",
+  "title": "Box Audit Logs",
+  "category": "security",
+  "color": "#0061D5",
+  "mono": "BX",
+  "docs": "Enterprise events of the window (admin_logs) and users (a Box app with client credentials grant, authorized for the enterprise).",
+  "base": "https://api.box.com/2.0",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://api.box.com/oauth2/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "extra": {
+    "box_subject_type": "enterprise",
+    "box_subject_id": "${enterprise_id}"
+   }
+  },
+  "settings": [
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "enterprise_id",
+    "title": "Enterprise ID"
+   }
+  ],
+  "tables": [
+   {
+    "name": "events",
+    "path": "/events",
+    "query": {
+     "stream_type": "admin_logs",
+     "created_after": "${since}",
+     "limit": "500"
+    },
+    "records": "/entries",
+    "pagination": {
+     "kind": "cursor",
+     "param": "stream_position",
+     "from": "/next_stream_position"
+    }
+   },
+   {
+    "name": "users",
+    "path": "/users",
+    "records": "/entries",
+    "pagination": {
+     "kind": "offset",
+     "param": "offset",
+     "start": 0,
+     "size": 1000,
+     "size_param": "limit"
+    }
+   }
+  ]
+ },
+ {
+  "id": "crowdstrike",
+  "title": "CrowdStrike Falcon Event Stream",
+  "category": "security",
+  "color": "#FC0000",
+  "mono": "CS",
+  "docs": "Falcon events read from the event stream for a moment at each refresh (an API client with the <code>Event streams: read</code> scope).",
+  "base": "${url}",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "${url}/oauth2/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "API URL (api.us-2.crowdstrike.com, api.eu-1.crowdstrike.com…)",
+    "default": "https://api.crowdstrike.com"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "app_id",
+    "title": "Application ID (names the stream)",
+    "default": "cube"
+   }
+  ],
+  "tables": [
+   {
+    "name": "events",
+    "path": "/sensors/entities/datafeed/v2"
+   }
+  ],
+  "special": "crowdstrike"
+ },
+ {
+  "id": "entra_id",
+  "title": "Microsoft Entra ID",
+  "category": "security",
+  "color": "#0078D4",
+  "mono": "EN",
+  "docs": "Users, groups, applications, service principals, devices, role assignments, and the directory audit and sign-in logs of the window (an app registration with Directory.Read.All and AuditLog.Read.All).",
+  "base": "https://graph.microsoft.com/v1.0",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://login.microsoftonline.com/${tenant_id}/oauth2/v2.0/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "scope": "https://graph.microsoft.com/.default"
+  },
+  "settings": [
+   {
+    "key": "tenant_id",
+    "title": "Directory (tenant) ID"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "users",
+    "path": "/users",
+    "query": {
+     "$top": "999"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "groups",
+    "path": "/groups",
+    "query": {
+     "$top": "999"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "applications",
+    "path": "/applications",
+    "query": {
+     "$top": "999"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "service_principals",
+    "path": "/servicePrincipals",
+    "query": {
+     "$top": "999"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "devices",
+    "path": "/devices",
+    "query": {
+     "$top": "999"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "directory_roles",
+    "path": "/directoryRoles",
+    "query": {},
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "role_assignments",
+    "path": "/roleManagement/directory/roleAssignments",
+    "query": {},
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "audit_logs",
+    "path": "/auditLogs/directoryAudits",
+    "query": {
+     "$filter": "activityDateTime ge ${since}"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "sign_ins",
+    "path": "/auditLogs/signIns",
+    "query": {
+     "$filter": "createdDateTime ge ${since}"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   }
+  ]
+ },
+ {
+  "id": "ms_graph_security",
+  "title": "Microsoft Graph Logs",
+  "category": "security",
+  "color": "#0078D4",
+  "mono": "MG",
+  "docs": "Security alerts and incidents of Defender XDR and Sentinel through Microsoft Graph, and secure scores (SecurityAlert.Read.All, SecurityIncident.Read.All).",
+  "base": "https://graph.microsoft.com/v1.0",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://login.microsoftonline.com/${tenant_id}/oauth2/v2.0/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "scope": "https://graph.microsoft.com/.default"
+  },
+  "settings": [
+   {
+    "key": "tenant_id",
+    "title": "Directory (tenant) ID"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "alerts",
+    "path": "/security/alerts_v2",
+    "query": {
+     "$filter": "createdDateTime ge ${since}"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "incidents",
+    "path": "/security/incidents",
+    "query": {
+     "$filter": "createdDateTime ge ${since}"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   },
+   {
+    "name": "secure_scores",
+    "path": "/security/secureScores",
+    "query": {
+     "$top": "100"
+    },
+    "records": "/value",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/@odata.nextLink"
+    }
+   }
+  ]
+ },
+ {
+  "id": "m365_audit",
+  "title": "Microsoft 365 Unified Audit Logs",
+  "category": "security",
+  "color": "#D83B01",
+  "mono": "M3",
+  "docs": "Unified audit events of the last 24 hours (Office 365 Management Activity API). The tenant must already have a subscription started for each content type: this connector only reads (<code>POST …/subscriptions/start?contentType=Audit.General</code> starts one).",
+  "base": "https://manage.office.com/api/v1.0/${tenant_id}/activity/feed",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://login.microsoftonline.com/${tenant_id}/oauth2/v2.0/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "scope": "https://manage.office.com/.default"
+  },
+  "settings": [
+   {
+    "key": "tenant_id",
+    "title": "Directory (tenant) ID"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   },
+   {
+    "key": "content_types",
+    "title": "Content types, comma-separated",
+    "default": "Audit.AzureActiveDirectory,Audit.Exchange,Audit.SharePoint,Audit.General"
+   }
+  ],
+  "tables": [
+   {
+    "name": "blobs_${item}",
+    "path": "/subscriptions/content",
+    "items": "content_types",
+    "hidden": true,
+    "query": {
+     "contentType": "${item}",
+     "startTime": "${yesterday}",
+     "endTime": "${now}"
+    },
+    "records": ""
+   },
+   {
+    "name": "audit_${item}",
+    "path": "${each}",
+    "items": "content_types",
+    "each": {
+     "table": "blobs_${item}",
+     "field": "/contentUri",
+     "max": 500
+    },
+    "records": ""
+   }
+  ]
+ },
+ {
+  "id": "okta",
+  "title": "Okta",
+  "category": "security",
+  "color": "#007DC1",
+  "mono": "OK",
+  "docs": "Users, groups, applications, devices, sign-on policies and admin roles (an API token of a read-only admin).",
+  "base": "https://${domain}/api/v1",
+  "auth": {
+   "kind": "header",
+   "name": "Authorization",
+   "value": "SSWS ${token}"
+  },
+  "settings": [
+   {
+    "key": "domain",
+    "title": "Okta domain (acme.okta.com)"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "users",
+    "path": "/users",
+    "query": {
+     "limit": "200"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "groups",
+    "path": "/groups",
+    "query": {
+     "limit": "200"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "apps",
+    "path": "/apps",
+    "query": {
+     "limit": "200"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "devices",
+    "path": "/devices",
+    "query": {
+     "limit": "200"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   },
+   {
+    "name": "policies",
+    "path": "/policies",
+    "query": {
+     "type": "OKTA_SIGN_ON"
+    },
+    "records": ""
+   },
+   {
+    "name": "admin_roles",
+    "path": "/iam/roles",
+    "records": "/roles",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/_links/next/href"
+    }
+   }
+  ]
+ },
+ {
+  "id": "okta_system_log",
+  "title": "Okta System Logs",
+  "category": "security",
+  "color": "#007DC1",
+  "mono": "OS",
+  "docs": "System Log events of the window (an API token of a read-only admin).",
+  "base": "https://${domain}/api/v1",
+  "auth": {
+   "kind": "header",
+   "name": "Authorization",
+   "value": "SSWS ${token}"
+  },
+  "settings": [
+   {
+    "key": "domain",
+    "title": "Okta domain (acme.okta.com)"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "events",
+    "path": "/logs",
+    "query": {
+     "since": "${since}",
+     "limit": "1000"
+    },
+    "records": "",
+    "pagination": {
+     "kind": "link_header"
+    }
+   }
+  ]
+ },
+ {
+  "id": "google_workspace",
+  "title": "Google Workspace",
+  "category": "security",
+  "color": "#4285F4",
+  "mono": "GW",
+  "docs": "Audit activities of the window per application (Admin SDK Reports API): a service account with domain-wide delegation of <code>admin.reports.audit.readonly</code>, acting as an admin.",
+  "base": "https://admin.googleapis.com/admin/reports/v1",
+  "auth": {
+   "kind": "google_service_account",
+   "key": "${key}",
+   "scopes": [
+    "https://www.googleapis.com/auth/admin.reports.audit.readonly"
+   ],
+   "subject": "${admin}"
+  },
+  "settings": [
+   {
+    "key": "key",
+    "title": "Service account key (JSON)",
+    "secret": true
+   },
+   {
+    "key": "admin",
+    "title": "Admin to act as (admin@acme.com)"
+   },
+   {
+    "key": "applications",
+    "title": "Applications, comma-separated",
+    "default": "login,admin,drive,token,groups,saml,mobile,calendar,user_accounts"
+   }
+  ],
+  "tables": [
+   {
+    "name": "activities_${item}",
+    "path": "/activity/users/all/applications/${item}",
+    "items": "applications",
+    "query": {
+     "startTime": "${since}",
+     "maxResults": "1000"
+    },
+    "records": "/items",
+    "pagination": {
+     "kind": "cursor",
+     "param": "pageToken",
+     "from": "/nextPageToken"
+    }
+   }
+  ]
+ },
+ {
+  "id": "sentinelone",
+  "title": "SentinelOne Activity Logs",
+  "category": "security",
+  "color": "#6B2EF0",
+  "mono": "S1",
+  "docs": "Activities of the window, threats, alerts and agents of the management console (an API token).",
+  "base": "https://${host}/web/api/v2.1",
+  "auth": {
+   "kind": "header",
+   "name": "Authorization",
+   "value": "ApiToken ${token}"
+  },
+  "settings": [
+   {
+    "key": "host",
+    "title": "Console host (acme.sentinelone.net)"
+   },
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "activities",
+    "path": "/activities",
+    "query": {
+     "createdAt__gte": "${since}",
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/pagination/nextCursor"
+    }
+   },
+   {
+    "name": "threats",
+    "path": "/threats",
+    "query": {
+     "createdAt__gte": "${since}",
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/pagination/nextCursor"
+    }
+   },
+   {
+    "name": "alerts",
+    "path": "/cloud-detection/alerts",
+    "query": {
+     "createdAt__gte": "${since}",
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/pagination/nextCursor"
+    }
+   },
+   {
+    "name": "agents",
+    "path": "/agents",
+    "query": {
+     "limit": "1000"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/pagination/nextCursor"
+    }
+   }
+  ]
+ },
+ {
+  "id": "snyk",
+  "title": "Snyk Audit Logs",
+  "category": "security",
+  "color": "#4C4A73",
+  "mono": "SY",
+  "docs": "Audit logs of the window of an organization (and of a group, when given), organizations and issues (a service account token).",
+  "base": "https://api.snyk.io/rest",
+  "auth": {
+   "kind": "header",
+   "name": "Authorization",
+   "value": "token ${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "API token",
+    "secret": true
+   },
+   {
+    "key": "org_id",
+    "title": "Organization ID"
+   },
+   {
+    "key": "group_id",
+    "title": "Group ID",
+    "optional": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "org_audit_logs",
+    "path": "/orgs/${org_id}/audit_logs/search",
+    "query": {
+     "version": "2024-10-15",
+     "from": "${since}"
+    },
+    "records": "/data/items",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "group_audit_logs",
+    "path": "/groups/${group_id}/audit_logs/search",
+    "needs": "group_id",
+    "query": {
+     "version": "2024-10-15",
+     "from": "${since}"
+    },
+    "records": "/data/items",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "orgs",
+    "path": "/orgs",
+    "query": {
+     "version": "2024-10-15",
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   },
+   {
+    "name": "issues",
+    "path": "/orgs/${org_id}/issues",
+    "query": {
+     "version": "2024-10-15",
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "next_url",
+     "from": "/links/next"
+    }
+   }
+  ]
+ },
+ {
+  "id": "strac",
+  "title": "Strac",
+  "category": "security",
+  "color": "#5B2EFF",
+  "mono": "ST",
+  "docs": "Data-security audit events of Strac (an API key). The events endpoint can be changed if your Strac region documents another.",
+  "base": "${url}",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "API URL",
+    "default": "https://api.strac.io"
+   },
+   {
+    "key": "token",
+    "title": "API key",
+    "secret": true
+   },
+   {
+    "key": "events_path",
+    "title": "Audit events path",
+    "default": "/v1/audit-events"
+   }
+  ],
+  "tables": [
+   {
+    "name": "audit_events",
+    "path": "${events_path}",
+    "query": {
+     "start_time": "${since}"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/next_cursor"
+    }
+   }
+  ]
+ },
+ {
+  "id": "verkada",
+  "title": "Verkada",
+  "category": "security",
+  "color": "#111827",
+  "mono": "VK",
+  "docs": "Organization audit logs of the window and access-control users (an API key; a short-lived token is asked for).",
+  "base": "${url}",
+  "auth": {
+   "kind": "session",
+   "url": "${url}/token",
+   "headers": {
+    "x-api-key": "${token}"
+   },
+   "token": "/token",
+   "header": "x-verkada-auth",
+   "value": "${token}",
+   "minutes": 25
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "API URL (EU: https://api.eu.verkada.com)",
+    "default": "https://api.verkada.com"
+   },
+   {
+    "key": "token",
+    "title": "API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "audit_logs",
+    "path": "/core/v1/audit_log",
+    "query": {
+     "start_time": "${since_epoch}",
+     "end_time": "${now_epoch}",
+     "page_size": "200"
+    },
+    "records": "/audit_logs",
+    "pagination": {
+     "kind": "cursor",
+     "param": "page_token",
+     "from": "/next_page_token"
+    }
+   },
+   {
+    "name": "access_users",
+    "path": "/access/v1/access_users",
+    "records": "/access_members"
+   }
+  ]
+ },
+ {
+  "id": "wiz",
+  "title": "Wiz Audit Logs",
+  "category": "security",
+  "color": "#1A5CFF",
+  "mono": "WZ",
+  "docs": "Audit log entries of the window, issues and vulnerability findings (GraphQL API; a service account's client ID and secret).",
+  "base": "${api_url}",
+  "auth": {
+   "kind": "oauth_client_credentials",
+   "token_url": "https://auth.app.wiz.io/oauth/token",
+   "client_id": "${client_id}",
+   "client_secret": "${client_secret}",
+   "extra": {
+    "audience": "wiz-api"
+   }
+  },
+  "settings": [
+   {
+    "key": "api_url",
+    "title": "API endpoint (https://api.us17.app.wiz.io/graphql)"
+   },
+   {
+    "key": "client_id",
+    "title": "Client ID"
+   },
+   {
+    "key": "client_secret",
+    "title": "Client secret",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "audit_logs",
+    "path": "",
+    "method": "post",
+    "body": {
+     "query": "query($after: String) { auditLogEntries(first: 500, after: $after, filterBy: { timestamp: { after: \"${since}\" } }) { nodes { id timestamp action status requestingIP user { id name } serviceAccount { id name } } pageInfo { hasNextPage endCursor } } }",
+     "variables": {
+      "after": "${cursor}"
+     }
+    },
+    "records": "/data/auditLogEntries/nodes",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/data/auditLogEntries/pageInfo/endCursor",
+     "more": "/data/auditLogEntries/pageInfo/hasNextPage"
+    }
+   },
+   {
+    "name": "issues",
+    "path": "",
+    "method": "post",
+    "body": {
+     "query": "query($after: String) { issuesV2(first: 500, after: $after) { nodes { id type status severity createdAt updatedAt resolvedAt sourceRule { id name } entitySnapshot { id type name cloudPlatform subscriptionName } } pageInfo { hasNextPage endCursor } } }",
+     "variables": {
+      "after": "${cursor}"
+     }
+    },
+    "records": "/data/issuesV2/nodes",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/data/issuesV2/pageInfo/endCursor",
+     "more": "/data/issuesV2/pageInfo/hasNextPage"
+    }
+   },
+   {
+    "name": "vulnerability_findings",
+    "path": "",
+    "method": "post",
+    "body": {
+     "query": "query($after: String) { vulnerabilityFindings(first: 500, after: $after) { nodes { id name severity status firstDetectedAt lastDetectedAt fixedVersion vulnerableAsset { ... on VulnerableAssetBase { id name type } } } pageInfo { hasNextPage endCursor } } }",
+     "variables": {
+      "after": "${cursor}"
+     }
+    },
+    "records": "/data/vulnerabilityFindings/nodes",
+    "pagination": {
+     "kind": "body_cursor",
+     "from": "/data/vulnerabilityFindings/pageInfo/endCursor",
+     "more": "/data/vulnerabilityFindings/pageInfo/hasNextPage"
+    }
+   }
+  ]
+ },
+ {
+  "id": "anthropic",
+  "title": "Anthropic",
+  "category": "security",
+  "color": "#D97757",
+  "mono": "ANT",
+  "docs": "Members, workspaces, API keys, invites, and the message usage and cost reports of the window of an organization (an Admin API key).",
+  "base": "https://api.anthropic.com/v1/organizations",
+  "auth": {
+   "kind": "header",
+   "name": "x-api-key",
+   "value": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Admin API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "users",
+    "path": "/users",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after_id",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "workspaces",
+    "path": "/workspaces",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after_id",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "api_keys",
+    "path": "/api_keys",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after_id",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "invites",
+    "path": "/invites",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after_id",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "usage_messages",
+    "path": "/usage_report/messages",
+    "query": {
+     "starting_at": "${since}",
+     "bucket_width": "1d"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "page",
+     "from": "/next_page",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "cost_report",
+    "path": "/cost_report",
+    "query": {
+     "starting_at": "${since}"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "page",
+     "from": "/next_page",
+     "more": "/has_more"
+    }
+   }
+  ],
+  "headers": {
+   "anthropic-version": "2023-06-01"
+  }
+ },
+ {
+  "id": "openai",
+  "title": "OpenAI",
+  "category": "security",
+  "color": "#10A37F",
+  "mono": "OA",
+  "docs": "Users, projects, invites, audit logs of the window, and completion usage and costs by day (an Admin API key).",
+  "base": "https://api.openai.com/v1/organization",
+  "auth": {
+   "kind": "bearer",
+   "token": "${token}"
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Admin API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "users",
+    "path": "/users",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "projects",
+    "path": "/projects",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "invites",
+    "path": "/invites",
+    "query": {
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "audit_logs",
+    "path": "/audit_logs",
+    "query": {
+     "effective_at[gte]": "${since_epoch}",
+     "limit": "100"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "after",
+     "from": "/last_id",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "usage_completions",
+    "path": "/usage/completions",
+    "query": {
+     "start_time": "${since_epoch}",
+     "bucket_width": "1d"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "page",
+     "from": "/next_page",
+     "more": "/has_more"
+    }
+   },
+   {
+    "name": "costs",
+    "path": "/costs",
+    "query": {
+     "start_time": "${since_epoch}",
+     "bucket_width": "1d"
+    },
+    "records": "/data",
+    "pagination": {
+     "kind": "cursor",
+     "param": "page",
+     "from": "/next_page",
+     "more": "/has_more"
+    }
+   }
+  ]
+ },
+ {
+  "id": "cursor_audit_logs",
+  "title": "Anysphere Audit Logs",
+  "category": "security",
+  "color": "#000000",
+  "mono": "CU",
+  "docs": "Team audit-log events of the window of Cursor (Admin API key).",
+  "base": "https://api.cursor.com",
+  "auth": {
+   "kind": "basic",
+   "user": "${token}",
+   "password": ""
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Admin API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "audit_logs",
+    "path": "/teams/audit-logs",
+    "query": {
+     "startTime": "${since_ms}",
+     "endTime": "${now_ms}"
+    },
+    "records": "/events",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 500,
+     "size_param": "pageSize"
+    }
+   }
+  ]
+ },
+ {
+  "id": "cursor",
+  "title": "Anysphere Organization",
+  "category": "security",
+  "color": "#000000",
+  "mono": "CU",
+  "docs": "Team members, spend and daily usage of the window of Cursor (Admin API key).",
+  "base": "https://api.cursor.com",
+  "auth": {
+   "kind": "basic",
+   "user": "${token}",
+   "password": ""
+  },
+  "settings": [
+   {
+    "key": "token",
+    "title": "Admin API key",
+    "secret": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "members",
+    "path": "/teams/members",
+    "records": "/teamMembers"
+   },
+   {
+    "name": "spend",
+    "path": "/teams/spend",
+    "method": "post",
+    "body": {
+     "page": 1,
+     "pageSize": 1000
+    },
+    "records": "/teamMemberSpend"
+   },
+   {
+    "name": "daily_usage",
+    "path": "/teams/daily-usage-data",
+    "method": "post",
+    "body": {
+     "startDate": "${num:since_ms}",
+     "endDate": "${num:now_ms}"
+    },
+    "records": "/data"
+   }
+  ]
+ },
+ {
+  "id": "kafka",
+  "title": "Apache Kafka",
+  "category": "streaming",
+  "color": "#231F20",
+  "mono": "KF",
+  "docs": "The newest records of each topic you list (up to the row limit, split over the partitions), read without a consumer group: no offset is committed and no consumer is affected. Values that are JSON objects become columns.",
+  "base": "",
+  "auth": {
+   "kind": "none"
+  },
+  "settings": [
+   {
+    "key": "brokers",
+    "title": "Brokers, comma-separated (host:9092)"
+   },
+   {
+    "key": "topics",
+    "title": "Topics, comma-separated"
+   },
+   {
+    "key": "tls",
+    "title": "TLS (true/false)",
+    "default": "false"
+   },
+   {
+    "key": "sasl",
+    "title": "SASL mechanism: plain, scram-sha-256 or scram-sha-512",
+    "optional": true
+   },
+   {
+    "key": "user",
+    "title": "SASL user",
+    "optional": true
+   },
+   {
+    "key": "password",
+    "title": "SASL password",
+    "secret": true,
+    "optional": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "",
+    "items": "topics"
+   }
+  ],
+  "special": "kafka"
+ },
+ {
+  "id": "rabbitmq",
+  "title": "RabbitMQ",
+  "category": "streaming",
+  "color": "#FF6600",
+  "mono": "RB",
+  "docs": "Queues, exchanges and the first messages of the queues you list, read through the management API and put back at once (<code>ack_requeue_true</code>): nothing is consumed, but the messages read are marked redelivered.",
+  "base": "${url}",
+  "auth": {
+   "kind": "basic",
+   "user": "${user}",
+   "password": "${password}"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "Management API URL (https://host:15671)"
+   },
+   {
+    "key": "user",
+    "title": "User"
+   },
+   {
+    "key": "password",
+    "title": "Password",
+    "secret": true
+   },
+   {
+    "key": "vhost",
+    "title": "Virtual host",
+    "default": "/"
+   },
+   {
+    "key": "queues",
+    "title": "Queues to peek, comma-separated",
+    "optional": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "queues",
+    "path": "/api/queues/${vhost}",
+    "records": ""
+   },
+   {
+    "name": "exchanges",
+    "path": "/api/exchanges/${vhost}",
+    "records": ""
+   },
+   {
+    "name": "messages_${item}",
+    "path": "/api/queues/${vhost}/${item}/get",
+    "items": "queues",
+    "method": "post",
+    "body": {
+     "count": 1000,
+     "ackmode": "ack_requeue_true",
+     "encoding": "auto"
+    },
+    "records": ""
+   }
+  ]
+ },
+ {
+  "id": "kinesis",
+  "title": "Amazon Kinesis",
+  "category": "streaming",
+  "color": "#8C4FFF",
+  "mono": "KN",
+  "docs": "Records of each stream you list from the start of the window (GetRecords on every shard): reading moves no checkpoint and affects no consumer.",
+  "base": "https://kinesis.${region}.amazonaws.com",
+  "auth": {
+   "kind": "sigv4",
+   "access_key": "${access_key}",
+   "secret_key": "${secret_key}",
+   "region": "${region}",
+   "service": "kinesis"
+  },
+  "settings": [
+   {
+    "key": "region",
+    "title": "Region (us-east-1)"
+   },
+   {
+    "key": "access_key",
+    "title": "Access key ID"
+   },
+   {
+    "key": "secret_key",
+    "title": "Secret access key",
+    "secret": true
+   },
+   {
+    "key": "session_token",
+    "title": "Session token",
+    "secret": true,
+    "optional": true
+   },
+   {
+    "key": "streams",
+    "title": "Streams, comma-separated"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "",
+    "items": "streams"
+   }
+  ],
+  "special": "kinesis"
+ },
+ {
+  "id": "pubsub",
+  "title": "Google Pub/Sub",
+  "category": "streaming",
+  "color": "#4285F4",
+  "mono": "PS",
+  "docs": "Messages waiting on each subscription you list: pulled and given back at once (ack deadline 0), never acknowledged, so subscribers still receive them. Giving a message back counts as a delivery attempt: use a subscription made only for reading; one with a dead-letter policy is refused.",
+  "base": "https://pubsub.googleapis.com/v1",
+  "auth": {
+   "kind": "google_service_account",
+   "key": "${key}",
+   "scopes": [
+    "https://www.googleapis.com/auth/pubsub"
+   ]
+  },
+  "settings": [
+   {
+    "key": "key",
+    "title": "Service account key (JSON)",
+    "secret": true
+   },
+   {
+    "key": "project",
+    "title": "Project ID"
+   },
+   {
+    "key": "subscriptions",
+    "title": "Subscriptions, comma-separated"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "",
+    "items": "subscriptions"
+   }
+  ],
+  "special": "pubsub"
+ },
+ {
+  "id": "pulsar",
+  "title": "Apache Pulsar",
+  "category": "streaming",
+  "color": "#188FFF",
+  "mono": "PL",
+  "docs": "The newest messages of each persistent topic you list (tenant/namespace/topic), peeked through the admin API: no subscription moves (1000 per topic at most).",
+  "base": "${url}",
+  "auth": {
+   "kind": "none"
+  },
+  "settings": [
+   {
+    "key": "url",
+    "title": "Admin API URL (http://host:8080)"
+   },
+   {
+    "key": "token",
+    "title": "Token (JWT)",
+    "secret": true,
+    "optional": true
+   },
+   {
+    "key": "topics",
+    "title": "Topics, comma-separated (tenant/namespace/topic)"
+   }
+  ],
+  "tables": [
+   {
+    "name": "${item}",
+    "path": "",
+    "items": "topics"
+   }
+  ],
+  "special": "pulsar"
+ },
+ {
+  "id": "binance_web3",
+  "title": "Binance Web3",
+  "category": "web3",
+  "color": "#F0B90B",
+  "mono": "BN",
+  "docs": "On-chain market and wallet data of the <b>Binance Web3 API</b> (web3.binance.com): supported chains, hot tokens, tokenized real-world assets, and, for the wallet addresses you list, token balances and transactions; for one token contract, its latest DEX trades and liquidity pools. Create an API key (BX-…) and its secret key in the Binance Web3 developer portal. Requests are signed (HMAC-SHA256); the API allows 5 requests per second per endpoint, so reads pause between pages. One chain per connection (1 Ethereum, 56 BNB Chain, CT_501 Solana…: see the chains table).",
+  "base": "https://web3.binance.com/build",
+  "auth": {
+   "kind": "binance_web3",
+   "api_key": "${api_key}",
+   "secret_key": "${secret_key}"
+  },
+  "settings": [
+   {
+    "key": "api_key",
+    "title": "API key (BX-…)",
+    "secret": true
+   },
+   {
+    "key": "secret_key",
+    "title": "Secret key",
+    "secret": true
+   },
+   {
+    "key": "chain_id",
+    "title": "Chain ID",
+    "default": "1"
+   },
+   {
+    "key": "addresses",
+    "title": "Wallet addresses, comma-separated",
+    "optional": true
+   },
+   {
+    "key": "token_address",
+    "title": "Token contract address (trades and liquidity)",
+    "optional": true
+   }
+  ],
+  "tables": [
+   {
+    "name": "chains",
+    "path": "/api/v1/dex/market/supported/chain",
+    "records": "/data"
+   },
+   {
+    "name": "wallet_chains",
+    "path": "/api/v1/dex/balance/supported/chain",
+    "records": "/data"
+   },
+   {
+    "name": "hot_tokens",
+    "path": "/api/v1/dex/market/token/hot-token",
+    "query": {
+     "binanceChainId": "${chain_id}"
+    },
+    "records": "/data/items"
+   },
+   {
+    "name": "rwa_platforms",
+    "path": "/api/v1/dex/market/rwa/platforms",
+    "records": "/data"
+   },
+   {
+    "name": "rwa_tokens",
+    "path": "/api/v1/dex/market/rwa/tokens",
+    "records": "/data"
+   },
+   {
+    "name": "wallet_balances",
+    "path": "/api/v1/dex/balance/all-token-balances-by-address",
+    "needs": "addresses",
+    "each": {
+     "setting": "addresses",
+     "max": 200
+    },
+    "query": {
+     "address": "${each}",
+     "chains": "${chain_id}"
+    },
+    "records": "/data/0/tokenAssets",
+    "pagination": {
+     "kind": "page",
+     "param": "page",
+     "start": 1,
+     "size": 100,
+     "size_param": "pageSize"
+    }
+   },
+   {
+    "name": "wallet_transactions",
+    "path": "/api/v1/dex/post-transaction/transactions-by-address",
+    "needs": "addresses",
+    "each": {
+     "setting": "addresses",
+     "max": 200
+    },
+    "query": {
+     "address": "${each}",
+     "chains": "${chain_id}",
+     "limit": "100"
+    },
+    "records": "/data/0/transactionList",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/data/0/cursor"
+    }
+   },
+   {
+    "name": "token_trades",
+    "path": "/api/v1/dex/market/trades",
+    "needs": "token_address",
+    "query": {
+     "binanceChainId": "${chain_id}",
+     "tokenContractAddress": "${token_address}",
+     "limit": "100"
+    },
+    "records": "/data/trades",
+    "pagination": {
+     "kind": "cursor",
+     "param": "cursor",
+     "from": "/data/cursor"
+    }
+   },
+   {
+    "name": "token_liquidity",
+    "path": "/api/v1/dex/market/token/top-liquidity",
+    "needs": "token_address",
+    "query": {
+     "binanceChainId": "${chain_id}",
+     "tokenContractAddress": "${token_address}"
+    },
+    "records": "/data"
+   }
+  ],
+  "pause_ms": 250,
+  "success": {
+   "pointer": "/code",
+   "equals": 0,
+   "message": "/msg",
+   "retry": [
+    42900,
+    50000,
+    50001
+   ]
+  }
+ }
+]

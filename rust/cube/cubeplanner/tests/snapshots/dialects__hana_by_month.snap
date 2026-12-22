@@ -1,0 +1,10 @@
+---
+source: cubeplanner/tests/dialects.rs
+expression: "by_month(Dialect :: Hana).sql"
+---
+SELECT TO_TIMESTAMP(TO_VARCHAR(UTCTOLOCAL("orders".created_at, 'UTC'), 'YYYY-MM') || '-01', 'YYYY-MM-DD') "orders__created_at_month", count("orders".id) "orders__count" 
+FROM  (SELECT * FROM public.orders WHERE (created_at >= TO_TIMESTAMP(REPLACE(REPLACE(?, 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3') AND created_at <= TO_TIMESTAMP(REPLACE(REPLACE(?, 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3')) AND 1 = 1
+)  AS "orders"
+WHERE ("orders".created_at >= TO_TIMESTAMP(REPLACE(REPLACE(?, 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3') AND "orders".created_at <= TO_TIMESTAMP(REPLACE(REPLACE(?, 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3'))
+GROUP BY TO_TIMESTAMP(TO_VARCHAR(UTCTOLOCAL("orders".created_at, 'UTC'), 'YYYY-MM') || '-01', 'YYYY-MM-DD')
+ORDER BY  1  ASC

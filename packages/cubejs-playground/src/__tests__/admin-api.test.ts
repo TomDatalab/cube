@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   adminApi, assignableDataSources, attributesFromPairs, moveTargets, ownerLabel,
-  restrictionSummary, withImplied,
+  PERMISSION_LABELS, restrictionSummary, withImplied,
 } from '../pages/Admin/api';
 
 function answer(status: number, body: unknown) {
@@ -50,13 +50,13 @@ describe('the Admin page API client', () => {
   });
 
   it('posts JSON bodies', async () => {
-    await adminApi('/cube').createUser({ id: 'ana', name: 'Ana', password: 'a-long-password' });
+    await adminApi('/cube').createUser({ username: 'ana', name: 'Ana', password: 'a-long-password' });
 
     const { url, init, headers } = lastCall();
     expect(url).toBe('/cube/v1/users');
     expect(init.method).toBe('POST');
     expect(headers.get('Content-Type')).toBe('application/json');
-    expect(JSON.parse(init.body)).toEqual({ id: 'ana', name: 'Ana', password: 'a-long-password' });
+    expect(JSON.parse(init.body)).toEqual({ username: 'ana', name: 'Ana', password: 'a-long-password' });
   });
 
   it('encodes ids in paths', async () => {
@@ -219,10 +219,29 @@ describe('the Admin page API client', () => {
     expect(JSON.parse(init.body)).toEqual({ workspaceId: 'w2' });
   });
 
+  it('deletes a user', async () => {
+    fetchMock.mockReturnValueOnce(answer(204, null));
+    await adminApi('/cube').deleteUser('u/1');
+
+    const { url, init } = lastCall();
+    expect(url).toBe('/cube/v1/users/u%2F1');
+    expect(init.method).toBe('DELETE');
+  });
+
+  it('names the connections released to a workspace', async () => {
+    fetchMock.mockReturnValueOnce(answer(200, { connections: [{ name: 'sales_pg' }, { name: 'ops' }] }));
+
+    expect(await adminApi('/cube').releasedConnections('w/1')).toEqual(['sales_pg', 'ops']);
+    expect(lastCall().url).toBe('/cube/v1/workspaces/w%2F1/connections');
+  });
+
   it('lists and adds rule members', async () => {
     fetchMock.mockReturnValueOnce(answer(200, { members: [{ user: 'ana' }, { user: 'bia' }] }));
 
-    expect(await adminApi('/cube').ruleMembers('r1')).toEqual(['ana', 'bia']);
+    expect(await adminApi('/cube').ruleMembers('r1')).toEqual([
+      { user: 'ana', username: null },
+      { user: 'bia', username: null },
+    ]);
 
     await adminApi('/cube').addRuleMember('r1', 'a b');
     const { url, init } = lastCall();
@@ -234,8 +253,13 @@ describe('the Admin page API client', () => {
     expect(withImplied(['query'])).toEqual(['view', 'query']);
     expect(withImplied(['write_objects'])).toEqual(['view', 'read_objects', 'write_objects']);
     expect(withImplied(['manage'])).toEqual(
-      ['view', 'query', 'read_objects', 'write_objects', 'execute', 'manage']
+      ['view', 'query', 'read_objects', 'write_objects', 'write_data', 'read_files', 'write_files', 'execute', 'manage']
     );
+    expect(withImplied(['write_files'])).toEqual(['view', 'read_files', 'write_files']);
+    // Writing with SQL needs its own grant: manage does not bring it, and it brings query.
+    expect(withImplied(['sql_write'])).toEqual(['view', 'query', 'sql_write']);
+    expect(withImplied(['manage', 'sql_write'])).toContain('sql_write');
+    expect(PERMISSION_LABELS.sql_write).toBe('Write with SQL (SQL Runner: INSERT, UPDATE, DELETE, DROP...)');
     expect(withImplied([])).toEqual([]);
   });
 

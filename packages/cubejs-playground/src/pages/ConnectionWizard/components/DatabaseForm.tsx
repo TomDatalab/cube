@@ -2,6 +2,7 @@ import { Button, Form, Input } from 'antd';
 import { useEffect } from 'react';
 
 import Base64Upload from './Base64Upload';
+import { isSecretSetting } from '../../../shared/secret-setting';
 
 function databaseFormControl(param) {
   if (!param.title) {
@@ -17,7 +18,7 @@ function databaseFormControl(param) {
     );
   }
 
-  if (param.env === 'CUBEJS_DB_PASS') {
+  if (isSecretSetting(param.env)) {
     return <Input.Password data-testid={param.env} />;
   }
 

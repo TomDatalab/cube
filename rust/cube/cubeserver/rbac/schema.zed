@@ -14,7 +14,7 @@ definition organization {
     relation rule: rule
 
     permission admin = owner + platform->manage
-    permission view = admin + member + rule->member
+    permission view = admin + member + rule->members
     permission manage_connections = admin
 }
 
@@ -29,14 +29,25 @@ definition workspace {
     relation viewer_rule: rule
     // Regras com uma role da organização: cada permissão vem da role.
     relation rule: rule
+    // Regras com escopo de uma pasta: seus membros veem o workspace (para
+    // chegar à pasta), sem ler os objetos dele.
+    relation folder_rule: rule
 
-    permission manage = owner + owner_rule->member + rule->manage + organization->admin
-    permission edit = editor + editor_rule->member + manage
-    permission view = viewer + viewer_rule->member + rule->view + edit
-    permission query = viewer + viewer_rule->member + rule->query + edit
-    permission read_objects = viewer + viewer_rule->member + rule->read_objects + edit
+    permission manage = owner + owner_rule->members + rule->manage + organization->admin
+    permission edit = editor + editor_rule->members + manage
+    permission view = viewer + viewer_rule->members + rule->view + folder_rule->members + edit
+    permission query = viewer + viewer_rule->members + rule->query + edit
+    permission read_objects = viewer + viewer_rule->members + rule->read_objects + edit
     permission write_objects = rule->write_objects + edit
+    // Inserir, alterar e apagar linhas pelas ações de um formulário.
+    permission write_data = rule->write_data + edit
+    // Rodar no SQL Runner o que não é SELECT (INSERT, DELETE, DROP...): nenhuma
+    // regra filtra, então só uma role que conceda ou um admin da organização.
+    permission sql_write = rule->sql_write + organization->admin
     permission execute = rule->execute + manage
+    // Arquivos do STORAGE (pastas `storage` do workspace).
+    permission read_files = viewer + viewer_rule->members + rule->read_files + edit
+    permission write_files = rule->write_files + edit
 }
 
 // Uma role definida por uma organização: cada permissão concedida é
@@ -46,22 +57,39 @@ definition role {
     relation can_query: user:*
     relation can_read_objects: user:*
     relation can_write_objects: user:*
+    relation can_write_data: user:*
+    relation can_sql_write: user:*
     relation can_execute: user:*
     relation can_manage: user:*
+    relation can_read_files: user:*
+    relation can_write_files: user:*
+}
+
+// Um grupo de usuários de uma organização; colocado em regras, seus membros
+// são membros delas (`rule#group@group`).
+definition group {
+    relation member: user
 }
 
 // Um papel nomeado em um workspace: um papel pronto (owner_rule, editor_rule,
 // viewer_rule do workspace) ou uma role da organização (`role`).
 definition rule {
     relation member: user
+    relation group: group
     relation role: role
 
-    permission view = member & role->can_view
-    permission query = member & role->can_query
-    permission read_objects = member & role->can_read_objects
-    permission write_objects = member & role->can_write_objects
-    permission execute = member & role->can_execute
-    permission manage = member & role->can_manage
+    // Os membros diretos e os dos grupos da regra.
+    permission members = member + group->member
+    permission view = members & role->can_view
+    permission query = members & role->can_query
+    permission read_objects = members & role->can_read_objects
+    permission write_objects = members & role->can_write_objects
+    permission write_data = members & role->can_write_data
+    permission sql_write = members & role->can_sql_write
+    permission execute = members & role->can_execute
+    permission manage = members & role->can_manage
+    permission read_files = members & role->can_read_files
+    permission write_files = members & role->can_write_files
 }
 
 definition connection {
@@ -73,8 +101,36 @@ definition connection {
     permission query = workspace->query + manage
 }
 
-definition object {
+// Uma pasta de objetos de um workspace. Aberta, herda do workspace (no
+// primeiro nível) ou da pasta-mãe; restrita, só suas regras e quem gerencia
+// o workspace a alcançam.
+definition folder {
+    // Sempre: o workspace da pasta (quem o gerencia gerencia a pasta).
     relation workspace: workspace
-    permission read = workspace->read_objects
-    permission write = workspace->write_objects
+    // Pasta aberta de primeiro nível: herda do workspace.
+    relation inherit_workspace: workspace
+    // Pasta aberta dentro de outra: herda da pasta-mãe.
+    relation inherit_folder: folder
+    // Regras com escopo desta pasta.
+    relation rule: rule
+    // Pasta de STORAGE aberta de primeiro nível: herda os arquivos do workspace.
+    relation inherit_workspace_files: workspace
+    // A pasta `public` do STORAGE: quem enxerga a organização a lê.
+    relation organization: organization
+
+    permission manage = workspace->manage + rule->manage + inherit_folder->manage
+    permission write = inherit_workspace->write_objects + inherit_folder->write + rule->write_objects + manage
+    permission read = inherit_workspace->read_objects + inherit_folder->read + rule->read_objects + write
+    // Pastas de STORAGE: os arquivos, pelas permissões read_files/write_files.
+    permission write_files = inherit_workspace_files->write_files + inherit_folder->write_files + rule->write_files + manage
+    permission read_files = organization->view + inherit_workspace_files->read_files + inherit_folder->read_files + rule->read_files + write_files
+}
+
+definition object {
+    // Objeto na raiz do workspace.
+    relation workspace: workspace
+    // Objeto numa pasta (no lugar de `workspace`).
+    relation folder: folder
+    permission read = workspace->read_objects + folder->read
+    permission write = workspace->write_objects + folder->write
 }

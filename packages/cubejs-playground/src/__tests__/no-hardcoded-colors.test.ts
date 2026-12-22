@@ -13,8 +13,21 @@ const EXCEPTIONS: [string, string][] = [
   ['variables.ts', ''],
   // brand logo, not used in the UI chrome
   ['shared/icons/CubejsIcon.tsx', ''],
+  // connector logos: monograms on each brand's colour, the same in both themes
+  ['shared/rest-connectors.ts', ''],
+  ['shared/env-vars-db-map.tsx', "connectorLogo('gcs', '#4285F4', 'GCS')"],
+  // the sign-in providers' own marks on their buttons
+  ['pages/Login/providerIcons.tsx', ''],
   // chart series palettes, they read well on both backgrounds
   ['QueryBuilderV2/utils/chart-colors.ts', ''],
+  // mapcn's map component, copied as its registry intends (MapLibre paint takes concrete colors)
+  ['components/ui/map.tsx', ''],
+  // file-manager icons (folder, dashboard sheet): like a desktop's, the same in both themes
+  ['pages/Explorer/fileIcons.tsx', ''],
+  // asset icons on the map and in list filters (FPSO, platform, well...): drawings, the same in both themes
+  ['pages/Explorer/assetIcons.tsx', ''],
+  // field outlines on the map: MapLibre paint takes concrete colors, one that reads on map and satellite
+  ['pages/Explorer/MapVisual.tsx', 'color="#5eead4"'],
   // terminal (ANSI) palette of the error output
   ['components/Error/utils.ts', ''],
   // recharts default pie fill, replaced by each Cell

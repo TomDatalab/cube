@@ -28,11 +28,11 @@ export const LANGUAGE_MAP = {
 
 export type FileExtension = keyof typeof LANGUAGE_MAP;
 
-const PURPLE = '#2f5597';
+const PURPLE = '#2a72e7';
 const PINK = '#D3005A';
 const GREEN = '#30A666';
 const VIOLET = '#993388';
-const DARK = '#21263f';
+const DARK = '#3b3838';
 const GREY = '#828282';
 const BROWN = '#986801';
 
@@ -75,45 +75,45 @@ editor.defineTheme('cube-dark', {
   base: 'vs-dark',
   inherit: true,
   colors: {
-    'editor.background': '#1e2337',
-    'editor.foreground': '#e8eaf3',
-    'editor.lineHighlightBackground': '#333a57',
-    'editor.lineHighlightBorder': '#333a57',
-    'editor.selectionBackground': '#8fb4e644',
-    'editor.inactiveSelectionBackground': '#8fb4e626',
-    'editorCursor.foreground': '#8fb4e6',
-    'editorLineNumber.foreground': '#6f7594',
-    'editorLineNumber.activeForeground': '#e8eaf3',
-    'editorWidget.background': '#262c43',
-    'editorWidget.border': '#333a57',
-    'editorGutter.background': '#1e2337',
-    'scrollbarSlider.background': '#8fb4e633',
-    'scrollbarSlider.hoverBackground': '#8fb4e655',
+    'editor.background': '#262626',
+    'editor.foreground': '#eaeaea',
+    'editor.lineHighlightBackground': '#3a3a3a',
+    'editor.lineHighlightBorder': '#3a3a3a',
+    'editor.selectionBackground': '#7bb1f444',
+    'editor.inactiveSelectionBackground': '#7bb1f426',
+    'editorCursor.foreground': '#7bb1f4',
+    'editorLineNumber.foreground': '#737373',
+    'editorLineNumber.activeForeground': '#eaeaea',
+    'editorWidget.background': '#2e2e2e',
+    'editorWidget.border': '#3a3a3a',
+    'editorGutter.background': '#262626',
+    'scrollbarSlider.background': '#7bb1f433',
+    'scrollbarSlider.hoverBackground': '#7bb1f455',
   },
   rules: [
-    { token: 'keyword.sql', foreground: '#9fbeeb' },
+    { token: 'keyword.sql', foreground: '#a4cdf8' },
     { token: 'number.sql', foreground: '#e0b25c' },
-    { token: 'constant.other.table-name.sql', foreground: '#9fbeeb' },
+    { token: 'constant.other.table-name.sql', foreground: '#a4cdf8' },
     { token: 'string.sql', foreground: '#5fd39a' },
-    { token: 'comment.js', foreground: '#7c82a3' },
-    { token: 'comment.yaml', foreground: '#7c82a3' },
-    { token: 'identifier', foreground: '#e8eaf3' },
+    { token: 'comment.js', foreground: '#8a8a8a' },
+    { token: 'comment.yaml', foreground: '#8a8a8a' },
+    { token: 'identifier', foreground: '#eaeaea' },
     { token: 'operators', foreground: '#5fd39a' },
     { token: 'number', foreground: '#5fd39a' },
     { token: 'number.yaml', foreground: '#ff7da0' },
     { token: 'entity', foreground: '#5fd39a' },
-    { token: 'keyword', foreground: '#9fbeeb' },
-    { token: 'keyword.json', foreground: '#9fbeeb' },
+    { token: 'keyword', foreground: '#a4cdf8' },
+    { token: 'keyword.json', foreground: '#a4cdf8' },
     { token: 'string', foreground: '#ff7da0' },
     { token: 'string.key.json', foreground: '#ff7da0' },
-    { token: 'string.yaml', foreground: '#9fbeeb' },
-    { token: 'string.value.json', foreground: '#9fbeeb' },
+    { token: 'string.yaml', foreground: '#a4cdf8' },
+    { token: 'string.value.json', foreground: '#a4cdf8' },
     { token: 'regexp', foreground: '#ff7da0' },
     { token: 'annotation', foreground: '#ff7da0' },
-    { token: 'type', foreground: '#e8eaf3' },
-    { token: 'constant', foreground: '#9fbeeb' },
-    { token: 'variable', foreground: '#9fbeeb' },
-    { token: 'operator.sql', foreground: '#9fbeeb' },
+    { token: 'type', foreground: '#eaeaea' },
+    { token: 'constant', foreground: '#a4cdf8' },
+    { token: 'variable', foreground: '#a4cdf8' },
+    { token: 'operator.sql', foreground: '#a4cdf8' },
     { token: 'delimiter', foreground: '#d58bd0' },
     { token: 'operators.yaml', foreground: '#d58bd0' },
     { token: 'tag', foreground: '#d58bd0' },

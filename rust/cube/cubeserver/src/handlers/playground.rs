@@ -60,21 +60,43 @@ pub fn playground_key() -> &'static str {
 pub fn routes(state: AppState) -> Router<AppState> {
     let keyed = Router::new()
         .route("/playground/generate-schema", post(generate_schema))
-        .route(
-            "/playground/data-sources",
-            get(super::data_sources::list).post(super::data_sources::create_unless_tracked),
-        )
-        .route(
-            "/playground/data-sources/test",
-            post(super::data_sources::test),
-        )
-        .route(
-            "/playground/data-sources/:name",
-            get(super::data_sources::get)
-                .put(super::data_sources::update)
-                .delete(super::data_sources::delete_with_its_grants),
-        )
         .route_layer(axum::middleware::from_fn(require_key));
+    // The Data Source page. With RBAC on, organization owners use it too,
+    // each for its own organizations (`connections::page`).
+    let data_sources = match state.rbac {
+        None => Router::new()
+            .route(
+                "/playground/data-sources",
+                get(super::data_sources::list).post(super::data_sources::create_unless_tracked),
+            )
+            .route(
+                "/playground/data-sources/test",
+                post(super::data_sources::test),
+            )
+            .route(
+                "/playground/data-sources/:name",
+                get(super::data_sources::get)
+                    .put(super::data_sources::update)
+                    .delete(super::data_sources::delete_with_its_grants),
+            )
+            .route_layer(axum::middleware::from_fn(require_key)),
+        Some(_) => {
+            use crate::rbac::handlers::connections::page;
+            Router::new()
+                .route("/playground/data-sources", get(page::list).post(page::create))
+                .route("/playground/data-sources/test", post(page::test))
+                .route(
+                    "/playground/data-sources/:name",
+                    get(page::get).put(page::update).delete(page::delete),
+                )
+                .route_layer(axum::middleware::from_fn(require_key))
+                .route_layer(axum::middleware::from_fn(require_login))
+                .route_layer(axum::middleware::from_fn_with_state(
+                    state.clone(),
+                    super::auth::auth_middleware,
+                ))
+        }
+    };
 
     let mut helpers = Router::new()
         .route("/playground/files", get(files))
@@ -101,6 +123,7 @@ pub fn routes(state: AppState) -> Router<AppState> {
     }
 
     Router::new()
+        .merge(data_sources)
         .route("/playground/context", get(context))
         .route(
             "/playground/token",
@@ -419,7 +442,8 @@ async fn generate_into_database(
         ));
     }
     let rbac = crate::rbac::handlers::rbac_of(state)?;
-    let user = ctx.and_then(|c| c.user.as_deref())
+    // What the model rows' `updated_by` records.
+    let user = ctx.and_then(|c| c.username.as_deref())
         .ok_or_else(crate::rbac::unauthenticated)?;
     let mut owners = std::collections::BTreeSet::new();
     for (schema, _) in &request.tables {
@@ -528,6 +552,19 @@ async fn require_key(request: Request, next: Next) -> Response {
 /// With RBAC on: a platform admin's token, verified. Runs after the auth
 /// middleware, which answers 401 for a missing or invalid token; one that
 /// went through unverified (security checks off) is no login either.
+/// A verified login, whoever it is (the handlers decide what it reaches).
+async fn require_login(request: Request, next: Next) -> Response {
+    let Some(ctx) = request.extensions().get::<RequestContext>() else {
+        return crate::rbac::unauthenticated().into_response();
+    };
+    if !ctx.token_verified || ctx.user.is_none() {
+        return crate::rbac::unauthenticated()
+            .with_request_id(&ctx.request_id)
+            .into_response();
+    }
+    next.run(request).await
+}
+
 async fn require_platform_admin(request: Request, next: Next) -> Response {
     let Some(ctx) = request.extensions().get::<RequestContext>() else {
         return crate::rbac::unauthenticated().into_response();

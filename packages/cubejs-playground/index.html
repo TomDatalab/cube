@@ -5,38 +5,58 @@
     <script>
       // keeps in sync with src/shared/theme.ts, an inline script runs before any CSS and cannot import.
       // The links are written here so the active sheet is parser-inserted and render-blocking,
-      // and the other one never downloads until the user switches.
+      // and the others never download until the user switches.
       (function () {
         var theme = 'light';
+        var developer = false;
         try {
           var pref = null;
           try {
             pref = window.localStorage.getItem('cube-playground-theme');
           } catch (e) {}
+          // developer: the dark theme in Cobalt2's colors, with its own antd sheet
+          developer = pref === 'developer';
           theme =
             pref === 'light' || pref === 'dark'
               ? pref
-              : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+              : developer
                 ? 'dark'
-                : 'light';
+                : window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches
+                  ? 'dark'
+                  : 'light';
         } catch (e) {
           theme = 'light';
+          developer = false;
         }
         try {
           document.documentElement.setAttribute('data-theme', theme);
+          if (developer) {
+            document.documentElement.setAttribute('data-variant', 'developer');
+          }
         } catch (e) {}
 
         // the sheets keep their names across builds: bump this when they
         // change, or browsers keep the cached ones
-        var version = '?v=bossa-navy';
+        var version = '?v=sofiadb-cobalt2';
         var light = '<link id="antd-light" rel="stylesheet" href="/antd.min.css' + version + '"';
         var dark = '<link id="antd-dark" rel="stylesheet" href="/antd.dark.min.css' + version + '"';
+        var developerSheet =
+          '<link id="antd-developer" rel="stylesheet" href="/antd.developer.min.css' + version + '"';
+        var active = developer ? developerSheet : theme === 'dark' ? dark : light;
         var links =
-          theme === 'dark' ? dark + '>' + light + ' disabled>' : light + '>' + dark + ' disabled>';
+          active + '>' +
+          [light, dark, developerSheet]
+            .filter(function (link) {
+              return link !== active;
+            })
+            .join(' disabled>') +
+          ' disabled>';
 
         try {
           document.write(
-            '<style>html[data-theme="dark"]{background:#171b2c;color-scheme:dark}</style>' + links
+            '<style>html[data-theme="dark"]{background:#070708;color-scheme:dark}' +
+              'html[data-variant="developer"]{background:#193549}</style>' +
+              links
           );
         } catch (e) {
           // never leave the page unstyled: both sheets, the light one on
@@ -52,8 +72,10 @@
           };
           add('antd-light', '/antd.min.css' + version, false);
           add('antd-dark', '/antd.dark.min.css' + version, true);
+          add('antd-developer', '/antd.developer.min.css' + version, true);
           try {
             document.documentElement.setAttribute('data-theme', 'light');
+            document.documentElement.removeAttribute('data-variant');
           } catch (e2) {}
         }
       })();
@@ -74,7 +96,7 @@
       }
 
       #playground-root .ant-menu-item:not(.ant-menu-item-selected) a {
-          color: var(--playground-muted, #a9a9b6);
+          color: var(--playground-muted, #a3a3a3);
       }
     </style>
     <title>Cube Playground</title>

@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- O3, the ozone molecule: three atoms (Apache Ozone). -->
+  <path d="M14 33 L24 15 L34 33" stroke="#4C9A8A" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="24" cy="15" r="8" fill="#2E8B57"/>
+  <circle cx="13" cy="34" r="8" fill="#3FA796"/>
+  <circle cx="35" cy="34" r="8" fill="#3FA796"/>
+  <circle cx="21.5" cy="12.5" r="2.4" fill="#FFFFFF" fill-opacity="0.55"/>
+</svg>

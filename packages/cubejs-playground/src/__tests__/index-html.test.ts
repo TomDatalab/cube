@@ -21,7 +21,8 @@ function runBootstrap({
   writeThrows?: boolean;
 }) {
   delete document.documentElement.dataset.theme;
-  document.querySelectorAll('#antd-light, #antd-dark').forEach((link) => link.remove());
+  delete document.documentElement.dataset.variant;
+  document.querySelectorAll('#antd-light, #antd-dark, #antd-developer').forEach((link) => link.remove());
 
   vi.stubGlobal('localStorage', {
     getItem: () => {
@@ -53,9 +54,12 @@ function runBootstrap({
 
   const light = written.match(/<link id="antd-light"[^>]*>/)?.[0] ?? '';
   const dark = written.match(/<link id="antd-dark"[^>]*>/)?.[0] ?? '';
+  const developer = written.match(/<link id="antd-developer"[^>]*>/)?.[0] ?? '';
 
   return {
     theme: document.documentElement.dataset.theme,
+    variant: document.documentElement.dataset.variant,
+    developer,
     written,
     light,
     dark,
@@ -99,7 +103,19 @@ describe('index.html', () => {
     expect(r.dark).not.toContain('disabled');
     expect(r.light).toMatch(/href="\/antd\.min\.css\?v=[\w-]+"/);
     expect(r.light).toContain('disabled');
-    expect(r.written).toContain('html[data-theme="dark"]{background:#171b2c;color-scheme:dark}');
+    expect(r.written).toContain('html[data-theme="dark"]{background:#070708;color-scheme:dark}');
+  });
+
+  it('writes the developer sheet enabled, over the dark theme, for a developer preference', () => {
+    const r = runBootstrap({ stored: 'developer' });
+
+    expect(r.theme).toBe('dark');
+    expect(r.variant).toBe('developer');
+    expect(r.first).toBe('antd-developer');
+    expect(r.developer).toMatch(/href="\/antd\.developer\.min\.css\?v=[\w-]+"/);
+    expect(r.developer).not.toContain('disabled');
+    expect(r.dark).toContain('disabled');
+    expect(r.light).toContain('disabled');
   });
 
   it('keeps the light sheet for a light preference over a dark system', () => {
@@ -109,6 +125,8 @@ describe('index.html', () => {
     expect(r.first).toBe('antd-light');
     expect(r.light).not.toContain('disabled');
     expect(r.dark).toContain('disabled');
+    expect(r.developer).toContain('disabled');
+    expect(r.variant).toBeUndefined();
   });
 
   it('falls back to an enabled light sheet when resolution throws', () => {

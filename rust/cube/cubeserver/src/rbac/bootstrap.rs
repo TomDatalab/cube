@@ -10,6 +10,7 @@ use cubeconfig::data_source::key_by_data_source;
 use cubeconfig::{data_source_from_variables, CubeConfig, Env};
 
 use super::data_sources::{load_all, reseal_unbound, save};
+use super::federation::federated_sources;
 use super::secrets::SecretKey;
 use super::store::Store;
 use crate::orchestrator_adapter::MANAGED_FIELDS;
@@ -27,6 +28,10 @@ pub struct ImportReport {
     /// Every stored setting as the variable a driver reads
     /// (`CUBEJS_DS_<NAME>_*`, `CUBEJS_DB_*` for `default`).
     pub env: HashMap<String, String>,
+    /// Each organization's federated data source and its connections
+    /// ([`super::federation::federated_sources`]): declared by the server,
+    /// never stored, so not in `env` nor in `cube.yml`'s data sources.
+    pub federated: BTreeMap<String, Vec<String>>,
 }
 
 /// `env`'s names only: its values (passwords) never reach a log.
@@ -38,6 +43,7 @@ impl std::fmt::Debug for ImportReport {
             .field("imported", &self.imported)
             .field("loaded", &self.loaded)
             .field("env", &env)
+            .field("federated", &self.federated)
             .finish()
     }
 }
@@ -154,6 +160,22 @@ pub async fn data_sources_from_rbac(
         }
     }
     report.loaded = data_sources.len();
+
+    // One federated data source per organization, over its connections
+    // that have settings (a connection row without them has no driver).
+    let slugs = store
+        .organization_slugs()
+        .await
+        .map_err(|e| format!("cannot read the organizations: {e}"))?;
+    let pairs: Vec<(String, String)> = store
+        .all_connections()
+        .await
+        .map_err(|e| format!("cannot read the connections: {e}"))?
+        .into_iter()
+        .filter(|row| data_sources.contains_key(&row.name))
+        .filter_map(|row| Some((row.name, slugs.get(&row.organization_id)?.clone())))
+        .collect();
+    report.federated = federated_sources(&pairs);
     Ok(report)
 }
 
@@ -240,6 +262,7 @@ mod tests {
                 ("CUBEJS_DS_EXTRA_DB_SSL_CA".to_string(), "ca".to_string()),
             ]
             .into(),
+            federated: BTreeMap::new(),
         }
     }
 

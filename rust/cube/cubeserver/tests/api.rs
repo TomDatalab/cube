@@ -592,7 +592,9 @@ async fn connectors_lists_what_this_build_can_connect_to() {
 
     assert_eq!(status, StatusCode::OK, "{body}");
     let list = body["connectors"].as_array().expect("a list");
-    assert_eq!(list.len(), cubedriver::KNOWN_DB_TYPES.len());
+    // All but `federated`, which the server makes itself.
+    assert_eq!(list.len(), cubedriver::KNOWN_DB_TYPES.len() + cubedriver::REST_DB_TYPES.len() - 1);
+    assert!(!list.iter().any(|c| c["type"] == "federated"));
 
     let postgres = list
         .iter()
@@ -650,4 +652,50 @@ async fn connectors_needs_a_token_and_the_meta_scope() {
 
     let (status, _) = call(a(), get("/cube/v1/connectors", Some("meta-only"))).await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn metrics_record_every_request_their_own_included() {
+    let a = || app(Arc::new(UnimplementedQueryService), Arc::new(AlwaysHealthy));
+
+    let (status, _) = call(a(), get("/cube-system/v1/metrics", None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, _) = call(a(), get("/livez", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = call(a(), get("/cube-system/v1/metrics", Some("valid"))).await;
+    assert_eq!(status, StatusCode::OK);
+    cubeserver::metrics::global().sample(std::time::SystemTime::now(), Default::default());
+
+    let (status, body) = call(a(), get("/cube-system/v1/metrics", Some("valid"))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["intervalSeconds"], 1);
+    let last = body["samples"].as_array().unwrap().last().unwrap()["ts"].as_u64().unwrap();
+    let (_, newer) = call(a(), get(&format!("/cube-system/v1/metrics?since={last}"), Some("valid"))).await;
+    assert!(newer["samples"].as_array().unwrap().iter().all(|s| s["ts"].as_u64().unwrap() > last), "{newer}");
+    assert!(!body["samples"].as_array().unwrap().is_empty());
+    let routes: Vec<&str> = body["routes"].as_array().unwrap().iter().map(|r| r["route"].as_str().unwrap()).collect();
+    // The metrics are global to this test binary and list the slowest routes only: the
+    // other tests running meanwhile may fill the list with slower ones.
+    let full = routes.len() == 8;
+    assert!(full || routes.contains(&"/livez"), "{routes:?}");
+    // The Server Monitor's own polling counts like any other request.
+    assert!(full || routes.contains(&"/cube-system/v1/metrics"), "{routes:?}");
+}
+
+#[tokio::test]
+async fn map_layer_tiles_need_a_token_a_listed_layer_and_a_box() {
+    let a = || app(Arc::new(UnimplementedQueryService), Arc::new(AlwaysHealthy));
+    let bbox = "bbox=-5009377,-2504688,-3757032,-1252344";
+
+    let (status, _) = call(a(), get(&format!("/cube/v1/map-layers/wind?{bbox}"), None)).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, body) = call(a(), get(&format!("/cube/v1/map-layers/elsewhere?{bbox}"), Some("valid"))).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+
+    let (status, body) = call(a(), get("/cube/v1/map-layers/wind?bbox=1,2,3", Some("valid"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, _) = call(a(), get("/cube/v1/map-layers/wind", Some("valid"))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 }

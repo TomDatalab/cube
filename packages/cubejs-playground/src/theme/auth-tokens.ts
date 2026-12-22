@@ -1,0 +1,41 @@
+// The sign-in, sign-up and onboarding screens: dark whatever the theme, a card
+// over a dotted page. Set on their root, so shadcn's tokens (`--card`, ...)
+// take these values there; the accent stays the Playground's dark one.
+
+export const AUTH_TOKENS: Record<string, string> = {
+  '--pg-bg': '#0b0b0c',
+  '--pg-surface': '#171718',
+  '--pg-raised': '#1f1f21',
+  '--pg-subtle': '#101011',
+  '--pg-line': '#2c2c2e',
+  '--pg-text': '#edeeef',
+  '--pg-muted': '#b2b4b6',
+  '--pg-accent': '#7bb1f4',
+  '--pg-on-accent': '#111112',
+  '--pg-hover': '#26262a',
+  '--pg-negative': '#ff7a65',
+  '--pg-positive': '#51c07a',
+  // The dots of the page and the card's light edge.
+  '--auth-edge': 'rgba(254, 247, 217, 0.12)',
+  '--auth-footer': 'rgba(0, 0, 0, 0.35)',
+  '--auth-shadow': 'rgba(0, 0, 0, 0.45)',
+  '--background': '#0b0b0c',
+  '--foreground': '#edeeef',
+  '--card': '#171718',
+  '--card-foreground': '#edeeef',
+  '--popover': '#1f1f21',
+  '--popover-foreground': '#edeeef',
+  '--primary': '#7bb1f4',
+  '--primary-foreground': '#111112',
+  '--secondary': '#222224',
+  '--secondary-foreground': '#edeeef',
+  '--muted': '#222224',
+  '--muted-foreground': '#b2b4b6',
+  '--accent': '#26262a',
+  '--accent-foreground': '#edeeef',
+  '--destructive': '#ff7a65',
+  '--border': '#2c2c2e',
+  '--input': '#2c2c2e',
+  '--ring': '#7bb1f4',
+  colorScheme: 'dark',
+};

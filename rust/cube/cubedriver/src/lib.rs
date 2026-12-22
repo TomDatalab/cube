@@ -28,6 +28,8 @@ pub mod error;
 pub mod escape;
 pub mod factory;
 pub mod firebolt;
+#[cfg(feature = "federation")]
+pub mod federation;
 #[cfg(feature = "hive")]
 pub mod hive;
 pub mod mssql;
@@ -56,7 +58,7 @@ pub use pinot::{PinotConfig, PinotDriver};
 pub mod athena;
 #[cfg(feature = "mysqlauroraserverless")]
 pub mod mysql_aurora_serverless;
-#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless")))]
+#[cfg(all(test, any(feature = "athena", feature = "mysqlauroraserverless", feature = "minio", feature = "api", feature = "azurestorage", feature = "files")))]
 mod aws_test_server;
 #[cfg(feature = "dremio")]
 pub mod dremio;
@@ -66,6 +68,58 @@ pub mod ksql;
 pub mod sqlite;
 #[cfg(feature = "duckdb")]
 pub mod duckdb;
+#[cfg(feature = "minio")]
+pub mod minio;
+#[cfg(feature = "minio")]
+pub use minio::{MinioConfig, MinioDriver, StoreFlavor};
+#[cfg(feature = "azurestorage")]
+pub mod azure_storage;
+#[cfg(feature = "azurestorage")]
+pub mod azure_cli;
+#[cfg(feature = "azurestorage")]
+pub mod azure_sql;
+#[cfg(feature = "files")]
+pub mod files;
+#[cfg(feature = "hana")]
+pub mod hana;
+#[cfg(feature = "sybase")]
+pub mod sybase;
+#[cfg(feature = "teradata")]
+pub mod teradata;
+#[cfg(feature = "api")]
+pub mod api;
+#[cfg(feature = "ga4")]
+pub use api::{Ga4Config, Ga4Source};
+#[cfg(feature = "youtube")]
+pub use api::{YoutubeConfig, YoutubeSource};
+#[cfg(feature = "searchconsole")]
+pub use api::{SearchConsoleConfig, SearchConsoleSource};
+#[cfg(feature = "piwebapi")]
+pub use api::{PiConfig, PiSource};
+#[cfg(feature = "meta")]
+pub use api::{MetaConfig, MetaSource};
+#[cfg(feature = "metaads")]
+pub use api::{MetaAdsConfig, MetaAdsSource};
+#[cfg(feature = "googleads")]
+pub use api::{GoogleAdsConfig, GoogleAdsSource};
+#[cfg(feature = "gbp")]
+pub use api::{GbpConfig, GbpSource};
+#[cfg(feature = "threads")]
+pub use api::{ThreadsConfig, ThreadsSource};
+#[cfg(feature = "whatsapp")]
+pub use api::{WhatsAppConfig, WhatsAppSource};
+#[cfg(feature = "pinterest")]
+pub use api::{PinterestConfig, PinterestSource};
+#[cfg(feature = "microsoftads")]
+pub use api::{MicrosoftAdsConfig, MicrosoftAdsSource};
+#[cfg(feature = "linkedin")]
+pub use api::{LinkedInConfig, LinkedInSource};
+#[cfg(feature = "tiktok")]
+pub use api::{TikTokConfig, TikTokSource};
+#[cfg(feature = "criteo")]
+pub use api::{CriteoConfig, CriteoSource};
+#[cfg(feature = "api")]
+pub use api::{ApiDriver, ApiSource, TableStore};
 
 #[cfg(feature = "cratedb")]
 pub mod crate_db;
@@ -114,7 +168,7 @@ pub use sqlite::{SqliteConfig, SqliteDriver};
 pub use crate::duckdb::{DuckDbConfig, DuckDbDriver};
 pub use druid::{DruidConfig, DruidDriver};
 pub use error::{DriverError, Result};
-pub use factory::{DriverFactory, IMPLEMENTED_DB_TYPES, KNOWN_DB_TYPES};
+pub use factory::{all_known_db_types, DriverFactory, IMPLEMENTED_DB_TYPES, KNOWN_DB_TYPES, REST_DB_TYPES};
 pub use firebolt::{FireboltConfig, FireboltDriver};
 pub use mssql::{MsSqlConfig, MsSqlDriver};
 pub use mysql::{MySqlConfig, MySqlDriver};

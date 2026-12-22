@@ -74,7 +74,7 @@ function block(css: string, selector: string): string {
   return css.slice(start, css.indexOf('}', start));
 }
 
-const BG = parseColor('#171b2c');
+const BG = parseColor('#070708');
 
 describe('dark tokens', () => {
   it('covers every ui-kit color with a dark value and rgb triple', () => {
@@ -90,10 +90,22 @@ describe('dark tokens', () => {
     }
   });
 
-  it('defines the palette C playground variables', () => {
-    expect(DARK_CSS).toContain('--pg-bg: #171b2c;');
-    expect(DARK_CSS).toContain('--pg-accent: #8fb4e6;');
-    expect(DARK_CSS).toContain('--pg-text: #e8eaf3;');
+  it('follows the SofiaDB design system (FrontEnd/src/style.css), in blue instead of its green', () => {
+    // light: cool neutrals, firmer borders
+    expect(PG_LIGHT['--pg-bg']).toBe('#f6f7f8');
+    expect(PG_LIGHT['--pg-text']).toBe('#1d2023');
+    expect(PG_LIGHT['--pg-line']).toBe('#d0d2d3');
+    expect(PG_LIGHT['--pg-muted']).toBe('#5b5d5f');
+    expect(PG_LIGHT['--pg-hover']).toBe('#e7f3ff');
+    // dark: a deeper page under its cards
+    expect(DARK_CSS).toContain('--pg-bg: #070708;');
+    expect(DARK_CSS).toContain('--pg-surface: #171718;');
+    expect(DARK_CSS).toContain('--pg-text: #edeeef;');
+    expect(DARK_CSS).toContain('--pg-line: #3a3a3b;');
+    expect(DARK_CSS).toContain('--pg-hover: #213452;');
+    // the blue stays: the SofiaDB primary, lightened on dark to read as text
+    expect(PG_LIGHT['--pg-accent']).toBe('#2a72e7');
+    expect(DARK_CSS).toContain('--pg-accent: #7bb1f4;');
   });
 
   it('defines every playground variable in both themes', () => {
@@ -112,8 +124,8 @@ describe('dark tokens', () => {
       expect(dark).toContain(`${name}: ${PG_DARK[name]};`);
     }
 
-    // the light page keeps the muted link color index.html had inline
-    expect(PG_LIGHT['--playground-muted']).toBe('#a9a9b6');
+    // the light page's muted link color, the one index.html has inline
+    expect(PG_LIGHT['--playground-muted']).toBe('#a3a3a3');
   });
 
   it('gives every query builder token a dark value', () => {
@@ -272,3 +284,15 @@ function specificity(selector: string): number[] {
 function compareSpecificity(a: number[], b: number[]): number {
   return a[0] - b[0] || a[1] - b[1] || a[2] - b[2];
 }
+
+describe('developer tokens', () => {
+  it('draws Cobalt2 over the dark theme, at a higher specificity', async () => {
+    const { DEVELOPER_CSS, PG_DEVELOPER } = await import('../theme/developer-tokens');
+
+    expect(DEVELOPER_CSS).toContain(':root[data-theme="dark"][data-variant="developer"] {');
+    expect(PG_DEVELOPER['--pg-bg']).toBe('#193549'); // editor.background
+    expect(PG_DEVELOPER['--pg-nav']).toBe('#15232d'); // sideBar.background
+    expect(PG_DEVELOPER['--primary']).toBe('#0088ff'); // button.background
+    expect(PG_DEVELOPER['--pg-accent']).toBe('#ffc600'); // list.highlightForeground
+  });
+});

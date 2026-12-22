@@ -1833,3 +1833,177 @@ pub fn duckdb() -> Result<MockSqlTemplatesRender, PlannerError> {
     );
     render(map)
 }
+
+/// SAP HANA: no `::` casts, no positional GROUP BY, no ILIKE, `DUMMY` for a
+/// one-row FROM; timestamps parsed with TO_TIMESTAMP after the ISO `T` and
+/// `Z` are taken out.
+pub fn hana() -> Result<MockSqlTemplatesRender, PlannerError> {
+    let mut map = base_map();
+    set(&mut map, "functions/UTCTIMESTAMP", "CURRENT_UTCTIMESTAMP");
+    set(
+        &mut map,
+        "expressions/timestamp_literal",
+        "TO_TIMESTAMP(REPLACE(REPLACE('{{ value }}', 'T', ' '), 'Z', ''), 'YYYY-MM-DD HH24:MI:SS.FF3')",
+    );
+    set(
+        &mut map,
+        "statements/group_by_exprs",
+        "{{ group_by | map(attribute='expr') | join(', ') }}",
+    );
+    unset(&mut map, "expressions/ilike");
+    set(
+        &mut map,
+        "tesseract/ilike",
+        "LOWER({{ expr }}) {% if negated %}NOT {% endif %}LIKE LOWER({{ pattern }}) ESCAPE '\\'",
+    );
+    set(
+        &mut map,
+        "expressions/like",
+        "{{ expr }} {% if negated %}NOT {% endif %}LIKE {{ pattern }}{% if default_escape %} ESCAPE '\\'{% endif %}",
+    );
+    set(
+        &mut map,
+        "statements/time_series_select",
+        concat!(
+            "SELECT TO_TIMESTAMP(REPLACE(dates.f, 'T', ' '), 'YYYY-MM-DD HH24:MI:SS.FF3') AS \"date_from\",\n",
+            "TO_TIMESTAMP(REPLACE(dates.t, 'T', ' '), 'YYYY-MM-DD HH24:MI:SS.FF3') AS \"date_to\" \n",
+            "FROM (\n",
+            "{% for time_item in seria %}",
+            "SELECT '{{ time_item[0] }}' AS f, '{{ time_item[1] }}' AS t FROM DUMMY",
+            "{% if not loop.last %} UNION ALL\n{% endif %}",
+            "{% endfor %}",
+            ") AS dates"
+        ),
+    );
+    set(&mut map, "types/string", "NVARCHAR(5000)");
+    set(&mut map, "types/binary", "VARBINARY(5000)");
+    render(map)
+}
+
+/// SAP ASE and SAP IQ (Sybase): `TOP n` (no LIMIT; OFFSET is passed on and
+/// refused by a server that has none), no positional GROUP BY, no ILIKE,
+/// timestamps through CONVERT(DATETIME, …).
+pub fn sybase() -> Result<MockSqlTemplatesRender, PlannerError> {
+    let mut map = base_map();
+    set(&mut map, "functions/UTCTIMESTAMP", "GETUTCDATE()");
+    set(
+        &mut map,
+        "expressions/timestamp_literal",
+        "CONVERT(DATETIME, LEFT('{{ value }}', 23))",
+    );
+    set(
+        &mut map,
+        "statements/group_by_exprs",
+        "{{ group_by | map(attribute='expr') | join(', ') }}",
+    );
+    unset(&mut map, "expressions/ilike");
+    set(
+        &mut map,
+        "tesseract/ilike",
+        "LOWER({{ expr }}) {% if negated %}NOT {% endif %}LIKE LOWER({{ pattern }})",
+    );
+    set(
+        &mut map,
+        "statements/select",
+        concat!(
+            "{% if ctes %} WITH \n",
+            "{{ ctes | join(',\n') }}\n",
+            "{% endif %}",
+            "SELECT {% if distinct %}DISTINCT {% endif %}{% if limit is not none %}TOP {{ limit }} {% endif %}",
+            "{{ select_concat | map(attribute='aliased') | join(', ') }} {% if from %}\n",
+            "FROM (\n",
+            "{{ from | indent(2, true) }}\n",
+            ") AS {{ from_alias }}{% elif from_prepared %}\n",
+            "FROM {{ from_prepared }}",
+            "{% endif %}",
+            "{% for join in joins %}\n{{ join }}{% endfor %}",
+            "{% if filter %}\nWHERE {{ filter }}{% endif %}",
+            "{% if group_by %}\nGROUP BY {{ group_by }}{% endif %}",
+            "{% if having %}\nHAVING {{ having }}{% endif %}",
+            "{% if order_by %}\nORDER BY {{ order_by | map(attribute='expr') | join(', ') }}{% endif %}",
+            "{% if offset is not none %}\nOFFSET {{ offset }} ROWS{% endif %}"
+        ),
+    );
+    set(
+        &mut map,
+        "statements/time_series_select",
+        concat!(
+            "SELECT CONVERT(DATETIME, LEFT(dates.f, 23)) AS \"date_from\",\n",
+            "CONVERT(DATETIME, LEFT(dates.t, 23)) AS \"date_to\" \n",
+            "FROM (\n",
+            "{% for time_item in seria %}",
+            "SELECT '{{ time_item[0] }}' AS f, '{{ time_item[1] }}' AS t",
+            "{% if not loop.last %} UNION ALL\n{% endif %}",
+            "{% endfor %}",
+            ") AS dates"
+        ),
+    );
+    set(&mut map, "types/string", "VARCHAR(16384)");
+    set(&mut map, "types/boolean", "BIT");
+    set(&mut map, "types/binary", "VARBINARY(16384)");
+    render(map)
+}
+
+/// Teradata: `TOP n` (no LIMIT; OFFSET is passed on and refused), no
+/// ILIKE, timestamps through CAST(… AS TIMESTAMP(3)) after OREPLACE takes
+/// the ISO `T` and `Z` out.
+pub fn teradata() -> Result<MockSqlTemplatesRender, PlannerError> {
+    let mut map = base_map();
+    set(&mut map, "functions/UTCTIMESTAMP", "CURRENT_TIMESTAMP AT TIME ZONE 'GMT'");
+    set(
+        &mut map,
+        "expressions/timestamp_literal",
+        "CAST(OREPLACE(OREPLACE('{{ value }}', 'T', ' '), 'Z', '') AS TIMESTAMP(3))",
+    );
+    set(
+        &mut map,
+        "statements/group_by_exprs",
+        "{{ group_by | map(attribute='expr') | join(', ') }}",
+    );
+    unset(&mut map, "expressions/ilike");
+    set(
+        &mut map,
+        "tesseract/ilike",
+        "LOWER({{ expr }}) {% if negated %}NOT {% endif %}LIKE LOWER({{ pattern }})",
+    );
+    set(
+        &mut map,
+        "statements/select",
+        concat!(
+            "{% if ctes %} WITH \n",
+            "{{ ctes | join(',\n') }}\n",
+            "{% endif %}",
+            "SELECT {% if distinct %}DISTINCT {% endif %}{% if limit is not none %}TOP {{ limit }} {% endif %}",
+            "{{ select_concat | map(attribute='aliased') | join(', ') }} {% if from %}\n",
+            "FROM (\n",
+            "{{ from | indent(2, true) }}\n",
+            ") AS {{ from_alias }}{% elif from_prepared %}\n",
+            "FROM {{ from_prepared }}",
+            "{% endif %}",
+            "{% for join in joins %}\n{{ join }}{% endfor %}",
+            "{% if filter %}\nWHERE {{ filter }}{% endif %}",
+            "{% if group_by %}\nGROUP BY {{ group_by }}{% endif %}",
+            "{% if having %}\nHAVING {{ having }}{% endif %}",
+            "{% if order_by %}\nORDER BY {{ order_by | map(attribute='expr') | join(', ') }}{% endif %}",
+            "{% if offset is not none %}\nOFFSET {{ offset }} ROWS{% endif %}"
+        ),
+    );
+    set(
+        &mut map,
+        "statements/time_series_select",
+        concat!(
+            "SELECT CAST(OREPLACE(dates.f, 'T', ' ') AS TIMESTAMP(3)) AS \"date_from\",\n",
+            "CAST(OREPLACE(dates.t, 'T', ' ') AS TIMESTAMP(3)) AS \"date_to\" \n",
+            "FROM (\n",
+            "{% for time_item in seria %}",
+            "SELECT '{{ time_item[0] }}' AS f, '{{ time_item[1] }}' AS t",
+            "{% if not loop.last %} UNION ALL\n{% endif %}",
+            "{% endfor %}",
+            ") AS dates"
+        ),
+    );
+    set(&mut map, "types/string", "VARCHAR(16000)");
+    set(&mut map, "types/boolean", "BYTEINT");
+    set(&mut map, "types/binary", "VARBYTE(16000)");
+    render(map)
+}

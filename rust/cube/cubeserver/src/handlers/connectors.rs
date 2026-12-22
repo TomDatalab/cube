@@ -39,12 +39,13 @@ pub struct Connector {
 /// Every known connector, with the data sources that use it.
 ///
 /// Implemented connectors come first, each group in alphabetical order, so
-/// the useful half of the list is at the top.
+/// the useful half of the list is at the top. `federated` is not offered:
+/// the server makes those data sources itself, one per organization.
 pub fn connectors(configured: &[(String, String)]) -> Vec<Connector> {
-    let mut list: Vec<Connector> = cubedriver::KNOWN_DB_TYPES
-        .iter()
+    let mut list: Vec<Connector> = cubedriver::all_known_db_types()
+        .filter(|db_type| *db_type != crate::rbac::federation::FEDERATED_DB_TYPE)
         .map(|db_type| Connector {
-            db_type: (*db_type).to_string(),
+            db_type: db_type.to_string(),
             implemented: cubedriver::DriverFactory::is_implemented(db_type),
             data_sources: configured
                 .iter()
@@ -106,7 +107,9 @@ mod tests {
     #[test]
     fn every_known_connector_is_listed() {
         let list = connectors(&[]);
-        assert_eq!(list.len(), cubedriver::KNOWN_DB_TYPES.len());
+        // All but `federated`, which no one picks: the server makes it.
+        assert_eq!(list.len(), cubedriver::KNOWN_DB_TYPES.len() + cubedriver::REST_DB_TYPES.len() - 1);
+        assert!(!list.iter().any(|c| c.db_type == "federated"));
         assert!(find(&list, "postgres").implemented);
         // Known to Cube, never ported: it needs a JVM.
         assert!(!find(&list, "jdbc").implemented);
@@ -156,6 +159,11 @@ mod tests {
 
         assert!(list[..first_unimplemented].iter().all(|c| c.implemented));
         assert!(list[first_unimplemented..].iter().all(|c| !c.implemented));
-        assert_eq!(first_unimplemented, cubedriver::IMPLEMENTED_DB_TYPES.len());
+        // `federated` is implemented but not offered.
+        let offered = cubedriver::all_known_db_types()
+            .filter(|t| *t != "federated" && cubedriver::DriverFactory::is_implemented(t))
+            .count();
+        assert!(list.iter().any(|c| c.db_type == "hubspot" && c.implemented));
+        assert_eq!(first_unimplemented, offered);
     }
 }

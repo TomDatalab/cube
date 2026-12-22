@@ -1,11 +1,16 @@
 //! Authorization (RBAC) backed by SpiceDB.
 
 pub mod access;
+pub mod accounts;
 pub mod authz;
 pub mod bootstrap;
 pub mod config;
+pub mod cube_model;
+pub mod ddl;
+pub mod dialects;
 pub mod dependencies;
 pub mod enforce;
+pub mod federation;
 pub mod fake;
 pub mod handlers;
 pub mod identity;
@@ -23,7 +28,12 @@ pub mod data_sources;
 pub mod scope;
 pub mod secrets;
 pub mod slug;
+pub mod sql_runner;
+pub mod storage;
+pub mod storage_monitor;
 pub mod store;
+pub mod user_ids;
+pub mod default_roles;
 
 use std::sync::Arc;
 
@@ -71,6 +81,15 @@ pub struct Rbac {
     /// organizations or connections never installs a policy, so a process
     /// (a test binary) that did not ask for one keeps a model without owners.
     ownership_enabled: std::sync::atomic::AtomicBool,
+    /// The STORAGE's object store, set by `main` when `CUBE_STORAGE_ENDPOINT`
+    /// is (and by tests); unset, its file routes answer 503.
+    pub storage: std::sync::OnceLock<Arc<dyn storage::FileStore>>,
+    /// The STORAGE's monitor, set by `main` with `CUBE_STORAGE_RECON_URL`.
+    pub storage_monitor: std::sync::OnceLock<Arc<storage_monitor::Monitor>>,
+    /// Sign up, password reset, OAuth and invitations: set by `main` from the
+    /// environment (and by tests); unset, the defaults (open sign up, codes
+    /// in the log, no OAuth provider).
+    pub accounts: std::sync::OnceLock<Arc<accounts::Accounts>>,
 }
 
 impl std::fmt::Debug for Rbac {
@@ -83,6 +102,13 @@ impl std::fmt::Debug for Rbac {
 }
 
 impl Rbac {
+    /// The accounts' settings: those `main` set, or the defaults.
+    pub fn accounts(&self) -> Arc<accounts::Accounts> {
+        self.accounts
+            .get_or_init(|| Arc::new(accounts::Accounts::default()))
+            .clone()
+    }
+
     /// Connects to SpiceDB and Postgres, writes the schema and makes the
     /// configured admins platform admins. Any failure stops the start-up.
     pub async fn start(config: RbacConfig) -> Result<Self, String> {
@@ -118,6 +144,12 @@ impl Rbac {
             .map_err(|e| {
                 format!("SpiceDB cannot answer permission checks (SPICEDB_ENDPOINT): {e}")
             })?;
+        // Before the admins are granted: SpiceDB names users by UUID.
+        user_ids::migrate_user_subjects(&store, authz.as_ref()).await?;
+        default_roles::migrate_default_roles(&store, authz.as_ref()).await?;
+        default_roles::grant_write_data(&store, authz.as_ref()).await?;
+        default_roles::grant_files(&store, authz.as_ref()).await?;
+        storage::ensure_root_folders(&store, authz.as_ref()).await?;
         identity::prepare_dummy_hash();
         let hashing = Arc::new(Semaphore::new(config.max_concurrent_hashes.max(1)));
         let rbac = Self {
@@ -130,50 +162,60 @@ impl Rbac {
             refresh_lock: Default::default(),
             refresh_retry: Default::default(),
             ownership_enabled: Default::default(),
+            storage: Default::default(),
+            storage_monitor: Default::default(),
+            accounts: Default::default(),
         };
         rbac.bootstrap_admins().await?;
         Ok(rbac)
     }
 
-    /// `CUBE_RBAC_ADMINS`: creates the missing ones with
-    /// `CUBE_RBAC_ADMIN_PASSWORD` and grants `platform:main#admin` to all.
-    /// Removing an id from the list revokes nothing.
+    /// `CUBE_RBAC_ADMINS` (usernames): creates the missing ones, with a fresh
+    /// UUID and `CUBE_RBAC_ADMIN_PASSWORD`, and grants `platform:main#admin`
+    /// to each by UUID. Removing a name from the list revokes nothing.
     async fn bootstrap_admins(&self) -> Result<(), String> {
         let mut grants = Vec::new();
-        for id in &self.config.admins {
-            let existing = self
-                .store
-                .user(id)
-                .await
-                .map_err(|e| format!("Cannot read user {id}: {e}"))?;
-            if existing.is_none() {
-                let password = self.config.admin_password.as_deref().ok_or_else(|| {
-                    format!(
-                        "Admin {id} (CUBE_RBAC_ADMINS) does not exist and \
-                         CUBE_RBAC_ADMIN_PASSWORD is not set"
-                    )
-                })?;
-                let password_hash = identity::hash_password(password)
-                    .map_err(|e| format!("CUBE_RBAC_ADMIN_PASSWORD: {}", e.body.error))?;
-                let created = self
-                    .store
-                    .create_user(&NewUser {
-                        id: id.clone(),
-                        name: None,
-                        email: None,
-                        password_hash,
-                    })
-                    .await;
-                match created {
-                    // Another instance starting at the same time made it.
-                    Ok(_) | Err(StoreError::Conflict(_)) => {}
-                    Err(e) => return Err(format!("Cannot create admin {id}: {e}")),
+        for username in &self.config.admins {
+            let read = || async {
+                self.store
+                    .user_by_username(username)
+                    .await
+                    .map_err(|e| format!("Cannot read user {username}: {e}"))
+            };
+            let user = match read().await? {
+                Some(user) => user,
+                None => {
+                    let password = self.config.admin_password.as_deref().ok_or_else(|| {
+                        format!(
+                            "Admin {username} (CUBE_RBAC_ADMINS) does not exist and \
+                             CUBE_RBAC_ADMIN_PASSWORD is not set"
+                        )
+                    })?;
+                    let password_hash = identity::hash_password(password)
+                        .map_err(|e| format!("CUBE_RBAC_ADMIN_PASSWORD: {}", e.body.error))?;
+                    let created = self
+                        .store
+                        .create_user(&NewUser {
+                            username: username.clone(),
+                            name: None,
+                            email: None,
+                            password_hash,
+                        })
+                        .await;
+                    match created {
+                        Ok(user) => user,
+                        // Another instance starting at the same time made it.
+                        Err(StoreError::Conflict(_)) => read().await?.ok_or_else(|| {
+                            format!("Admin {username} conflicts but cannot be read")
+                        })?,
+                        Err(e) => return Err(format!("Cannot create admin {username}: {e}")),
+                    }
                 }
-            }
+            };
             grants.push(Relationship {
                 resource: platform(),
                 relation: "admin",
-                subject: ObjectRef::new("user", id.clone()),
+                subject: ObjectRef::new("user", user.id),
             });
         }
         if !grants.is_empty() {

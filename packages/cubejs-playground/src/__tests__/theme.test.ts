@@ -3,7 +3,7 @@ import { createElement, act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
-import { applyTheme, readPreference, resolveTheme, writePreference } from '../shared/theme';
+import { applyTheme, readPreference, resolveTheme, variantOf, writePreference } from '../shared/theme';
 import { useTheme } from '../shared/useTheme';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -14,6 +14,10 @@ describe('theme', () => {
     expect(resolveTheme('system', false)).toBe('light');
     expect(resolveTheme('light', true)).toBe('light');
     expect(resolveTheme('dark', false)).toBe('dark');
+    // developer is the dark theme in Cobalt2's colors
+    expect(resolveTheme('developer', false)).toBe('dark');
+    expect(variantOf('developer')).toBe('developer');
+    expect(variantOf('dark')).toBeNull();
   });
 
   it('reads the preference defensively', () => {
@@ -27,6 +31,7 @@ describe('theme', () => {
       })
     ).toBe('system');
     expect(readPreference({ getItem: () => 'dark' })).toBe('dark');
+    expect(readPreference({ getItem: () => 'developer' })).toBe('developer');
   });
 
   it('swallows storage errors on write', () => {
@@ -70,6 +75,23 @@ describe('theme', () => {
     expect(document.documentElement.dataset.theme).toBe('light');
     expect(link('antd-light').disabled).toBe(false);
     expect(link('antd-dark').disabled).toBe(true);
+  });
+
+  it('applies the developer variant with its own sheet, and clears it', () => {
+    document.head.innerHTML = '<link id="antd-light"><link id="antd-dark" disabled><link id="antd-developer" disabled>';
+    Object.defineProperty(link('antd-developer'), 'sheet', { value: {} });
+    applyTheme('dark', document, 'developer');
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(document.documentElement.dataset.variant).toBe('developer');
+    expect(link('antd-developer').disabled).toBe(false);
+    expect(link('antd-light').disabled).toBe(true);
+    expect(link('antd-dark').disabled).toBe(true);
+
+    Object.defineProperty(link('antd-dark'), 'sheet', { value: {} });
+    applyTheme('dark');
+    expect(document.documentElement.dataset.variant).toBeUndefined();
+    expect(link('antd-dark').disabled).toBe(false);
+    expect(link('antd-developer').disabled).toBe(true);
   });
 
   it('tolerates missing links', () => {

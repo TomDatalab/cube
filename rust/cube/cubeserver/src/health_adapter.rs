@@ -88,13 +88,28 @@ impl DriverHealthService {
         ))
     }
 
+    /// Each data source's [`Driver::health_check`], within its
+    /// [`Driver::test_connection_timeout`]: the usual connection test for a
+    /// database; a local check for a connector whose test would spend a
+    /// remote API's quota (`ga4`, `youtube`), so frequent or anonymous probes
+    /// cost nothing and a slow API does not take the server down. A degraded
+    /// source (its last refresh failed, its previous data still answers) is
+    /// logged, not reported down.
     async fn test_data_sources(&self) -> Result<(), String> {
         for name in &self.data_sources {
             let driver = self.driver(name).await?;
-            driver
-                .test_connection()
-                .await
-                .map_err(|e| format!("{name}: {e}"))?;
+            let timeout = driver.test_connection_timeout();
+            match tokio::time::timeout(timeout, driver.health_check()).await {
+                Ok(Ok(None)) => {}
+                Ok(Ok(Some(note))) => tracing::debug!("Health: {name} is degraded: {note}"),
+                Ok(Err(e)) => return Err(format!("{name}: {e}")),
+                Err(_) => {
+                    return Err(format!(
+                        "{name}: no answer in {} s",
+                        timeout.as_secs_f64()
+                    ))
+                }
+            }
         }
         Ok(())
     }
@@ -172,6 +187,91 @@ mod tests {
         ) -> cubedriver::Result<QueryResult> {
             unreachable!("the probes never run a query")
         }
+    }
+
+    /// A driver whose connection test would spend a remote quota: the
+    /// probes must use its health check, and wait for it a bounded time.
+    struct QuotaDriver {
+        config: DriverConfig,
+        tests: Arc<AtomicUsize>,
+        health: Option<Option<String>>,
+    }
+
+    #[async_trait]
+    impl Driver for QuotaDriver {
+        fn config(&self) -> &DriverConfig {
+            &self.config
+        }
+
+        async fn test_connection(&self) -> cubedriver::Result<()> {
+            self.tests.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn health_check(&self) -> cubedriver::Result<Option<String>> {
+            match &self.health {
+                Some(note) => Ok(note.clone()),
+                None => std::future::pending().await,
+            }
+        }
+
+        fn test_connection_timeout(&self) -> std::time::Duration {
+            std::time::Duration::from_millis(100)
+        }
+
+        async fn query(
+            &self,
+            _sql: &str,
+            _params: &[Value],
+            _options: &QueryOptions,
+        ) -> cubedriver::Result<QueryResult> {
+            unreachable!("the probes never run a query")
+        }
+    }
+
+    fn quota_factory(tests: Arc<AtomicUsize>, health: Option<Option<String>>) -> DriverFactory {
+        Arc::new(move |_data_source: String| {
+            let tests = Arc::clone(&tests);
+            let health = health.clone();
+            Box::pin(async move {
+                Ok(Arc::new(QuotaDriver {
+                    config: DriverConfig::default(),
+                    tests,
+                    health,
+                }) as Arc<dyn Driver>)
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn the_probes_use_the_health_check_not_the_connection_test() {
+        let tests = Arc::new(AtomicUsize::new(0));
+        let service = service(quota_factory(Arc::clone(&tests), Some(None)));
+        for _ in 0..5 {
+            service.readiness().await.expect("healthy");
+            service.liveness().await.expect("healthy");
+        }
+        assert_eq!(tests.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_degraded_data_source_is_still_up() {
+        let tests = Arc::new(AtomicUsize::new(0));
+        let service = service(quota_factory(
+            Arc::clone(&tests),
+            Some(Some("the last refresh failed".to_string())),
+        ));
+        service.readiness().await.expect("degraded is up");
+        service.liveness().await.expect("degraded is up");
+    }
+
+    #[tokio::test]
+    async fn a_hanging_health_check_is_down_within_its_timeout() {
+        let service = service(quota_factory(Arc::new(AtomicUsize::new(0)), None));
+        let started = std::time::Instant::now();
+        let error = service.liveness().await.expect_err("liveness must fail");
+        assert!(error.contains("no answer"), "{error}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
     }
 
     /// Counts how many drivers it built, to prove they are reused.

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A cephalopod: Ceph's object gateway. -->
+  <path d="M24 5 C14.6 5 9 11.4 9 19 C9 24.8 12.2 28.6 16 30 L16 31 C16 35 13 37.5 9.5 37.5" stroke="#EF5C55" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M24 5 C33.4 5 39 11.4 39 19 C39 24.8 35.8 28.6 32 30 L32 31 C32 35 35 37.5 38.5 37.5" stroke="#EF5C55" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M20.5 30 L20.5 36 C20.5 40 18.5 42.5 15.5 43" stroke="#EF5C55" stroke-width="3.2" stroke-linecap="round"/>
+  <path d="M27.5 30 L27.5 36 C27.5 40 29.5 42.5 32.5 43" stroke="#EF5C55" stroke-width="3.2" stroke-linecap="round"/>
+  <circle cx="24" cy="18.5" r="8.5" fill="#EF5C55"/>
+  <circle cx="24" cy="18.5" r="4" fill="#FFFFFF"/>
+</svg>

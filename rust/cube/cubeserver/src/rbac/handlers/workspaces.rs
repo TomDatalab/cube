@@ -5,7 +5,7 @@
 //! Any role also makes the user an `organization#member`, which is removed
 //! when they hold no role in any workspace of that organization.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
@@ -19,7 +19,6 @@ use super::organizations::{organization_ref, user_ref, visible_organization};
 use super::{body, caller, existing_user, resource_id, resource_name, store_error, SearchParams};
 use crate::app::AppState;
 use crate::error::ApiError;
-use crate::rbac::identity::validate_user_id;
 use crate::rbac::store::{Workspace, WorkspaceListing};
 use crate::rbac::{authz_error, ObjectRef, Rbac, Relationship, RelationshipFilter, Update};
 use crate::services::RequestContext;
@@ -157,6 +156,17 @@ pub async fn create(
     let org = visible_organization(rbac, &org, "admin", user).await?;
     let name = resource_name(&body(request)?.name)?;
 
+    let ws = create_in(rbac, org.id, &name, super::actor(&ctx)?).await?;
+    Ok((StatusCode::CREATED, Json(view(&ws))))
+}
+
+/// A new workspace of `org`, with its STORAGE's folders.
+pub(crate) async fn create_in(
+    rbac: &Rbac,
+    org: Uuid,
+    name: &str,
+    actor: &str,
+) -> Result<Workspace, ApiError> {
     let conflict = "A workspace with this name already exists in the organization";
     let tx = rbac
         .store
@@ -164,20 +174,27 @@ pub async fn create(
         .await
         .map_err(|e| store_error(e, conflict))?;
     let ws = tx
-        .create_workspace(org.id, &name, user)
+        .create_workspace(org, name, actor)
         .await
         .map_err(|e| store_error(e, conflict))?;
+    // With its STORAGE's public and private folders.
+    let mut grants = vec![Relationship {
+        resource: workspace_ref(ws.id),
+        relation: "organization",
+        subject: organization_ref(org),
+    }];
+    grants.extend(
+        crate::rbac::storage::root_folders(&tx, ws.id, org)
+            .await
+            .map_err(|e| store_error(e, conflict))?,
+    );
     rbac.authz
-        .touch(&[Relationship {
-            resource: workspace_ref(ws.id),
-            relation: "organization",
-            subject: organization_ref(org.id),
-        }])
+        .touch(&grants)
         .await
         // Dropping `tx` rolls the row back.
         .map_err(authz_error)?;
     tx.commit().await.map_err(|e| store_error(e, conflict))?;
-    Ok((StatusCode::CREATED, Json(view(&ws))))
+    Ok(ws)
 }
 
 /// → `{workspaces: [...]}`: those of the organization the caller can view.
@@ -306,6 +323,11 @@ pub async fn delete(
         .rules_of_workspace(ws.id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
+    let folders = rbac
+        .store
+        .folders_of_workspace(ws.id)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?;
     // The row (and its objects) go in a transaction committed only once
     // SpiceDB forgot the workspace; a SpiceDB failure rolls it back. The
     // workspace's own relationships go last, so a failure midway leaves it
@@ -319,7 +341,23 @@ pub async fn delete(
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     let subject = Some(workspace_ref(ws.id));
-    let filters = [
+    // Its folders, and the objects in them, go before the workspace.
+    let mut filters: Vec<RelationshipFilter> = Vec::new();
+    for folder in &folders {
+        filters.push(RelationshipFilter {
+            kind: "object",
+            id: None,
+            relation: Some("folder"),
+            subject: Some(super::folders::folder_ref(folder.id)),
+        });
+        filters.push(RelationshipFilter {
+            kind: "folder",
+            id: Some(folder.id.to_string()),
+            relation: None,
+            subject: None,
+        });
+    }
+    filters.extend([
         RelationshipFilter {
             kind: "object",
             id: None,
@@ -338,7 +376,7 @@ pub async fn delete(
             relation: None,
             subject: None,
         },
-    ];
+    ]);
     // Its rules (the rows go with the workspace's) lose their members and
     // their place in the organization.
     for rule in &rules {
@@ -352,6 +390,12 @@ pub async fn delete(
             .map_err(authz_error)?;
     }
     tx.commit().await.map_err(|e| store_error(e, "Conflict"))?;
+    // Its STORAGE files go with it (best effort: they are unreachable now).
+    if let Some(files) = rbac.storage.get() {
+        if let Err(e) = files.delete_under(&format!("{}/", ws.id)).await {
+            tracing::warn!("Cannot delete the files of deleted workspace {}: {e}", ws.id);
+        }
+    }
     // Only after the commit: a member's organization membership is dropped
     // when this workspace gave their last role in it.
     for (member, _) in &members {
@@ -381,7 +425,7 @@ async fn read_members(rbac: &Rbac, ws: Uuid) -> Result<Vec<(String, &'static str
     Ok(members)
 }
 
-/// → `{members: [{user, role}]}`: `view`.
+/// → `{members: [{user, username, role}]}`, `user` the UUID: `view`.
 pub async fn members(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -389,12 +433,29 @@ pub async fn members(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let ws = visible_workspace(rbac, &id, "view", user).await?;
-    let members: Vec<Value> = read_members(rbac, ws.id)
-        .await?
+    let members = read_members(rbac, ws.id).await?;
+    let names = usernames(rbac, members.iter().map(|(user, _)| user)).await?;
+    let members: Vec<Value> = members
         .into_iter()
-        .map(|(user, role)| json!({ "user": user, "role": role }))
+        .map(|(user, role)| json!({ "user": user, "username": names.get(&user), "role": role }))
         .collect();
     Ok(Json(json!({ "members": members })))
+}
+
+/// The username of each of these user ids; an id no user has is left out.
+pub(crate) async fn usernames<'a>(
+    rbac: &Rbac,
+    ids: impl IntoIterator<Item = &'a String>,
+) -> Result<HashMap<String, String>, ApiError> {
+    let ids: Vec<String> = ids.into_iter().cloned().collect();
+    Ok(rbac
+        .store
+        .users_by_ids(&ids)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?
+        .into_iter()
+        .map(|u| (u.id, u.username))
+        .collect())
 }
 
 /// `{role}`: `manage`. Replaces the user's previous role in the workspace.
@@ -413,11 +474,24 @@ pub async fn set_member(
         .find(|r| *r == request.role)
         .ok_or_else(|| ApiError::bad_request("The role must be owner, editor or viewer"))?;
     let member = existing_user(rbac, &member).await?;
+    put_member(rbac, &ws, &member.id, role).await?;
+    Ok(Json(
+        json!({ "user": member.id, "username": member.username, "role": role }),
+    ))
+}
 
+/// Makes `member` (a UUID) hold `role` (one of [`ROLES`]) in `ws`, and only
+/// that role.
+pub(crate) async fn put_member(
+    rbac: &Rbac,
+    ws: &Workspace,
+    member: &str,
+    role: &'static str,
+) -> Result<(), ApiError> {
     // One atomic write, so concurrent changes cannot leave two roles.
     // SpiceDB refuses the same relationship twice in a request: delete only
     // the other roles.
-    let mut updates: Vec<Update> = role_relationships(ws.id, &member.id)
+    let mut updates: Vec<Update> = role_relationships(ws.id, member)
         .into_iter()
         .filter(|r| r.relation != role)
         .map(Update::Delete)
@@ -425,11 +499,11 @@ pub async fn set_member(
     updates.push(Update::Touch(Relationship {
         resource: workspace_ref(ws.id),
         relation: role,
-        subject: user_ref(&member.id),
+        subject: user_ref(member),
     }));
-    updates.push(Update::Touch(membership(ws.organization_id, &member.id)));
+    updates.push(Update::Touch(membership(ws.organization_id, member)));
     rbac.authz.write(&updates, &[]).await.map_err(authz_error)?;
-    Ok(Json(json!({ "user": member.id, "role": role })))
+    Ok(())
 }
 
 /// `manage`. Removes the user's role, and their organization membership when
@@ -441,7 +515,8 @@ pub async fn remove_member(
 ) -> Result<StatusCode, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let ws = visible_workspace(rbac, &id, "manage", user).await?;
-    validate_user_id(&member)?;
+    let member =
+        super::member_subject(rbac, &member, "workspace", ws.id.to_string(), &ROLES).await?;
     rbac.authz
         .delete(&role_relationships(ws.id, &member))
         .await

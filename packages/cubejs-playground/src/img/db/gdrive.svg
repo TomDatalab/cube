@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A three-colored triangle: a cloud drive. -->
+  <path d="M17 7H31L44 30H30Z" fill="#FBBC04"/>
+  <path d="M17 7L4 30L11 42L24 19Z" fill="#34A853"/>
+  <path d="M11 42H37L44 30H18Z" fill="#4285F4"/>
+</svg>

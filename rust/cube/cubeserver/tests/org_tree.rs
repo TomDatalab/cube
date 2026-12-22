@@ -220,7 +220,8 @@ tree_test!(policy_follows_connections, |store| {
     .await
     .unwrap();
     let set = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<BTreeSet<_>>();
-    assert_eq!(policy.organizations["digital"], set(&["sofiadb"]));
+    // An organization with connections also holds its federated data source.
+    assert_eq!(policy.organizations["digital"], set(&["digital__federado", "sofiadb"]));
     assert_eq!(policy.organizations["on"], set(&[]));
     assert_eq!(policy.platform, set(&["default"]));
 
@@ -230,6 +231,58 @@ tree_test!(policy_follows_connections, |store| {
     let again = cubeserver::rbac::ownership::build_policy(&store, &[]).await.unwrap();
     set_policy(Some(Arc::new(again)));
     assert!(cubemodel::ownership::current_policy().unwrap().generation > first);
+});
+
+tree_test!(a_cube_on_the_federated_source_compiles_in_its_organization, |store| {
+    use cubeserver::rbac::store::ConnectionOrigin;
+    let env = env_with(store.clone(), true).await;
+    let admin = login(&env, ADMIN, ADMIN_PASSWORD).await;
+    create_org(&env, &admin, "Bossa").await;
+    create_org(&env, &admin, "Digital").await;
+    let bossa = store.organization_by_slug("bossa").await.unwrap().unwrap();
+    for name in ["bossa", "bossa_sfdb"] {
+        store
+            .create_connection(name, bossa.id, ConnectionOrigin::Assigned)
+            .await
+            .unwrap();
+    }
+    env.rbac.set_data_source_names(vec![
+        "default".into(),
+        "bossa".into(),
+        "bossa_sfdb".into(),
+        "bossa__federado".into(),
+    ]);
+    let cube = |name: &str| {
+        format!(
+            "cubes:\n  - name: {name}\n    sql: SELECT 1 AS id\n    data_source: bossa__federado\n    measures:\n      - name: n\n        type: count\n"
+        )
+    };
+    env.write("bossa/f.yml", &cube("f"));
+    env.write("digital/g.yml", &cube("g"));
+    cubeserver::rbac::ownership::refresh_policy(&env.state).await.unwrap();
+
+    let (status, body, _) = get(&env, &admin, "/playground/tree/bossa").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(
+        !body["errors"].to_string().contains("bossa__federado"),
+        "{body}"
+    );
+    assert_eq!(body["cubes"][0]["name"], "f", "{body}");
+    // It is not listed as a connection of its own.
+    assert!(body["tables"].get("bossa__federado").is_none(), "{body}");
+
+    let (status, body, _) = get(&env, &admin, "/playground/tree/digital").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        body["errors"][0]["message"],
+        "data source bossa__federado is not a connection of digital"
+    );
+
+    let (_, body, _) = get(&env, &admin, "/playground/tree").await;
+    let orgs = body["organizations"].as_array().unwrap();
+    let by = |slug: &str| orgs.iter().find(|o| o["slug"] == slug).unwrap().clone();
+    assert_eq!(by("bossa")["counts"]["connections"], 2, "{body}");
+    assert_eq!(by("bossa")["errors"], 0, "{body}");
 });
 
 tree_test!(moving_a_connection_rejects_its_cubes_without_restart, |store| {

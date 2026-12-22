@@ -75,7 +75,7 @@ const DEFAULT_DRIVER_PREFIXES: &[&str] = &["CUBEJS_DB_", "CUBEJS_AWS_", "CUBEJS_
 pub(crate) static WRITE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// `GET /playground/data-sources`
-pub async fn list(State(state): State<AppState>) -> Result<impl IntoResponse, ApiError> {
+pub async fn list(State(state): State<AppState>) -> Result<Json<Value>, ApiError> {
     let active: Vec<&str> = state
         .config
         .data_sources
@@ -214,6 +214,13 @@ pub struct TestRequest {
     variables: BTreeMap<String, String>,
 }
 
+impl TestRequest {
+    /// The configured data source it tests, if any.
+    pub(crate) fn data_source(&self) -> Option<&str> {
+        self.data_source.as_deref()
+    }
+}
+
 /// `POST /playground/data-sources/test`
 pub async fn test(
     State(state): State<AppState>,
@@ -319,7 +326,8 @@ pub struct UpdateRequest {
     variables: BTreeMap<String, String>,
 }
 
-/// The new data source's name and settings, checked: a valid name, a type
+/// The new data source's name and settings, checked: a valid name, not
+/// one ending in `__federado` (reserved for federated data sources), a type
 /// this server has a connector for.
 pub(crate) fn validated(
     request: &CreateRequest,
@@ -327,6 +335,12 @@ pub(crate) fn validated(
     let name = request.name.trim().to_string();
     let variables = clean(&request.variables)?;
     validate_name(&name)?;
+    // The organizations' federated data sources are named so.
+    if crate::rbac::federation::is_federated_name(&name) {
+        return Err(ApiError::bad_request(format!(
+            "O nome {name} é reservado para a conexão federada"
+        )));
+    }
     let db_type = variables
         .get("CUBEJS_DB_TYPE")
         .ok_or_else(|| ApiError::bad_request("Choose a database type"))?;
@@ -1691,6 +1705,7 @@ mod tests {
             "CUBEJS_DB_BQ_CREDENTIALS",
             "CUBEJS_DB_DATABRICKS_TOKEN",
             "CUBEJS_DB_SNOWFLAKE_PRIVATE_KEY_PATH",
+            "CUBEJS_DB_AZURE_SAS_TOKEN",
         ] {
             assert!(is_secret(var), "{var}");
         }
@@ -1761,6 +1776,23 @@ mod tests {
     }
 
     #[test]
+    fn federated_names_are_reserved() {
+        let request = |name: &str| CreateRequest {
+            name: name.into(),
+            variables: BTreeMap::from([("CUBEJS_DB_TYPE".to_string(), "postgres".to_string())]),
+            organization_id: None,
+        };
+        let err = validated(&request("acme__federado")).unwrap_err();
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+        assert_eq!(
+            err.body.error,
+            "O nome acme__federado é reservado para a conexão federada"
+        );
+        assert!(validated(&request("acme_federado")).is_ok());
+        assert!(validated(&request("acme__federado_2")).is_ok());
+    }
+
+    #[test]
     fn names_must_fit_a_variable() {
         assert!(validate_name("sales_2").is_ok());
         assert!(validate_name("Sales").is_err());
@@ -1783,4 +1815,26 @@ mod tests {
         let multi = BTreeMap::from([("CUBEJS_DB_PASS".to_string(), "a\nb".to_string())]);
         assert!(clean(&multi).is_err());
     }
+}
+
+/// The driver of the stored connection `name` (RBAC on), with its type: what
+/// a form's actions run on. 404 for an unknown connection.
+pub(crate) async fn stored_connection_driver(
+    state: &AppState,
+    name: &str,
+) -> Result<(String, std::sync::Arc<dyn cubedriver::Driver>), ApiError> {
+    let rbac = state
+        .rbac
+        .as_deref()
+        .ok_or_else(|| ApiError::not_implemented("Forms need RBAC"))?;
+    let (variables, _) = super::data_sources_rbac::current(state, rbac, name)
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("No data source named {name}")))?;
+    let env: std::collections::HashMap<String, String> = variables.into_iter().collect();
+    let config = cubedriver::DriverConfig::from_env_source(&env, None, false)
+        .map_err(|e| ApiError::bad_request(e.to_string()))?;
+    let db_type = config.data_source.db_type.clone().unwrap_or_default();
+    let driver = cubedriver::DriverFactory::create_with_env(&db_type, config, &env)
+        .map_err(|e| ApiError::bad_request(format!("{name}: {e}")))?;
+    Ok((db_type, driver))
 }

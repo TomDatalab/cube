@@ -26,9 +26,13 @@ pub struct RequestContext {
     /// RBAC only: the `X-Cube-Organization` header, the scope a platform
     /// admin without a workspace asks for.
     pub organization: Option<String>,
-    /// RBAC only: the user the token speaks for (`sub`, checked against the
-    /// users table on every request).
+    /// RBAC only: the UUID of the user the token speaks for (`sub`, checked
+    /// against the users table on every request). The key for SpiceDB and
+    /// the users table.
     pub user: Option<String>,
+    /// RBAC only: that user's username, what the audit columns
+    /// (`created_by`, `updated_by`) record.
+    pub username: Option<String>,
     /// RBAC only: whether `user` is a platform admin.
     pub platform_admin: bool,
     /// The request carried a token that verified. With security checks off
@@ -150,6 +154,33 @@ pub trait QueryService: Send + Sync + Debug {
     /// refuses any query a row filter applies to when they do not.
     fn checks_joins(&self) -> bool {
         false
+    }
+
+    /// Runs one statement as written on `data_source` and answers its rows.
+    /// Only the SQL runner of the connections calls it, after rewriting the
+    /// statement for the caller's RBAC ([`crate::rbac::sql_runner`]); nothing
+    /// else may, as nothing here checks access.
+    async fn execute_sql(
+        &self,
+        _ctx: &RequestContext,
+        _data_source: &str,
+        _sql: String,
+    ) -> Result<Value, ApiError> {
+        Err(ApiError::not_implemented(
+            "Running SQL on a connection is not available on this server",
+        ))
+    }
+
+    /// [`Self::execute_sql`] past the cache: the statement reaches the
+    /// database every time and its rows are not kept, as the SQL runner needs
+    /// (a DELETE runs again when asked again; a SELECT after it sees it).
+    async fn execute_sql_fresh(
+        &self,
+        ctx: &RequestContext,
+        data_source: &str,
+        sql: String,
+    ) -> Result<Value, ApiError> {
+        self.execute_sql(ctx, data_source, sql).await
     }
 
     /// `DELETE /v1/running-query/:requestId` — cancels the running query of a

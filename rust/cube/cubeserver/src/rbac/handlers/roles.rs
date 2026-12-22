@@ -6,7 +6,9 @@
 //! `role#can_<permission>@user:*`, and a rule with the role gives its members
 //! `member & role->can_<permission>` in its workspace: editing a role changes
 //! the access of every rule that uses it at once. The organization's admins
-//! manage its roles; anyone who views the organization lists them.
+//! manage its roles; anyone who views the organization lists them. Its
+//! default roles carry `builtin`, the key (`owner`, `editor`, `viewer`) a
+//! rule's `role` names them by; they are edited and deleted like any other.
 
 use std::collections::BTreeSet;
 
@@ -23,28 +25,33 @@ use super::{body, caller, resource_id, store_error};
 use crate::app::AppState;
 use crate::error::ApiError;
 use crate::rbac::restrictions::Restrictions;
-use crate::rbac::store::{Role, StoreError};
+use crate::rbac::store::{Role, StoreError, DEFAULT_ROLES};
 use crate::rbac::{authz_error, ObjectRef, Rbac, Relationship, RelationshipFilter, Update};
 use crate::services::RequestContext;
 
 /// The workspace permissions a role can grant, in display order.
-pub const PERMISSIONS: [&str; 6] = [
+pub const PERMISSIONS: [&str; 10] = [
     "view",
     "query",
     "read_objects",
     "write_objects",
+    "write_data",
+    "sql_write",
+    "read_files",
+    "write_files",
     "execute",
     "manage",
 ];
 
 /// The permissions of the built-in roles of a rule, as a role would grant
-/// them.
+/// them: what a rule not yet moved to its default role shows.
 pub(crate) fn builtin_permissions(role: &str) -> &'static [&'static str] {
-    match role {
-        "owner" => &PERMISSIONS,
-        "editor" => &["view", "query", "read_objects", "write_objects"],
-        _ => &["view", "query", "read_objects"],
-    }
+    let viewer = DEFAULT_ROLES[2];
+    DEFAULT_ROLES
+        .iter()
+        .find(|(key, _)| *key == role)
+        .unwrap_or(&viewer)
+        .1
 }
 
 /// The longest name a role takes.
@@ -76,13 +83,19 @@ fn can_relation(permission: &str) -> &'static str {
         "query" => "can_query",
         "read_objects" => "can_read_objects",
         "write_objects" => "can_write_objects",
+        "write_data" => "can_write_data",
+        "sql_write" => "can_sql_write",
         "execute" => "can_execute",
-        _ => "can_manage",
+        "manage" => "can_manage",
+        "read_files" => "can_read_files",
+        "write_files" => "can_write_files",
+        // `normalized` lets only PERMISSIONS through: an unknown one grants nothing it could abuse.
+        _ => "can_view",
     }
 }
 
 /// `role#can_<permission>@user:*` for each permission.
-fn wildcard_grants(role: Uuid, permissions: &[String]) -> Vec<Relationship> {
+pub(crate) fn wildcard_grants(role: Uuid, permissions: &[String]) -> Vec<Relationship> {
     permissions
         .iter()
         .map(|p| Relationship {
@@ -94,8 +107,10 @@ fn wildcard_grants(role: Uuid, permissions: &[String]) -> Vec<Relationship> {
 }
 
 /// The permissions, each known, with what they imply added (`manage`
-/// implies all; `write_objects` implies `read_objects`; any implies
-/// `view`), in [`PERMISSIONS`] order. 400 for an unknown or empty list.
+/// implies all but `sql_write`, which only an explicit grant gives;
+/// `write_objects` implies `read_objects`, `write_files` `read_files`,
+/// `sql_write` `query`; any implies `view`), in [`PERMISSIONS`] order. 400
+/// for an unknown or empty list.
 pub(crate) fn normalize(permissions: &[String]) -> Result<Vec<String>, ApiError> {
     if let Some(unknown) = permissions
         .iter()
@@ -116,6 +131,10 @@ pub(crate) fn normalize(permissions: &[String]) -> Result<Vec<String>, ApiError>
     let implied = |p: &str| match p {
         "view" => true,
         "read_objects" => manage || has("read_objects") || has("write_objects"),
+        "read_files" => manage || has("read_files") || has("write_files"),
+        "query" => manage || has("query") || has("sql_write"),
+        // No rule filters a write: never implied, only granted.
+        "sql_write" => has("sql_write"),
         other => manage || has(other),
     };
     Ok(PERMISSIONS
@@ -151,19 +170,52 @@ fn view(role: &Role, rules: i64) -> Value {
         "name": role.name,
         "permissions": role.permissions,
         "restrictions": role.restrictions,
+        "builtin": role.builtin,
         "rules": rules,
         "createdAt": role.created_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         "createdBy": role.created_by,
     })
 }
 
-async fn rules_count(rbac: &Rbac, role: Uuid) -> Result<i64, ApiError> {
-    Ok(rbac
+/// The folders whose rules the caller may count: `None` (all of them) for a
+/// platform admin. A rule scoped to a folder the caller cannot read is not
+/// counted, so the count reveals nothing of a restricted folder.
+async fn countable_folders(
+    rbac: &Rbac,
+    ctx: &RequestContext,
+    user: &str,
+) -> Result<Option<Vec<Uuid>>, ApiError> {
+    if ctx.platform_admin {
+        Ok(None)
+    } else {
+        Ok(Some(super::rules::readable_folders(rbac, user).await?))
+    }
+}
+
+/// How many rules use the role, as the caller may see them.
+async fn rules_count(
+    rbac: &Rbac,
+    ctx: &RequestContext,
+    user: &str,
+    role: Uuid,
+) -> Result<i64, ApiError> {
+    let rules = rbac
         .store
         .rules_of_role(role)
         .await
-        .map_err(|e| store_error(e, "Conflict"))?
-        .len() as i64)
+        .map_err(|e| store_error(e, "Conflict"))?;
+    let folders = if rules.iter().any(|r| r.folder_id.is_some()) {
+        countable_folders(rbac, ctx, user).await?
+    } else {
+        None
+    };
+    Ok(rules
+        .iter()
+        .filter(|r| match (&folders, r.folder_id) {
+            (Some(folders), Some(folder)) => folders.contains(&folder),
+            _ => true,
+        })
+        .count() as i64)
 }
 
 /// The role in the path, after `permission` is checked on its organization
@@ -201,9 +253,10 @@ pub async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let org = visible_organization(rbac, &org, "view", user).await?;
+    let folders = countable_folders(rbac, &ctx, user).await?;
     let roles: Vec<Value> = rbac
         .store
-        .roles_of_organization(org.id)
+        .roles_of_organization(org.id, folders.as_deref())
         .await
         .map_err(|e| store_error(e, "Conflict"))?
         .iter()
@@ -232,7 +285,7 @@ pub async fn create(
         .await
         .map_err(|e| store_error(e, DUPLICATE))?;
     let role = tx
-        .create_role(org.id, &name, &permissions, &restrictions, user)
+        .create_role(org.id, &name, &permissions, &restrictions, super::actor(&ctx)?)
         .await
         .map_err(|e| store_error(e, DUPLICATE))?;
     rbac.authz
@@ -252,7 +305,7 @@ pub async fn get(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let role = visible_role(rbac, &id, "view", user).await?;
-    let rules = rules_count(rbac, role.id).await?;
+    let rules = rules_count(rbac, &ctx, user, role.id).await?;
     Ok(Json(view(&role, rules)))
 }
 
@@ -313,7 +366,7 @@ pub async fn update(
         // Dropping `tx` rolls the row back.
         .map_err(authz_error)?;
     tx.commit().await.map_err(|e| store_error(e, DUPLICATE))?;
-    let rules = rules_count(rbac, role.id).await?;
+    let rules = rules_count(rbac, &ctx, user, role.id).await?;
     Ok(Json(view(&updated, rules)))
 }
 
@@ -444,7 +497,7 @@ pub async fn model_members(
         &meta,
         &connections,
         |cube| sources.graph().is_view(cube),
-        |cube| sources.data_sources_of_cube(cube),
+        |cube| sources.connections_of_cube(cube),
     );
     Ok(Json(json!({ "cubes": cubes })))
 }
@@ -489,7 +542,12 @@ mod tests {
             n(&["write_objects"]),
             ["view", "read_objects", "write_objects"]
         );
-        assert_eq!(n(&["manage"]), PERMISSIONS);
+        // All but sql_write, which only an explicit grant gives.
+        assert_eq!(
+            n(&["manage"]),
+            PERMISSIONS.iter().filter(|p| **p != "sql_write").copied().collect::<Vec<_>>()
+        );
+        assert_eq!(n(&["sql_write"]), ["view", "query", "sql_write"]);
         assert_eq!(n(&["execute", "view", "execute"]), ["view", "execute"]);
     }
 

@@ -174,7 +174,7 @@ async fn releases_of(rbac: &Rbac, name: &str) -> Result<Vec<Relationship>, ApiEr
 /// platform's, not the organization's). Platform admins pass for any name;
 /// the row is `None` for a data source without an organization (or none at
 /// all).
-async fn managed_connection(
+pub(crate) async fn managed_connection(
     rbac: &Rbac,
     ctx: &RequestContext,
     user: &str,
@@ -769,4 +769,161 @@ pub async fn of_workspace(
         .map(|name| json!({ "type": types.get(&name), "name": name }))
         .collect();
     Ok(Json(json!({ "connections": connections })))
+}
+
+/// The Data Source page (`/playground/data-sources*`) with RBAC on. Platform
+/// admins reach every data source, as before. Anyone else reaches those of
+/// the organizations they administer (`manage_connections`), and nothing
+/// else: the list keeps only them, a new one must name one of them, and the
+/// others (another organization's, the platform's) are refused like the
+/// `/v1/connections/{name}` routes refuse them ([`managed_connection`]).
+pub mod page {
+    use std::collections::BTreeSet;
+
+    use axum::extract::{Path, State};
+    use axum::response::{IntoResponse, Response};
+    use axum::{Extension, Json};
+
+    use super::{create_owned, delete_with_grants, managed_connection};
+    use crate::app::AppState;
+    use crate::error::ApiError;
+    use crate::handlers::data_sources::{self, CreateRequest, TestRequest, UpdateRequest};
+    use crate::rbac::handlers::caller;
+    use crate::rbac::handlers::organizations::visible_organization;
+    use crate::rbac::store::ConnectionOrigin;
+    use crate::rbac::{authz_error, Rbac};
+    use crate::services::RequestContext;
+
+    /// `None` for a platform admin (no restriction); else the caller.
+    fn owner<'a>(
+        state: &'a AppState,
+        ctx: &'a RequestContext,
+    ) -> Result<Option<(&'a Rbac, &'a str)>, ApiError> {
+        if ctx.platform_admin {
+            return Ok(None);
+        }
+        caller(state, ctx).map(Some)
+    }
+
+    /// The organizations `user` adds data sources to; 403 for none.
+    async fn administered(rbac: &Rbac, user: &str) -> Result<BTreeSet<String>, ApiError> {
+        let orgs: BTreeSet<String> = rbac
+            .authz
+            .lookup_resources("organization", "manage_connections", user)
+            .await
+            .map_err(authz_error)?
+            .into_iter()
+            .collect();
+        if orgs.is_empty() {
+            return Err(ApiError::forbidden(
+                "Permission denied: data sources are managed by platform admins and organization owners",
+            ));
+        }
+        Ok(orgs)
+    }
+
+    /// `GET`: the data sources of the caller's organizations.
+    pub async fn list(
+        State(state): State<AppState>,
+        Extension(ctx): Extension<RequestContext>,
+    ) -> Result<Response, ApiError> {
+        let Some((rbac, user)) = owner(&state, &ctx)? else {
+            return data_sources::list(State(state)).await.map(IntoResponse::into_response);
+        };
+        let orgs = administered(rbac, user).await?;
+        let Json(mut body) = data_sources::list(State(state.clone())).await?;
+        if let Some(all) = body["dataSources"].as_array_mut() {
+            all.retain(|ds| {
+                ds["organization"]["id"]
+                    .as_str()
+                    .is_some_and(|id| orgs.contains(id))
+            });
+        }
+        Ok(Json(body).into_response())
+    }
+
+    /// `POST`: one for an organization the caller administers, which then
+    /// manages it (`origin: created`).
+    pub async fn create(
+        State(state): State<AppState>,
+        Extension(ctx): Extension<RequestContext>,
+        Json(request): Json<CreateRequest>,
+    ) -> Result<Response, ApiError> {
+        let Some((rbac, user)) = owner(&state, &ctx)? else {
+            return data_sources::create_unless_tracked(State(state), Json(request)).await;
+        };
+        administered(rbac, user).await?;
+        let Some(id) = request.organization_id.clone() else {
+            return Err(ApiError::bad_request(
+                "Choose the organization that owns the data source",
+            ));
+        };
+        let org = visible_organization(rbac, &id, "manage_connections", user).await?;
+        super::refuse_tracked_name(rbac, &request.name).await?;
+        create_owned(&state, rbac, org.id, ConnectionOrigin::Created, request).await
+    }
+
+    /// `POST /test`: new settings, or a data source the caller manages.
+    pub async fn test(
+        State(state): State<AppState>,
+        Extension(ctx): Extension<RequestContext>,
+        Json(request): Json<TestRequest>,
+    ) -> Result<Response, ApiError> {
+        if let Some((rbac, user)) = owner(&state, &ctx)? {
+            administered(rbac, user).await?;
+            if let Some(name) = request.data_source() {
+                managed_connection(rbac, &ctx, user, name).await?;
+            }
+        }
+        data_sources::test(State(state), Json(request))
+            .await
+            .map(IntoResponse::into_response)
+    }
+
+    /// `GET /:name`: a data source the caller manages.
+    pub async fn get(
+        State(state): State<AppState>,
+        Extension(ctx): Extension<RequestContext>,
+        Path(name): Path<String>,
+    ) -> Result<Response, ApiError> {
+        if let Some((rbac, user)) = owner(&state, &ctx)? {
+            administered(rbac, user).await?;
+            managed_connection(rbac, &ctx, user, &name).await?;
+        }
+        data_sources::get(State(state), Path(name))
+            .await
+            .map(IntoResponse::into_response)
+    }
+
+    /// `PUT /:name`: a data source the caller manages.
+    pub async fn update(
+        State(state): State<AppState>,
+        Extension(ctx): Extension<RequestContext>,
+        Path(name): Path<String>,
+        Json(request): Json<UpdateRequest>,
+    ) -> Result<Response, ApiError> {
+        if let Some((rbac, user)) = owner(&state, &ctx)? {
+            administered(rbac, user).await?;
+            managed_connection(rbac, &ctx, user, &name).await?;
+        }
+        data_sources::update(State(state), Path(name), Json(request))
+            .await
+            .map(IntoResponse::into_response)
+    }
+
+    /// `DELETE /:name`: a data source the caller manages, with its grants.
+    pub async fn delete(
+        State(state): State<AppState>,
+        Extension(ctx): Extension<RequestContext>,
+        Path(name): Path<String>,
+    ) -> Result<Response, ApiError> {
+        match owner(&state, &ctx)? {
+            Some((rbac, user)) => {
+                administered(rbac, user).await?;
+                managed_connection(rbac, &ctx, user, &name).await?;
+                delete_with_grants(&state, rbac, &name).await
+            }
+            None => data_sources::delete_with_its_grants(State(state), Path(name)).await,
+        }
+    }
 }

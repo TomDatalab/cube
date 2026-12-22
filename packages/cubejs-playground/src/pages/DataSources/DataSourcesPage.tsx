@@ -31,17 +31,23 @@ import {
 } from '@ant-design/icons';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
-import { usePlaygroundContext } from '../../hooks';
+import { usePlaygroundContext, useRbac } from '../../hooks';
 import { authHeaders, ORGANIZATION_HEADER, onUnauthorized } from '../../shared/auth';
 import { cubeCountByDataSource, fetchMetaGroups, MetaGroup, mergeMetaGroups } from '../../shared/meta-groups';
 import { adminApi, Organization } from '../Admin/api';
 import envVarsDbMap from '../../shared/env-vars-db-map';
+import { byCategory } from '../../shared/connector-categories';
 import { playgroundKeyHeaders, setPlaygroundKey } from '../../shared/helpers';
 import Base64Upload from '../ConnectionWizard/components/Base64Upload';
 import { connectionLabel, DATA_SOURCE_DRAG_TYPE, deleteConfirmation } from './organizationDrop';
 import { OrganizationDropPanel } from './OrganizationDropPanel';
-import { dataSourceSections } from './sections';
+import {
+  dataSourceSections, ownableOrganizations, scopeDataSources, scopeOrganizations,
+} from './sections';
+import { useScope } from '../../hooks/scope';
 import { Content, Header } from '../components/Ui';
+import { CONNECTOR_LOGOS } from '../../shared/connector-logos';
+import { isSecretSetting } from '../../shared/secret-setting';
 
 const { Title, Text, Paragraph } = Typography;
 
@@ -121,7 +127,12 @@ function databasesFor(connectors: string[]): Database[] {
   const list = known.filter((db) => connectors.includes(db.driver));
   connectors
     .filter((driver) => !known.some((db) => db.driver === driver))
-    .forEach((driver) => list.push({ title: driver, driver, settings: GENERIC_SETTINGS }));
+    .forEach((driver) => list.push({
+      title: CONNECTOR_LOGOS[driver]?.title ?? driver,
+      driver,
+      logo: CONNECTOR_LOGOS[driver]?.logo,
+      settings: GENERIC_SETTINGS,
+    }));
   return list;
 }
 
@@ -136,7 +147,7 @@ function DatabaseLogo({ db, size = 24 }: { db?: Database; size?: number }) {
 // Form.Item hands `value` and `onChange` to its direct child, so they must
 // reach the input.
 function SettingControl({ setting, ...props }: { setting: Setting; [prop: string]: any }) {
-  if (/PASS|SECRET/.test(setting.env)) {
+  if (isSecretSetting(setting.env)) {
     return <Input.Password autoComplete="new-password" {...props} />;
   }
   return <Input {...props} />;
@@ -144,6 +155,10 @@ function SettingControl({ setting, ...props }: { setting: Setting; [prop: string
 
 export function DataSourcesPage() {
   const { basePath = '', rbac = false } = usePlaygroundContext() || {};
+  // An organization owner gets here too: the server lists and accepts only
+  // its own organizations' data sources. Moving one between organizations
+  // stays with platform admins.
+  const { isAdmin, session } = useRbac();
   const api = useMemo(() => adminApi(basePath), [basePath]);
   // With RBAC on every new data source belongs to an organization.
   const [organizations, setOrganizations] = useState<Organization[]>([]);
@@ -224,9 +239,47 @@ export function DataSourcesPage() {
   }, [rbac, basePath, dataSources, organizations]);
 
   const cubeCounts = useMemo(() => cubeCountByDataSource(metaGroups || []), [metaGroups]);
+  // Only what the top bar's scope shows: the connections of the chosen
+  // workspace's organization (those released to it marked), or those of the
+  // chosen organization.
+  const scope = useScope(basePath);
+  const [released, setReleased] = useState<{ workspace: string; names: string[] } | null>(null);
+  const [scopeWorkspaceOrg, setScopeWorkspaceOrg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!rbac || !scope.workspace) return undefined;
+    let live = true;
+    const ws = scope.workspace;
+    setScopeWorkspaceOrg(null);
+    Promise.all([
+      api.releasedConnections(ws).catch(() => [] as string[]),
+      api.workspace(ws).then((w) => w.organizationId ?? null).catch(() => null),
+    ]).then(([names, org]) => {
+      if (live) {
+        setReleased({ workspace: ws, names });
+        setScopeWorkspaceOrg(org);
+      }
+    });
+    return () => {
+      live = false;
+    };
+  }, [rbac, api, scope.workspace, dataSources]);
+  const shownSources = useMemo(() => {
+    if (!rbac) return dataSources;
+    return scopeDataSources(dataSources, scope, scopeWorkspaceOrg);
+  }, [rbac, dataSources, scope.workspace, scope.organizationId, scopeWorkspaceOrg]); // eslint-disable-line react-hooks/exhaustive-deps
+  // The names released to the chosen workspace (its queries and data model
+  // use only these), null without a workspace.
+  const releasedHere = useMemo(
+    () => (scope.workspace && released?.workspace === scope.workspace ? new Set(released.names) : null),
+    [scope.workspace, released],
+  );
+  const shownOrganizations = useMemo(() => {
+    if (!rbac) return organizations;
+    return scopeOrganizations(organizations, scope, scopeWorkspaceOrg);
+  }, [rbac, organizations, scope.workspace, scope.organizationId, scopeWorkspaceOrg]);
   const sections = useMemo(
-    () => dataSourceSections(dataSources, organizations, metaGroups),
-    [dataSources, organizations, metaGroups]
+    () => dataSourceSections(shownSources, shownOrganizations, metaGroups),
+    [shownSources, shownOrganizations, metaGroups]
   );
 
   useEffect(() => {
@@ -379,7 +432,7 @@ export function DataSourcesPage() {
 
   // With RBAC on, rows drag onto an organization of the side panel; never
   // `default`, which stays Platform.
-  const draggable = (ds: DataSource) => rbac && ds.name !== 'default' && !restarting;
+  const draggable = (ds: DataSource) => rbac && isAdmin && ds.name !== 'default' && !restarting;
 
   function statusTag(ds: DataSource) {
     if (ds.error) {
@@ -425,6 +478,11 @@ export function DataSourcesPage() {
           {rbac ? (
             <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
               {statusTag(ds)}
+              {releasedHere?.has(name) ? (
+                <Tooltip title="Released to the chosen workspace: its queries and data model use it">
+                  <Tag color="green" data-testid={`released-${name}`}>Released</Tag>
+                </Tooltip>
+              ) : null}
               {ds.id ? (
                 <Text
                   type="secondary"
@@ -572,26 +630,31 @@ export function DataSourcesPage() {
     return (
       <>
         <Paragraph>Choose the database to connect to.</Paragraph>
-        <Row gutter={[16, 16]}>
-          {databases.map((db) => (
-            <Col key={db.driver} xs={24} sm={12} md={8} lg={6}>
-              <Card
-                hoverable
-                size="small"
-                data-testid={`data-source-db-${db.driver}`}
-                onClick={() => {
-                  setSelected(db);
-                  setFormTest({});
-                }}
-              >
-                <Space>
-                  <DatabaseLogo db={db} size={28} />
-                  <Text strong>{db.title}</Text>
-                </Space>
-              </Card>
-            </Col>
-          ))}
-        </Row>
+        {byCategory(databases).map(({ category, items }) => (
+          <section key={category.key} data-testid={`data-source-category-${category.key}`} style={{ marginBottom: 24 }}>
+            <Title level={5} style={{ marginBottom: 12 }}>{category.title}</Title>
+            <Row gutter={[16, 16]}>
+              {items.map((db) => (
+                <Col key={db.driver} xs={24} sm={12} md={8} lg={6}>
+                  <Card
+                    hoverable
+                    size="small"
+                    data-testid={`data-source-db-${db.driver}`}
+                    onClick={() => {
+                      setSelected(db);
+                      setFormTest({});
+                    }}
+                  >
+                    <Space>
+                      <DatabaseLogo db={db} size={28} />
+                      <Text strong>{db.title}</Text>
+                    </Space>
+                  </Card>
+                </Col>
+              ))}
+            </Row>
+          </section>
+        ))}
       </>
     );
   }
@@ -647,7 +710,9 @@ export function DataSourcesPage() {
               <Form.Item
                 label="Organization"
                 name="organizationId"
-                extra="The organization that owns the data source. Its owners release it to their workspaces; only platform admins edit or delete it."
+                extra={isAdmin
+                  ? 'The organization that owns the data source. Its owners release it to their workspaces; only platform admins edit or delete it.'
+                  : 'The organization that owns the data source. Its owners edit it, delete it and release it to their workspaces.'}
                 rules={[{ required: true, message: 'Choose the organization that owns the data source' }]}
               >
                 <Select
@@ -655,7 +720,10 @@ export function DataSourcesPage() {
                   optionFilterProp="label"
                   placeholder="Organization"
                   aria-label="Organization"
-                  options={organizations.map((o) => ({ value: o.id, label: o.name }))}
+                  options={ownableOrganizations(organizations, {
+                    isAdmin,
+                    owned: session?.user.ownedOrganizations ?? [],
+                  }).map((o) => ({ value: o.id, label: o.name }))}
                 />
               </Form.Item>
             ) : null}
@@ -797,7 +865,7 @@ export function DataSourcesPage() {
         ) : null}
 
         <Row gutter={[24, 24]}>
-          <Col xs={24} xl={rbac ? 15 : 24}>
+          <Col xs={24} xl={rbac && isAdmin ? 15 : 24}>
             {rbac ? (
               <Space direction="vertical" size={16} style={{ width: '100%' }}>
                 <Select
@@ -875,7 +943,7 @@ export function DataSourcesPage() {
               />
             )}
           </Col>
-          {rbac ? (
+          {rbac && isAdmin ? (
             // Beside the table, as Admin → Users; below it on narrow screens.
             <Col xs={24} xl={9}>
               <Title level={5}>Organizations</Title>

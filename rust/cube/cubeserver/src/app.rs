@@ -6,7 +6,6 @@ use axum::response::IntoResponse;
 use axum::routing::{get, get_service};
 use axum::Router;
 use tower_http::cors::{Any, CorsLayer};
-use tower_http::limit::RequestBodyLimitLayer;
 use tower_http::trace::TraceLayer;
 
 use crate::config::ServerConfig;
@@ -303,6 +302,22 @@ pub fn build_app(state: AppState) -> Router {
             &format!("{base}/v1/execute"),
             axum::routing::post(handlers::data_sources::v1_execute),
         )
+        // A SELECT on a connection with the caller's RBAC on its rows and columns.
+        .route(
+            &format!("{base}/v1/connections/:name/sql"),
+            axum::routing::post(handlers::sql_runner::run),
+        )
+        .route(
+            &format!("{base}/v1/connections/:name/sql-tables"),
+            get(handlers::sql_runner::tables),
+        )
+        .route(
+            &format!("{base}/v1/sql-connections"),
+            get(handlers::sql_runner::connections),
+        )
+        // Data Ingestion / Pipelines: they read and write connections and
+        // the Storage as the caller.
+        .merge(crate::pipelines::handlers::routes(&base))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             handlers::auth::auth_middleware,
@@ -317,6 +332,11 @@ pub fn build_app(state: AppState) -> Router {
         .route(
             &format!("{base}/v1/connectors"),
             get(handlers::connectors::list),
+        )
+        // A tile of a public map layer whose server a browser cannot read (no CORS).
+        .route(
+            &format!("{base}/v1/map-layers/:key"),
+            get(handlers::map_layers::tile),
         )
         .route(
             &format!("{base}/v1/load"),
@@ -367,6 +387,7 @@ pub fn build_app(state: AppState) -> Router {
             axum::routing::post(handlers::preaggs::jobs),
         )
         .route("/cube-system/v1/context", get(handlers::system::context))
+        .route(handlers::metrics::PATH, get(handlers::metrics::snapshot))
         // System routes: reachable only with a playground-signed token.
         .route(
             "/cube-system/v1/pre-aggregations",
@@ -498,9 +519,41 @@ pub fn build_app(state: AppState) -> Router {
     };
 
     router
-        .layer(RequestBodyLimitLayer::new(max_request_size))
+        .layer(axum::middleware::from_fn_with_state(
+            (max_request_size, crate::rbac::storage::max_upload()),
+            body_limit,
+        ))
+        .layer(axum::middleware::from_fn(handlers::metrics::record))
         .layer(TraceLayer::new_for_http())
         .with_state(state)
+}
+
+/// Caps a request's body at `max_request_size`, or at the STORAGE's upload
+/// limit for a file upload (`PUT …/v1/folders/{id}/files/{name}`): 413 when
+/// its `Content-Length` is larger, and a body read past the limit fails.
+async fn body_limit(
+    axum::extract::State((max, upload)): axum::extract::State<(usize, usize)>,
+    request: Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let limit = if request.method() == axum::http::Method::PUT
+        && crate::rbac::storage::is_file_path(request.uri().path())
+    {
+        upload
+    } else {
+        max
+    };
+    let declared = request
+        .headers()
+        .get(axum::http::header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if declared.is_some_and(|n| n > limit as u64) {
+        return StatusCode::PAYLOAD_TOO_LARGE.into_response();
+    }
+    let (parts, body) = request.into_parts();
+    let body = axum::body::Body::new(http_body_util::Limited::new(body, limit));
+    next.run(Request::from_parts(parts, body)).await
 }
 
 async fn not_found(req: Request) -> ApiError {

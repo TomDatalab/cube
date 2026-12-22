@@ -1,7 +1,7 @@
 //! PostgreSQL driver: port of `@cubejs-backend/postgres-driver` on top of
 //! `tokio-postgres`, `deadpool-postgres` and `rustls`.
 
-mod decode;
+pub(crate) mod decode;
 mod numeric;
 mod params;
 mod tls;

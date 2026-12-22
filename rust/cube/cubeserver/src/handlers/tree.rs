@@ -14,6 +14,7 @@ use serde_json::{json, Value};
 use crate::app::AppState;
 use crate::error::ApiError;
 use crate::model_index::ModelIndex;
+use crate::rbac::federation::is_federated_name;
 use crate::rbac::model_snapshot::{is_editable, source_path};
 use crate::rbac::model_store::ModelFile;
 use crate::rbac::store::Search;
@@ -117,7 +118,8 @@ pub async fn list(
         policy
             .as_ref()
             .and_then(|p| p.organizations.get(slug))
-            .map_or(0, |s| s.len())
+            // The federated data source is not a connection of its own.
+            .map_or(0, |s| s.iter().filter(|n| !is_federated_name(n)).count())
     };
 
     let mut organizations: Vec<Value> = page
@@ -178,7 +180,7 @@ async fn resolve(state: &AppState, slug: &str) -> Result<(Option<Owner>, Vec<Str
         .ok_or_else(unknown)?;
     let sources = policy
         .and_then(|p| p.organizations.get(slug).cloned())
-        .map_or_else(Vec::new, |s| s.into_iter().collect());
+        .map_or_else(Vec::new, |s| s.into_iter().filter(|n| !is_federated_name(n)).collect());
     Ok((Some(Owner::Organization(slug.to_string())), sources))
 }
 

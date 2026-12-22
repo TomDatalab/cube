@@ -126,6 +126,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
                     cubeserver::orchestrator_adapter::declare_data_sources_from_rbac(
                         &cube_config,
                         report.env,
+                        &report.federated,
                     );
                 }
                 Err(message) => {
@@ -546,6 +547,14 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
         cubeserver::ws::handler::SUBSCRIPTION_INTERVAL,
     );
 
+    // The Dashboard's numbers: one sample every 5 s, the last hour kept.
+    tokio::spawn(cubeserver::metrics::run_sampler());
+
+    // Data pipelines: open runs of a stopped server fail; schedules run.
+    if state.rbac.is_some() {
+        cubeserver::pipelines::runner::spawn_background(state.clone());
+    }
+
     let listener = tokio::net::TcpListener::bind(config.listen_address()).await?;
     println!(
         "🚀 Cube API server (Rust) is listening on {}",
@@ -581,6 +590,36 @@ async fn start_rbac(
         .map_err(|e| format!("cannot sign login tokens (set CUBEJS_API_SECRET): {e}"))?;
 
     let rbac = cubeserver::rbac::Rbac::start(rbac_config).await?;
+    // Sign up, password reset, OAuth: a typo in their settings stops the start.
+    let accounts = cubeserver::rbac::accounts::Accounts::from_env()?;
+    if format!("{:?}", accounts.mailer).starts_with("LogMailer") {
+        tracing::warn!(
+            "CUBE_SMTP_HOST is not set: sign-up and password-reset codes are only written to this log"
+        );
+    }
+    tracing::info!(
+        signup = ?accounts.config.signup,
+        providers = ?accounts.config.providers.iter().map(|p| p.id).collect::<Vec<_>>(),
+        "Accounts"
+    );
+    let _ = rbac.accounts.set(Arc::new(accounts));
+    if let Some(storage) = cubeserver::rbac::storage::S3Config::from_env()? {
+        let endpoint = storage.endpoint.clone();
+        let bucket = storage.bucket.clone();
+        let store: Arc<dyn cubeserver::rbac::storage::FileStore> =
+            Arc::new(cubeserver::rbac::storage::S3FileStore::connect(storage).await?);
+        let _ = rbac.storage.set(store.clone());
+        println!("🗄️  Storage on: bucket {bucket} at {endpoint}");
+        if let Some(config) = cubeserver::rbac::storage_monitor::MonitorConfig::from_env(&bucket) {
+            let monitor = Arc::new(cubeserver::rbac::storage_monitor::Monitor::new(config));
+            println!(
+                "📈 Storage monitor: sampling Ozone every {}s",
+                monitor.every().as_secs()
+            );
+            let _ = rbac.storage_monitor.set(monitor.clone());
+            tokio::spawn(monitor.run(Some(store)));
+        }
+    }
     println!(
         "🔐 RBAC on (SpiceDB), {} platform admin(s) from CUBE_RBAC_ADMINS",
         rbac.config.admins.len()

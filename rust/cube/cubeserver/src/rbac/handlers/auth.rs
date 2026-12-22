@@ -5,13 +5,13 @@ use axum::extract::State;
 use axum::http::StatusCode;
 use axum::{Extension, Json};
 use serde::Deserialize;
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::{body, rbac_of};
 use crate::app::AppState;
 use crate::error::ApiError;
 use crate::rbac::identity::{
-    check_credentials, hash_password, user_token_claims, validate_user_id,
+    check_password, hash_password, login_user, validate_user_id,
 };
 use crate::rbac::store::StoreError;
 use crate::rbac::{unauthenticated, unavailable, Rbac};
@@ -22,8 +22,12 @@ const INVALID_LOGIN: &str = "Invalid username or password";
 
 #[derive(Deserialize)]
 pub struct LoginRequest {
+    /// The username or the e-mail.
     username: String,
     password: String,
+    /// "Keep me signed in": a token of `CUBE_RBAC_REMEMBER_TTL`.
+    #[serde(default)]
+    remember: bool,
 }
 
 #[derive(Deserialize)]
@@ -39,7 +43,9 @@ async fn failure(rbac: &Rbac, error: ApiError) -> ApiError {
     error
 }
 
-/// `{username, password}` → `{token, expiresAt, user: {id, name, platformAdmin, ownedOrganizations: [{id, slug, name}]}}`.
+/// `{username, password, remember?}` → `{token, expiresAt, user: {id, username, name, email, platformAdmin, needsOrganization, ownedOrganizations: [{id, slug, name}]}}`;
+/// `username` may be the e-mail;
+/// `id` is the user's UUID.
 pub async fn login(
     State(state): State<AppState>,
     request: Result<Json<LoginRequest>, JsonRejection>,
@@ -49,38 +55,30 @@ pub async fn login(
 
     // SpiceDB is asked before the password is checked, so an outage answers
     // 503 whether or not the password is right: the answer never tells a
-    // correct password from a wrong one. A name that is not a valid id
-    // cannot be asked about, and is refused below like an unknown user.
-    // The owned organizations are looked up here too, and only put in the
-    // answer once the password is right.
-    let (platform_admin, owned) = if validate_user_id(&request.username).is_ok() {
-        (
-            rbac.is_platform_admin(&request.username).await?,
-            rbac.owned_organizations(&request.username).await?,
-        )
-    } else {
-        (false, Vec::new())
+    // correct password from a wrong one. An unknown name is asked about too
+    // (it holds nothing), so an outage does not tell it from a known one; a
+    // name that is not a valid id cannot be asked about, and is refused
+    // below like an unknown user. The owned organizations are looked up here
+    // too, and only put in the answer once the password is right.
+    let user = login_user(rbac, &request.username).await?;
+    let key = match &user {
+        Some(user) => Some(user.id.as_str()),
+        None => validate_user_id(&request.username)
+            .is_ok()
+            .then_some(request.username.as_str()),
     };
+    // Asked for timing only: the session below asks again.
+    if let Some(key) = key {
+        rbac.is_platform_admin(key).await?;
+        rbac.owned_organizations(key).await?;
+    }
 
-    let Some(user) = check_credentials(rbac, &request.username, &request.password).await? else {
+    let Some(user) = check_password(rbac, user, &request.password).await? else {
         return Err(failure(rbac, ApiError::new(StatusCode::UNAUTHORIZED, INVALID_LOGIN)).await);
     };
-    let (claims, expires_at) = user_token_claims(&user.id, rbac.config.token_ttl);
-    let token = state.auth.issue_token(claims).await?;
-
-    Ok(Json(json!({
-        "token": token,
-        "expiresAt": expires_at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
-        "user": {
-            "id": user.id,
-            "name": user.name,
-            "platformAdmin": platform_admin,
-            "ownedOrganizations": owned
-                .iter()
-                .map(|o| json!({ "id": o.id, "slug": o.slug, "name": o.name }))
-                .collect::<Vec<_>>(),
-        },
-    })))
+    Ok(Json(
+        super::accounts::session(&state, rbac, &user, request.remember).await?,
+    ))
 }
 
 /// `{currentPassword, newPassword}`: users change their own password. Every
@@ -94,7 +92,11 @@ pub async fn change_password(
     let user = ctx.user.as_deref().ok_or_else(unauthenticated)?;
     let request = body(request)?;
 
-    if check_credentials(rbac, user, &request.current_password)
+    let current = rbac.store.user(user).await.map_err(|e| {
+        tracing::error!("RBAC store unavailable: {e}");
+        unavailable()
+    })?;
+    if check_password(rbac, current, &request.current_password)
         .await?
         .is_none()
     {

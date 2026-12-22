@@ -49,12 +49,6 @@ export function OrganizationDropPanel({
   const busy = saving || (disabled ? 'disabled' : null);
 
   const owned = useMemo(() => sourcesByOrganization(dataSources), [dataSources]);
-  const platform = useMemo(
-    () => dataSources
-      .filter((ds) => !ds.organization)
-      .sort((a, b) => a.name.localeCompare(b.name)),
-    [dataSources]
-  );
   const shown = useMemo(() => {
     const term = q.trim().toLowerCase();
     return [...organizations]
@@ -188,8 +182,7 @@ export function OrganizationDropPanel({
   return (
     <div>
       <Typography.Paragraph type="secondary">
-        Drag a data source onto an organization to give it to that organization, or onto
-        Platform to take it back.
+        Drag a data source onto an organization to give it to that organization.
       </Typography.Paragraph>
       <Input.Search
         allowClear
@@ -199,13 +192,6 @@ export function OrganizationDropPanel({
         style={{ display: 'block', marginBottom: 12 }}
       />
       <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-        {zone(
-          PLATFORM,
-          null,
-          <Typography.Text strong title="Without an organization: for platform admins only">Platform</Typography.Text>,
-          platform,
-          'Drag data sources here to take them out of their organization',
-        )}
         {!shown.length ? (
           <Empty
             image={Empty.PRESENTED_IMAGE_SIMPLE}

@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="48" height="48" viewBox="0 0 48 48" fill="none">
+  <!-- A smiling face with hands: a hub of datasets. -->
+  <circle cx="24" cy="22" r="17" fill="#FFD21E"/>
+  <circle cx="18" cy="18.5" r="2.4" fill="#3A3B45"/>
+  <circle cx="30" cy="18.5" r="2.4" fill="#3A3B45"/>
+  <path d="M17 26C18.6 29.2 21 30.8 24 30.8C27 30.8 29.4 29.2 31 26" stroke="#3A3B45" stroke-width="2.4" stroke-linecap="round"/>
+  <ellipse cx="9.5" cy="36" rx="5.5" ry="4" fill="#FF9D0B"/>
+  <ellipse cx="38.5" cy="36" rx="5.5" ry="4" fill="#FF9D0B"/>
+</svg>

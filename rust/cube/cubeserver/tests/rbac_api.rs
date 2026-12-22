@@ -177,6 +177,26 @@ async fn login_token(router: &axum::Router, username: &str, password: &str) -> S
     body["token"].as_str().expect("a token").to_string()
 }
 
+/// The UUID of the user named `username`.
+async fn uuid_of(env: &Env, username: &str) -> String {
+    env.rbac
+        .store
+        .user_by_username(username)
+        .await
+        .unwrap()
+        .unwrap_or_else(|| panic!("no user {username}"))
+        .id
+}
+
+/// [`uuid_of`] for each of `usernames`.
+async fn user_ids(env: &Env, usernames: &[&str]) -> std::collections::HashMap<String, String> {
+    let mut ids = std::collections::HashMap::new();
+    for username in usernames {
+        ids.insert(username.to_string(), uuid_of(env, username).await);
+    }
+    ids
+}
+
 async fn meta(router: &axum::Router, token: Option<&str>) -> StatusCode {
     send(router, Method::GET, "/cube/v1/meta", token, None)
         .await
@@ -204,7 +224,7 @@ db_test!(login_returns_a_token_that_authenticates, |store| {
     let (status, body) = login(&env.router, ADMIN, ADMIN_PASSWORD).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert!(body["expiresAt"].is_string(), "{body}");
-    assert_eq!(body["user"]["id"], ADMIN);
+    assert_eq!(body["user"]["username"], ADMIN);
     assert_eq!(body["user"]["platformAdmin"], json!(true));
     // Never the hash.
     assert!(!body.to_string().contains("argon2"), "{body}");
@@ -300,19 +320,19 @@ db_test!(
 db_test!(a_disabled_user_is_locked_out_at_once, |store| {
     let env = env(store, Duration::ZERO).await;
     let user = cubeserver::rbac::store::NewUser {
-        id: "ann".into(),
+        username: "ann".into(),
         name: Some("Ann".into()),
         email: None,
         password_hash: hash_password("ann-password-1").unwrap(),
     };
-    env.rbac.store.create_user(&user).await.unwrap();
+    let ann = env.rbac.store.create_user(&user).await.unwrap();
     let token = login_token(&env.router, "ann", "ann-password-1").await;
     assert_eq!(meta(&env.router, Some(&token)).await, StatusCode::OK);
 
     // What `PATCH /v1/users/ann {disabled: true}` does.
     env.rbac
         .store
-        .update_user("ann", None, None, Some(true))
+        .update_user(&ann.id, None, None, None, Some(true))
         .await
         .unwrap();
 
@@ -374,8 +394,8 @@ db_test!(spicedb_outages_fail_closed, |store| {
 
 db_test!(the_admins_are_bootstrapped_once, |store| {
     let env = env(store.clone(), Duration::ZERO).await;
-    assert!(env.rbac.is_platform_admin(ADMIN).await.unwrap());
-    let first = store.user(ADMIN).await.unwrap().expect("admin created");
+    let first = store.user_by_username(ADMIN).await.unwrap().expect("admin created");
+    assert!(env.rbac.is_platform_admin(&first.id).await.unwrap());
     assert!(verify_password(&first.password_hash, ADMIN_PASSWORD));
 
     // A restart with another bootstrap password keeps the existing one.
@@ -384,8 +404,129 @@ db_test!(the_admins_are_bootstrapped_once, |store| {
     Rbac::with_parts(env.authz.clone(), store.clone(), config)
         .await
         .unwrap();
-    let again = store.user(ADMIN).await.unwrap().unwrap();
+    let again = store.user_by_username(ADMIN).await.unwrap().unwrap();
     assert_eq!(again.password_hash, first.password_hash);
+});
+
+/// The claims of a token, unverified.
+fn token_claims(token: &str) -> Value {
+    use base64::Engine;
+    let payload = token.split('.').nth(1).expect("a JWT");
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
+        .decode(payload)
+        .expect("base64url");
+    serde_json::from_slice(&bytes).expect("JSON claims")
+}
+
+/// A token signed like a login's, with this `sub` and `iat` (seconds).
+fn token_for(sub: &str, iat: f64) -> String {
+    let mut claims = Map::new();
+    claims.insert("sub".into(), json!(sub));
+    claims.insert("iat".into(), json!(iat));
+    cubeauth::issue_token(&auth_config(), claims, 3600).unwrap()
+}
+
+fn now_secs() -> f64 {
+    chrono::Utc::now().timestamp_millis() as f64 / 1000.0
+}
+
+db_test!(login_issues_a_token_whose_sub_is_the_uuid, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let admin = store.user_by_username(ADMIN).await.unwrap().expect("admin");
+    assert!(cubeserver::rbac::store::is_uuid(&admin.id), "{}", admin.id);
+
+    let (status, body) = login(&env.router, ADMIN, ADMIN_PASSWORD).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["id"], json!(admin.id));
+    assert_eq!(body["user"]["username"], json!(ADMIN));
+    assert_eq!(body["user"]["platformAdmin"], json!(true));
+    let token = body["token"].as_str().unwrap();
+    assert_eq!(token_claims(token)["sub"], json!(admin.id));
+    assert_eq!(meta(&env.router, Some(token)).await, StatusCode::OK);
+});
+
+db_test!(a_legacy_token_naming_the_username_still_authenticates, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let legacy = token_for(ADMIN, now_secs());
+    assert_eq!(meta(&env.router, Some(&legacy)).await, StatusCode::OK);
+    // It speaks for the same user, a platform admin: users are admin-only.
+    let (status, body) = send(&env.router, Method::GET, "/cube/v1/users", Some(&legacy), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    // A `sub` that is neither a UUID nor a valid username is refused.
+    for bad in ["Admin", "a.b", "user:*"] {
+        assert_eq!(
+            meta(&env.router, Some(&token_for(bad, now_secs()))).await,
+            StatusCode::UNAUTHORIZED,
+            "{bad}"
+        );
+    }
+});
+
+db_test!(a_legacy_token_issued_before_a_password_change_is_refused, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let before = now_secs() - 5.0;
+    let token = login_token(&env.router, ADMIN, ADMIN_PASSWORD).await;
+    let (status, body) = send(
+        &env.router,
+        Method::PUT,
+        "/cube/v1/auth/password",
+        Some(&token),
+        Some(json!({ "currentPassword": ADMIN_PASSWORD, "newPassword": "a-new-password-2" })),
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+
+    let old = token_for(ADMIN, before);
+    assert_eq!(meta(&env.router, Some(&old)).await, StatusCode::UNAUTHORIZED);
+    let fresh = token_for(ADMIN, now_secs() + 1.0);
+    assert_eq!(meta(&env.router, Some(&fresh)).await, StatusCode::OK);
+});
+
+db_test!(an_admin_listed_by_username_is_platform_admin, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let admin = store.user_by_username(ADMIN).await.unwrap().expect("admin created");
+    assert!(env.rbac.is_platform_admin(&admin.id).await.unwrap());
+    // SpiceDB names the admin by UUID, never by username.
+    let admins = env
+        .authz
+        .read(&RelationshipFilter {
+            kind: "platform",
+            id: Some("main".into()),
+            relation: Some("admin"),
+            subject: None,
+        })
+        .await
+        .unwrap();
+    let subjects: Vec<&str> = admins.iter().map(|r| r.subject.id.as_str()).collect();
+    assert_eq!(subjects, vec![admin.id.as_str()]);
+
+    // A restart grants the same UUID again and creates no second user.
+    Rbac::with_parts(env.authz.clone(), store.clone(), rbac_config(Duration::ZERO))
+        .await
+        .unwrap();
+    let again = store.user_by_username(ADMIN).await.unwrap().unwrap();
+    assert_eq!(again.id, admin.id);
+});
+
+db_test!(created_by_records_the_username, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let admin = store.user_by_username(ADMIN).await.unwrap().unwrap();
+    let token = admin_token(&env).await;
+    let (status, org) = send(
+        &env.router,
+        Method::POST,
+        "/cube/v1/organizations",
+        Some(&token),
+        Some(json!({ "name": "Acme", "owner": admin.id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{org}");
+    assert_eq!(org["createdBy"], json!(ADMIN));
+    let org = org["id"].as_str().unwrap();
+    let (status, ws) = create_workspace(&env, &token, org, "Sales").await;
+    assert_eq!(status, StatusCode::CREATED, "{ws}");
+    assert_eq!(ws["createdBy"], json!(ADMIN));
 });
 
 #[tokio::test]
@@ -527,12 +668,12 @@ impl Recorder {
 db_test!(a_websocket_loses_its_user_at_the_next_message, |store| {
     let env = env(store, Duration::ZERO).await;
     let user = cubeserver::rbac::store::NewUser {
-        id: "ann".into(),
+        username: "ann".into(),
         name: None,
         email: None,
         password_hash: hash_password("ann-password-1").unwrap(),
     };
-    env.rbac.store.create_user(&user).await.unwrap();
+    let ann = env.rbac.store.create_user(&user).await.unwrap();
     let token = login_token(&env.router, "ann", "ann-password-1").await;
 
     let recorder = Arc::new(Recorder::default());
@@ -550,14 +691,14 @@ db_test!(a_websocket_loses_its_user_at_the_next_message, |store| {
     // and the connection loses its authorization and subscriptions.
     env.rbac
         .store
-        .update_user("ann", None, None, Some(true))
+        .update_user(&ann.id, None, None, None, Some(true))
         .await
         .unwrap();
     server.process_message("c1", &meta_message(2)).await;
     assert_eq!(recorder.last().await["status"], json!(401));
     env.rbac
         .store
-        .update_user("ann", None, None, Some(false))
+        .update_user(&ann.id, None, None, None, Some(false))
         .await
         .unwrap();
     server.process_message("c1", &meta_message(3)).await;
@@ -569,7 +710,7 @@ db_test!(a_websocket_loses_its_user_when_the_token_expires, |store| {
     config.token_ttl = Duration::from_secs(2);
     let env = env_with(store, config).await;
     let user = cubeserver::rbac::store::NewUser {
-        id: "ann".into(),
+        username: "ann".into(),
         name: None,
         email: None,
         password_hash: hash_password("ann-password-1").unwrap(),
@@ -659,7 +800,8 @@ db_test!(user_listing_never_shows_password_hashes, |store| {
     let admin = admin_token(&env).await;
     let (status, created) = create_user_as(&env, &admin, "ann", "ann-password-1").await;
     assert_eq!(status, StatusCode::CREATED, "{created}");
-    assert_eq!(created["id"], "ann");
+    assert_eq!(created["username"], "ann");
+    assert!(cubeserver::rbac::store::is_uuid(created["id"].as_str().unwrap()), "{created}");
     assert_eq!(created["disabled"], json!(false));
 
     let (status, list) = send(
@@ -675,7 +817,7 @@ db_test!(user_listing_never_shows_password_hashes, |store| {
         .as_array()
         .unwrap()
         .iter()
-        .map(|u| u["id"].as_str().unwrap())
+        .map(|u| u["username"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["admin", "ann"]);
 
@@ -1069,6 +1211,40 @@ async fn org_names(env: &Env, token: &str) -> Vec<String> {
     names(&body, "organizations")
 }
 
+db_test!(a_new_organization_has_its_default_roles_and_grants, |store| {
+    let s = scenario(store.clone()).await;
+    let env = &s.env;
+    let org: uuid::Uuid = s.org_a.parse().unwrap();
+    let roles = store.roles_of_organization(org, None).await.unwrap();
+    assert_eq!(roles.len(), 3);
+    for (key, permissions) in cubeserver::rbac::store::DEFAULT_ROLES {
+        let role = roles
+            .iter()
+            .find(|r| r.role.builtin.as_deref() == Some(key))
+            .unwrap_or_else(|| panic!("no {key} role"));
+        assert_eq!(role.role.name, key);
+        assert_eq!(role.role.permissions, permissions.to_vec());
+        let mut granted: Vec<String> = env
+            .authz
+            .read(&RelationshipFilter {
+                kind: "role",
+                id: Some(role.role.id.to_string()),
+                relation: None,
+                subject: None,
+            })
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|r| r.relation.to_string())
+            .collect();
+        granted.sort();
+        let mut expected: Vec<String> =
+            permissions.iter().map(|p| format!("can_{p}")).collect();
+        expected.sort();
+        assert_eq!(granted, expected, "{key}");
+    }
+});
+
 db_test!(login_lists_owned_organizations, |store| {
     let s = scenario(store).await;
     create_org(&s.env, &s.admin, "Teste", "ana").await;
@@ -1207,7 +1383,7 @@ db_test!(role_change_replaces_the_old_role, |store| {
         set_role(env, &s.ana, &w1, "bia", "editor").await,
         StatusCode::OK
     );
-    assert!(env.authz.check(&ws, "edit", "bia").await.unwrap());
+    assert!(env.authz.check(&ws, "edit", &uuid_of(env, "bia").await).await.unwrap());
     assert_eq!(
         set_role(env, &s.ana, &w1, "bia", "viewer").await,
         StatusCode::OK
@@ -1224,10 +1400,10 @@ db_test!(role_change_replaces_the_old_role, |store| {
     assert_eq!(status, StatusCode::OK, "{members}");
     assert_eq!(
         members,
-        json!({ "members": [{ "user": "bia", "role": "viewer" }] })
+        json!({ "members": [{ "user": uuid_of(env, "bia").await, "username": "bia", "role": "viewer" }] })
     );
-    assert!(!env.authz.check(&ws, "edit", "bia").await.unwrap());
-    assert!(env.authz.check(&ws, "view", "bia").await.unwrap());
+    assert!(!env.authz.check(&ws, "edit", &uuid_of(env, "bia").await).await.unwrap());
+    assert!(env.authz.check(&ws, "view", &uuid_of(env, "bia").await).await.unwrap());
 
     // Bad role, bad user id, unknown user.
     assert_eq!(
@@ -1245,7 +1421,7 @@ db_test!(role_change_replaces_the_old_role, |store| {
 
     // Removing the last role also removes the organization membership.
     let org = ObjectRef::new("organization", s.org_a.clone());
-    assert!(env.authz.check(&org, "view", "bia").await.unwrap());
+    assert!(env.authz.check(&org, "view", &uuid_of(env, "bia").await).await.unwrap());
     let (status, _) = send(
         &env.router,
         Method::DELETE,
@@ -1255,8 +1431,8 @@ db_test!(role_change_replaces_the_old_role, |store| {
     )
     .await;
     assert_eq!(status, StatusCode::NO_CONTENT);
-    assert!(!env.authz.check(&ws, "view", "bia").await.unwrap());
-    assert!(!env.authz.check(&org, "view", "bia").await.unwrap());
+    assert!(!env.authz.check(&ws, "view", &uuid_of(env, "bia").await).await.unwrap());
+    assert!(!env.authz.check(&org, "view", &uuid_of(env, "bia").await).await.unwrap());
 });
 
 db_test!(
@@ -1278,7 +1454,7 @@ db_test!(
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
         let org = ObjectRef::new("organization", s.org_a.clone());
-        assert!(env.authz.check(&org, "view", "bia").await.unwrap());
+        assert!(env.authz.check(&org, "view", &uuid_of(env, "bia").await).await.unwrap());
         // Deleting W2 takes the last role, and the membership, with it.
         let (status, _) = send(
             &env.router,
@@ -1289,7 +1465,7 @@ db_test!(
         )
         .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        assert!(!env.authz.check(&org, "view", "bia").await.unwrap());
+        assert!(!env.authz.check(&org, "view", &uuid_of(env, "bia").await).await.unwrap());
     }
 );
 
@@ -1530,7 +1706,7 @@ db_test!(a_workspace_owner_cannot_act_as_org_owner, |store| {
     let (status, _) = create_workspace(env, &s.bia, &s.org_a, "W9").await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let org_ref = ObjectRef::new("organization", s.org_a.clone());
-    assert!(!env.authz.check(&org_ref, "admin", "bia").await.unwrap());
+    assert!(!env.authz.check(&org_ref, "admin", &uuid_of(env, "bia").await).await.unwrap());
 
     // Workspace-level management is hers.
     let (status, _) = send(
@@ -1585,8 +1761,8 @@ db_test!(a_viewer_cannot_remove_members, |store| {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let ws = ObjectRef::new("workspace", w1.clone());
-    assert!(env.authz.check(&ws, "edit", "caio").await.unwrap());
-    assert!(env.authz.check(&ws, "view", "bia").await.unwrap());
+    assert!(env.authz.check(&ws, "edit", &uuid_of(env, "caio").await).await.unwrap());
+    assert!(env.authz.check(&ws, "view", &uuid_of(env, "bia").await).await.unwrap());
 });
 
 db_test!(workspace_listings_stay_within_their_organization, |store| {
@@ -1667,7 +1843,7 @@ db_test!(disabled_users_get_no_roles, |store| {
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"], "User is disabled");
     let org = ObjectRef::new("organization", s.org_a.clone());
-    assert!(!env.authz.check(&org, "view", "caio").await.unwrap());
+    assert!(!env.authz.check(&org, "view", &uuid_of(env, "caio").await).await.unwrap());
 });
 
 db_test!(a_failed_delete_leaves_the_org_or_workspace_whole, |store| {
@@ -1701,8 +1877,8 @@ db_test!(a_failed_delete_leaves_the_org_or_workspace_whole, |store| {
         .await
         .unwrap()
         .is_some());
-    assert!(env.authz.check(&ws_ref, "view", "bia").await.unwrap());
-    assert!(env.authz.check(&ws_ref, "manage", "ana").await.unwrap());
+    assert!(env.authz.check(&ws_ref, "view", &uuid_of(env, "bia").await).await.unwrap());
+    assert!(env.authz.check(&ws_ref, "manage", &uuid_of(env, "ana").await).await.unwrap());
 
     assert_eq!(
         delete(format!("/cube/v1/workspaces/{w1}")).await,
@@ -1715,7 +1891,7 @@ db_test!(a_failed_delete_leaves_the_org_or_workspace_whole, |store| {
         .await
         .unwrap()
         .is_none());
-    assert!(!env.authz.check(&ws_ref, "view", "bia").await.unwrap());
+    assert!(!env.authz.check(&ws_ref, "view", &uuid_of(env, "bia").await).await.unwrap());
 
     env.authz.set_failing_writes(true);
     assert_eq!(
@@ -1730,7 +1906,7 @@ db_test!(a_failed_delete_leaves_the_org_or_workspace_whole, |store| {
         .await
         .unwrap()
         .is_some());
-    assert!(env.authz.check(&org_ref, "admin", "ana").await.unwrap());
+    assert!(env.authz.check(&org_ref, "admin", &uuid_of(env, "ana").await).await.unwrap());
 
     assert_eq!(
         delete(format!("/cube/v1/organizations/{}", s.org_a)).await,
@@ -1743,7 +1919,7 @@ db_test!(a_failed_delete_leaves_the_org_or_workspace_whole, |store| {
         .await
         .unwrap()
         .is_none());
-    assert!(!env.authz.check(&org_ref, "admin", "ana").await.unwrap());
+    assert!(!env.authz.check(&org_ref, "admin", &uuid_of(env, "ana").await).await.unwrap());
 });
 
 // ---- connections ----
@@ -1842,6 +2018,14 @@ db_test!(org_owner_adds_a_connection_and_releases_it, |store| {
         body["error"].as_str().unwrap().contains("already exists"),
         "{body}"
     );
+    // The federated data sources' names are reserved.
+    let (status, body) = add_connection(env, &s.ana, &s.org_a, "x__federado", &dir).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(
+        body["error"],
+        "O nome x__federado é reservado para a conexão federada"
+    );
+    assert!(env.rbac.store.connection("x__federado").await.unwrap().is_none());
     // A data source that exists without an organization is not taken over.
     let (status, _) = add_connection(env, &s.ana, &s.org_a, "default", &dir).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -1914,7 +2098,7 @@ db_test!(org_owner_adds_a_connection_and_releases_it, |store| {
     assert!(env.rbac.store.connection("x").await.unwrap().is_none());
     assert!(released(env, &w1).await.is_empty());
     let connection = ObjectRef::new("connection", "x");
-    assert!(!env.authz.check(&connection, "manage", "ana").await.unwrap());
+    assert!(!env.authz.check(&connection, "manage", &uuid_of(env, "ana").await).await.unwrap());
 });
 
 db_test!(
@@ -2078,8 +2262,8 @@ db_test!(assigning_an_existing_data_source_to_an_org, |store| {
     );
     assert!(released(env, &w1).await.is_empty());
     let connection = ObjectRef::new("connection", "shared");
-    assert!(!env.authz.check(&connection, "manage", "ana").await.unwrap());
-    assert!(env.authz.check(&connection, "manage", "bia").await.unwrap());
+    assert!(!env.authz.check(&connection, "manage", &uuid_of(env, "ana").await).await.unwrap());
+    assert!(env.authz.check(&connection, "manage", &uuid_of(env, "bia").await).await.unwrap());
     let row = env.rbac.store.connection("shared").await.unwrap().unwrap();
     assert_eq!(row.organization_id.to_string(), org_b);
 });
@@ -2099,7 +2283,7 @@ db_test!(
         // `ana` administers A and could manage the connection in SpiceDB, but
         // its settings are the platform's.
         let connection = ObjectRef::new("connection", "shared");
-        assert!(env.authz.check(&connection, "manage", "ana").await.unwrap());
+        assert!(env.authz.check(&connection, "manage", &uuid_of(env, "ana").await).await.unwrap());
         let (status, body) = send(
             &env.router,
             Method::PUT,
@@ -2290,7 +2474,7 @@ db_test!(moving_a_created_connection_makes_it_assigned, |store| {
     .await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let connection = ObjectRef::new("connection", "x");
-    assert!(!env.authz.check(&connection, "manage", "ana").await.unwrap());
+    assert!(!env.authz.check(&connection, "manage", &uuid_of(env, "ana").await).await.unwrap());
 });
 
 db_test!(data_sources_routes_are_admin_only_with_rbac, |store| {
@@ -2442,7 +2626,7 @@ db_test!(a_failed_spicedb_write_adds_no_connection, |store| {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(env.rbac.store.connection("broken").await.unwrap().is_none());
     let connection = ObjectRef::new("connection", "broken");
-    assert!(!env.authz.check(&connection, "manage", "ana").await.unwrap());
+    assert!(!env.authz.check(&connection, "manage", &uuid_of(env, "ana").await).await.unwrap());
 });
 
 db_test!(a_recreated_data_source_inherits_no_grant, |store| {
@@ -2506,7 +2690,7 @@ db_test!(a_recreated_data_source_inherits_no_grant, |store| {
     assert_eq!(status, StatusCode::OK, "{list}");
     assert_eq!(list, json!({ "connections": [] }));
     let connection = ObjectRef::new("connection", "x");
-    assert!(!env.authz.check(&connection, "query", "bia").await.unwrap());
+    assert!(!env.authz.check(&connection, "query", &uuid_of(env, "bia").await).await.unwrap());
 });
 
 db_test!(a_data_source_never_adopts_a_stale_row, |store| {
@@ -2707,6 +2891,8 @@ views:
 #[derive(Debug)]
 struct RecordingQuery {
     seen: std::sync::Mutex<Vec<Value>>,
+    /// The statements the SQL runner sent, with their connection.
+    statements: std::sync::Mutex<Vec<(String, String)>>,
     sources: Arc<DataSources>,
 }
 
@@ -2714,6 +2900,7 @@ impl RecordingQuery {
     fn new(model: &std::path::Path) -> Self {
         Self {
             seen: Default::default(),
+            statements: Default::default(),
             sources: Arc::new(
                 DataSources::load(model, &cubemodel::TemplateContext::default()).unwrap(),
             ),
@@ -2767,6 +2954,19 @@ impl QueryService for RecordingQuery {
     ) -> Result<Value, ApiError> {
         self.record(&request);
         Ok(json!({ "queryType": "regularQuery" }))
+    }
+
+    async fn execute_sql(
+        &self,
+        _: &RequestContext,
+        data_source: &str,
+        sql: String,
+    ) -> Result<Value, ApiError> {
+        self.statements
+            .lock()
+            .unwrap()
+            .push((data_source.to_string(), sql));
+        Ok(json!({ "data": [{ "id": 1, "region": "Sul" }, { "id": 2, "region": null }] }))
     }
 }
 
@@ -3011,6 +3211,15 @@ db_test!(
         assert_eq!(status, StatusCode::OK, "{read}");
         assert_eq!(read["content"], "{\"a\":1}");
         assert_eq!(read["name"], "p");
+        assert_eq!(read["canWrite"], json!(false), "a viewer reads only");
+        let (_, mine) = send(&env.router, Method::GET, &path, Some(&d.s.caio), None).await;
+        assert_eq!(mine["canWrite"], json!(true), "{mine}");
+        let list_path = format!("/cube/v1/workspaces/{w1}/objects");
+        let (_, list) = send(&env.router, Method::GET, &list_path, Some(&d.s.bia), None).await;
+        assert_eq!(list["canWrite"], json!(false), "{list}");
+        assert_eq!(list["objects"][0]["canWrite"], json!(false), "{list}");
+        let (_, list) = send(&env.router, Method::GET, &list_path, Some(&d.s.caio), None).await;
+        assert_eq!(list["canWrite"], json!(true), "{list}");
 
         let update = json!({ "content": "{\"a\":2}", "version": 1 });
         let (status, _) = send(
@@ -3709,7 +3918,8 @@ db_test!(rbac_services_fail_closed_when_spicedb_is_down, |store| {
         d.queries.data_sources(),
     );
     let ctx = RequestContext {
-        user: Some("bia".into()),
+        user: Some(uuid_of(env, "bia").await),
+        username: Some("bia".into()),
         workspace: Some(d.w1.clone()),
         ..RequestContext::default()
     };
@@ -3803,9 +4013,11 @@ db_test!(
             inner.clone(),
             env.rbac.clone(),
         ));
+        let ids = user_ids(env, &["bia", "caio", ADMIN]).await;
         let ctx = |user: &str, platform_admin: bool| RequestContext {
             request_id: "req-1-span-1".into(),
-            user: Some(user.into()),
+            user: Some(ids[user].clone()),
+            username: Some(user.into()),
             workspace: Some(d.w1.clone()),
             platform_admin,
             ..RequestContext::default()
@@ -4079,7 +4291,8 @@ db_test!(meta_extended_is_filtered_too, |store| {
         d.queries.data_sources(),
     );
     let ctx = RequestContext {
-        user: Some("bia".into()),
+        user: Some(uuid_of(env, "bia").await),
+        username: Some("bia".into()),
         workspace: Some(d.w1.clone()),
         ..RequestContext::default()
     };
@@ -4100,7 +4313,8 @@ db_test!(a_query_service_without_a_snapshot_is_503, |store| {
     let env = &d.s.env;
     let query = RbacQueryService::new(Arc::new(UnimplementedQueryService), env.rbac.clone());
     let ctx = RequestContext {
-        user: Some("bia".into()),
+        user: Some(uuid_of(env, "bia").await),
+        username: Some("bia".into()),
         workspace: Some(d.w1.clone()),
         ..RequestContext::default()
     };
@@ -4389,6 +4603,140 @@ impl cubeserver::services::AuthService for Unverified {
     }
 }
 
+/// A SQLite data source in `dir` for organization `org`, as the Data Source
+/// page adds it.
+fn sqlite_source(name: &str, org: &str, dir: &tempfile::TempDir) -> Value {
+    json!({
+        "name": name,
+        "organizationId": org,
+        "variables": {
+            "CUBEJS_DB_TYPE": "sqlite",
+            "CUBEJS_DB_NAME": dir.path().join(format!("{name}.db")).to_string_lossy(),
+        },
+    })
+}
+
+db_test!(an_organization_owner_manages_its_own_data_sources, |store| {
+    let dir = tempfile::tempdir().unwrap();
+    let s = scenario_with(store, playground_server(&dir)).await;
+    let router = &s.env.router;
+    let org_b = create_org(&s.env, &s.admin, "B", "bia").await;
+    let names = |body: &Value| -> Vec<String> {
+        body["dataSources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // The admin adds one for B.
+    let (status, body) = playground(
+        router,
+        Method::POST,
+        "/playground/data-sources",
+        Some(&s.admin),
+        Some(sqlite_source("theirs", &org_b, &dir)),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+
+    // `ana` owns A: she adds one for A...
+    let (status, body) = playground(
+        router,
+        Method::POST,
+        "/playground/data-sources",
+        Some(&s.ana),
+        Some(sqlite_source("mine", &s.org_a, &dir)),
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    let row = s.env.rbac.store.connection("mine").await.unwrap().expect("a connection row");
+    assert_eq!(row.organization_id.to_string(), s.org_a);
+
+    // ...and sees only A's: not B's, not the platform's (`default`).
+    let (status, body) =
+        playground(router, Method::GET, "/playground/data-sources", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(names(&body), ["mine"], "{body}");
+    assert_eq!(body["dataSources"][0]["organization"]["id"], json!(s.org_a), "{body}");
+    // The admin still sees them all.
+    let (_, body) =
+        playground(router, Method::GET, "/playground/data-sources", Some(&s.admin), None).await;
+    for name in ["default", "mine", "theirs"] {
+        assert!(names(&body).iter().any(|n| n == name), "{name}: {body}");
+    }
+
+    // Not for B, not without an organization.
+    for request in [
+        sqlite_source("intruder", &org_b, &dir),
+        json!({ "name": "nowhere", "variables": { "CUBEJS_DB_TYPE": "sqlite" } }),
+    ] {
+        let (status, body) = playground(
+            router,
+            Method::POST,
+            "/playground/data-sources",
+            Some(&s.ana),
+            Some(request),
+        )
+        .await;
+        assert!(status.is_client_error(), "{body}");
+    }
+    assert!(s.env.rbac.store.connection("intruder").await.unwrap().is_none());
+
+    // Hers she reads, tests, edits and deletes; the others she cannot touch.
+    let (status, body) =
+        playground(router, Method::GET, "/playground/data-sources/mine", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = playground(
+        router,
+        Method::POST,
+        "/playground/data-sources/test",
+        Some(&s.ana),
+        Some(json!({ "variables": sqlite_source("probe", &s.org_a, &dir)["variables"] })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    for other in ["theirs", "default"] {
+        let path = format!("/playground/data-sources/{other}");
+        for (method, request) in [
+            (Method::GET, None),
+            (Method::PUT, Some(json!({ "variables": {} }))),
+            (Method::DELETE, None),
+        ] {
+            let (status, body) =
+                playground(router, method.clone(), &path, Some(&s.ana), request).await;
+            assert!(
+                status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+                "{method} {path}: {status} {body}"
+            );
+        }
+        let (status, body) = playground(
+            router,
+            Method::POST,
+            "/playground/data-sources/test",
+            Some(&s.ana),
+            Some(json!({ "dataSource": other })),
+        )
+        .await;
+        assert!(
+            status == StatusCode::FORBIDDEN || status == StatusCode::NOT_FOUND,
+            "test {other}: {status} {body}"
+        );
+    }
+    assert!(s.env.rbac.store.connection("theirs").await.unwrap().is_some());
+    let (status, body) = playground(
+        router,
+        Method::DELETE,
+        "/playground/data-sources/mine",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{body}");
+    assert!(s.env.rbac.store.connection("mine").await.unwrap().is_none());
+});
+
 db_test!(playground_helpers_need_a_platform_admin, |store| {
     let dir = tempfile::tempdir().unwrap();
     let s = scenario_with(store, playground_server(&dir)).await;
@@ -4403,9 +4751,17 @@ db_test!(playground_helpers_need_a_platform_admin, |store| {
                 "{method} {path}: {answer}"
             );
         }
+        // `caio` administers nothing: refused everywhere.
         let (status, answer) =
-            playground(router, method.clone(), path, Some(&s.ana), body.clone()).await;
+            playground(router, method.clone(), path, Some(&s.caio), body.clone()).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answer}");
+        // `ana` owns an organization: only its data sources open to her
+        // (an_organization_owner_manages_its_own_data_sources).
+        if !path.starts_with("/playground/data-sources") {
+            let (status, answer) =
+                playground(router, method.clone(), path, Some(&s.ana), body.clone()).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}: {answer}");
+        }
     }
 
     // A platform admin gets through.
@@ -4590,7 +4946,7 @@ db_test!(users_search_and_paging, |store| {
         .as_array()
         .unwrap()
         .iter()
-        .map(|u| u["id"].as_str().unwrap())
+        .map(|u| u["username"].as_str().unwrap())
         .collect();
     assert_eq!(ids, ["bia"]);
     assert_eq!(list["total"], 1);
@@ -4723,7 +5079,8 @@ db_test!(access_graph_is_for_platform_admins, |store| {
     assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
     let (status, body) = access_graph(&s.env, &s.admin, "ana").await;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["user"]["id"], "ana");
+    assert_eq!(body["user"]["id"], json!(uuid_of(&s.env, "ana").await));
+    assert_eq!(body["user"]["username"], "ana");
     assert_eq!(body["platformAdmin"], false);
 });
 
@@ -4742,12 +5099,13 @@ db_test!(access_graph_agrees_with_check, |store| {
     );
     for user in ["ana", "bia", "caio"] {
         let (status, graph) = access_graph(env, &s.admin, user).await;
+        let id = uuid_of(env, user).await;
         assert_eq!(status, StatusCode::OK, "{graph}");
         let org = ObjectRef::new("organization", s.org_a.clone());
         for permission in ["admin", "view", "manage_connections"] {
             assert_eq!(
                 has_grant(&graph, &format!("organization:{}", s.org_a), permission),
-                env.authz.check(&org, permission, user).await.unwrap(),
+                env.authz.check(&org, permission, &id).await.unwrap(),
                 "{user} {permission} on the organization: {graph}"
             );
         }
@@ -4756,7 +5114,7 @@ db_test!(access_graph_agrees_with_check, |store| {
             for permission in ["manage", "edit", "view", "query", "execute"] {
                 assert_eq!(
                     has_grant(&graph, &format!("workspace:{ws}"), permission),
-                    env.authz.check(&resource, permission, user).await.unwrap(),
+                    env.authz.check(&resource, permission, &id).await.unwrap(),
                     "{user} {permission} on {ws}: {graph}"
                 );
             }
@@ -4866,7 +5224,7 @@ db_test!(access_graph_queries_only_configured_connections, |store| {
     // x: released, configured and queryable, as the graph says.
     assert_eq!(listed.get("x"), Some(&&json!("sqlite")), "{list}");
     let x = ObjectRef::new("connection", "x");
-    assert!(env.authz.check(&x, "query", "bia").await.unwrap());
+    assert!(env.authz.check(&x, "query", &uuid_of(env, "bia").await).await.unwrap());
     assert!(has_grant(&graph, "connection:x", "query"), "{graph}");
 
     // gone: released, but there is no data source to run it on, so the
@@ -4996,7 +5354,10 @@ db_test!(
         )
         .await;
         assert_eq!(status, StatusCode::OK, "{members}");
-        assert_eq!(members["members"], json!([{ "user": "bia" }]));
+        assert_eq!(
+            members["members"],
+            json!([{ "user": uuid_of(env, "bia").await, "username": "bia" }])
+        );
 
         // A new type is only a label: the role stays.
         let (status, body) =
@@ -5220,6 +5581,20 @@ async fn patch_role(env: &Env, token: &str, role: &str, body: Value) -> (StatusC
     .await
 }
 
+/// How many objects of `ws` the caller lists (the listing must answer 200).
+async fn listed_objects(env: &Env, token: &str, ws: &str) -> usize {
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/objects"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list["objects"].as_array().unwrap().len()
+}
+
 async fn objects_status(env: &Env, token: &str, ws: &str) -> StatusCode {
     send(
         &env.router,
@@ -5269,10 +5644,8 @@ db_test!(
         // view and query only: no objects, no managing.
         assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::OK);
         assert_eq!(org_names(env, &s.bia).await, ["A"]);
-        assert_eq!(
-            objects_status(env, &s.bia, &w1).await,
-            StatusCode::FORBIDDEN
-        );
+        // Listing takes `view` only: without `read_objects`, nothing is listed.
+        assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
         let (status, _) = create_object(env, &s.bia, &w1, pipeline("p", "{}")).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert_eq!(rename_status(env, &s.bia, &w1).await, StatusCode::FORBIDDEN);
@@ -5303,10 +5676,8 @@ db_test!(
 
         let (status, _) = patch_role(env, &s.ana, &role, json!({ "permissions": ["view"] })).await;
         assert_eq!(status, StatusCode::OK);
-        assert_eq!(
-            objects_status(env, &s.bia, &w1).await,
-            StatusCode::FORBIDDEN
-        );
+        // Listing takes `view` only: without `read_objects`, nothing is listed.
+        assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
         assert_eq!(rename_status(env, &s.bia, &w1).await, StatusCode::FORBIDDEN);
         assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::OK);
 
@@ -5326,20 +5697,19 @@ db_test!(
             "{graph}"
         );
 
-        // A rule turns from the custom role to a built-in one and back.
+        // A rule turns from the custom role to the default editor and back.
+        let editor = default_role_id(env, &s.ana, &s.org_a, "editor").await;
         let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "role": "editor" })).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(
             (body["role"].as_str(), body["roleId"].as_str()),
-            (Some("editor"), None)
+            (Some("editor"), Some(editor.as_str()))
         );
         assert_eq!(objects_status(env, &s.bia, &w1).await, StatusCode::OK);
         let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "roleId": role })).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(
-            objects_status(env, &s.bia, &w1).await,
-            StatusCode::FORBIDDEN
-        );
+        // Listing takes `view` only: without `read_objects`, nothing is listed.
+        assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
     }
 );
 
@@ -5431,7 +5801,13 @@ db_test!(organization_roles_stay_in_their_organization, |store| {
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{list}");
-    assert_eq!(list["roles"][0]["rules"], 1, "{list}");
+    let r = list["roles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == json!(role_b))
+        .unwrap_or_else(|| panic!("{list}"));
+    assert_eq!(r["rules"], 1, "{list}");
     let (status, _) = send(
         &env.router,
         Method::GET,
@@ -5497,7 +5873,7 @@ db_test!(roles_validate_and_cannot_be_deleted_while_in_use, |store| {
         .authz
         .read(&RelationshipFilter {
             kind: "role",
-            id: None,
+            id: Some(role.clone()),
             relation: None,
             subject: None,
         })
@@ -5513,6 +5889,383 @@ db_test!(roles_validate_and_cannot_be_deleted_while_in_use, |store| {
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+// ---- default roles ----
+
+async fn list_roles(env: &Env, token: &str, org: &str) -> Vec<Value> {
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/organizations/{org}/roles"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list["roles"].as_array().unwrap().clone()
+}
+
+/// The id of the organization's default role with `key`.
+async fn default_role_id(env: &Env, token: &str, org: &str, key: &str) -> String {
+    let roles = list_roles(env, token, org).await;
+    roles
+        .iter()
+        .find(|r| r["builtin"] == key)
+        .unwrap_or_else(|| panic!("no default {key} role: {roles:?}"))["id"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn rule_relationships(env: &Env, ws: &str) -> Vec<Relationship> {
+    env.authz
+        .read(&RelationshipFilter {
+            kind: "workspace",
+            id: Some(ws.to_string()),
+            relation: None,
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.subject.kind == "rule")
+        .collect()
+}
+
+db_test!(a_rule_created_with_a_builtin_key_uses_the_default_role, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let w1 = workspace_id(env, &s.ana, &s.org_a, "W1").await;
+    let editor = default_role_id(env, &s.ana, &s.org_a, "editor").await;
+
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &w1,
+        json!({ "description": "Editors", "type": "t", "role": "editor" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["role"], "editor");
+    assert_eq!(rule["roleId"], json!(editor));
+    assert_eq!(rule["roleName"], "editor");
+    assert_eq!(
+        rule["permissions"],
+        json!(["view", "query", "read_objects", "write_objects", "write_data", "read_files", "write_files"])
+    );
+    let id = rule["id"].as_str().unwrap().to_string();
+
+    // Placed as a role of the organization, never as a built-in relation.
+    let rels = rule_relationships(env, &w1).await;
+    assert_eq!(rels.len(), 1, "{rels:?}");
+    assert_eq!(rels[0].relation, "rule");
+    assert_eq!(rels[0].subject.id, id);
+    let role_of_rule = env
+        .authz
+        .read(&RelationshipFilter {
+            kind: "rule",
+            id: Some(id.clone()),
+            relation: Some("role"),
+            subject: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(role_of_rule.len(), 1, "{role_of_rule:?}");
+    assert_eq!(role_of_rule[0].subject.id, editor);
+
+    // Reading it again gives the same answer.
+    let (status, got) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{id}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(
+        (got["role"].as_str(), got["roleId"].as_str()),
+        (Some("editor"), Some(editor.as_str()))
+    );
+
+    // Its members hold what an editor held.
+    rule_member(env, &s.ana, Method::PUT, &id, "bia").await;
+    assert_eq!(objects_status(env, &s.bia, &w1).await, StatusCode::OK);
+    let (status, body) = create_object(env, &s.bia, &w1, pipeline("p", "{}")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(rename_status(env, &s.bia, &w1).await, StatusCode::FORBIDDEN);
+
+    // Changing the key moves it to another default role.
+    let owner = default_role_id(env, &s.ana, &s.org_a, "owner").await;
+    let (status, body) = patch_rule(env, &s.ana, &id, json!({ "role": "owner" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        (body["role"].as_str(), body["roleId"].as_str()),
+        (Some("owner"), Some(owner.as_str()))
+    );
+    assert_eq!(rename_status(env, &s.bia, &w1).await, StatusCode::OK);
+    let rels = rule_relationships(env, &w1).await;
+    assert_eq!(rels.len(), 1, "{rels:?}");
+    assert_eq!(rels[0].relation, "rule");
+    // Only the owner role: the editor one is gone.
+    let role_of_rule = env
+        .authz
+        .read(&RelationshipFilter {
+            kind: "rule",
+            id: Some(id.clone()),
+            relation: Some("role"),
+            subject: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(role_of_rule.len(), 1, "{role_of_rule:?}");
+    assert_eq!(
+        (role_of_rule[0].subject.kind, role_of_rule[0].subject.id.as_str()),
+        ("role", owner.as_str())
+    );
+});
+
+db_test!(the_key_still_resolves_after_the_default_role_is_renamed, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let w1 = workspace_id(env, &s.ana, &s.org_a, "W1").await;
+    let viewer = default_role_id(env, &s.ana, &s.org_a, "viewer").await;
+    let (status, renamed) = patch_role(env, &s.ana, &viewer, json!({ "name": "Readers" })).await;
+    assert_eq!(status, StatusCode::OK, "{renamed}");
+    assert_eq!(renamed["builtin"], "viewer");
+
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &w1,
+        json!({ "description": "x", "type": "t", "role": "viewer" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["role"], "viewer");
+    assert_eq!(rule["roleId"], json!(viewer));
+    assert_eq!(rule["roleName"], "Readers");
+    assert_eq!(rule["permissions"], json!(["view", "query", "read_objects", "read_files"]));
+
+    // Searching by the key still finds it.
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        "/cube/v1/rules?q=viewer",
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(list["total"], 1, "{list}");
+    assert_eq!(list["rules"][0]["id"], rule["id"]);
+});
+
+db_test!(a_rule_moved_to_another_organization_takes_its_default_role, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let w1 = workspace_id(env, &s.ana, &s.org_a, "W1").await;
+    let org_b = create_org(env, &s.admin, "B", "caio").await;
+    let wb = workspace_id(env, &s.admin, &org_b, "WB").await;
+    let org_c = create_org(env, &s.admin, "C", "caio").await;
+    let wc = workspace_id(env, &s.admin, &org_c, "WC").await;
+    let editor_b = default_role_id(env, &s.admin, &org_b, "editor").await;
+    let editor_c = default_role_id(env, &s.admin, &org_c, "editor").await;
+
+    let (_, rule) = create_rule(
+        env,
+        &s.ana,
+        &w1,
+        json!({ "description": "Ops", "type": "Ops", "role": "editor" }),
+    )
+    .await;
+    let rule = rule["id"].as_str().unwrap().to_string();
+    let (status, moved) = patch_rule(env, &s.admin, &rule, json!({ "workspaceId": wb })).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        (moved["role"].as_str(), moved["roleId"].as_str()),
+        (Some("editor"), Some(editor_b.as_str()))
+    );
+
+    // Without a default editor in C, the move is refused.
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/roles/{editor_c}"),
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, body) = patch_rule(env, &s.admin, &rule, json!({ "workspaceId": wc })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "This organization has no editor role");
+    let (_, got) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{rule}"),
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(got["workspaceId"], json!(wb));
+    assert_eq!(got["roleId"], json!(editor_b));
+});
+
+db_test!(
+    a_default_role_in_use_cannot_be_deleted_and_once_deleted_its_key_is_400,
+    |store| {
+        let s = scenario(store).await;
+        let env = &s.env;
+        let w1 = workspace_id(env, &s.ana, &s.org_a, "W1").await;
+        let owner = default_role_id(env, &s.ana, &s.org_a, "owner").await;
+        let (_, rule) = create_rule(
+            env,
+            &s.ana,
+            &w1,
+            json!({ "description": "x", "type": "t", "role": "owner" }),
+        )
+        .await;
+        let rule = rule["id"].as_str().unwrap().to_string();
+        let role_path = format!("/cube/v1/roles/{owner}");
+        let delete_role = || send(&env.router, Method::DELETE, &role_path, Some(&s.ana), None);
+        assert_eq!(delete_role().await.0, StatusCode::CONFLICT);
+
+        // Moved off it, the default role goes.
+        let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "role": "viewer" })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(delete_role().await.0, StatusCode::NO_CONTENT);
+
+        let (status, body) = create_rule(
+            env,
+            &s.ana,
+            &w1,
+            json!({ "description": "y", "type": "t", "role": "owner" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "This organization has no owner role");
+        let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "role": "owner" })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "This organization has no owner role");
+        // An unknown key keeps its own answer.
+        let (status, body) = create_rule(
+            env,
+            &s.ana,
+            &w1,
+            json!({ "description": "y", "type": "t", "role": "admin" }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(body["error"], "The role must be owner, editor or viewer");
+    }
+);
+
+db_test!(editing_the_default_viewer_changes_what_its_rules_grant, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let w1 = workspace_id(env, &s.ana, &s.org_a, "W1").await;
+    let viewer = default_role_id(env, &s.ana, &s.org_a, "viewer").await;
+    let (_, rule) = create_rule(
+        env,
+        &s.ana,
+        &w1,
+        json!({ "description": "x", "type": "t", "role": "viewer" }),
+    )
+    .await;
+    let rule = rule["id"].as_str().unwrap().to_string();
+    rule_member(env, &s.ana, Method::PUT, &rule, "bia").await;
+    assert_eq!(objects_status(env, &s.bia, &w1).await, StatusCode::OK);
+    let (status, _) = create_object(env, &s.bia, &w1, pipeline("p", "{}")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let (status, edited) = patch_role(
+        env,
+        &s.ana,
+        &viewer,
+        json!({ "permissions": ["write_objects"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{edited}");
+    assert_eq!(edited["rules"], 1);
+    let (status, body) = create_object(env, &s.bia, &w1, pipeline("p", "{}")).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The rule shows the role's permissions, not fixed ones.
+    let (_, got) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{rule}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(
+        got["permissions"],
+        json!(["view", "read_objects", "write_objects"])
+    );
+    assert_eq!(got["role"], "viewer");
+
+    let (status, _) = patch_role(env, &s.ana, &viewer, json!({ "permissions": ["view"] })).await;
+    assert_eq!(status, StatusCode::OK);
+    // Listing takes `view` only: without `read_objects`, nothing is listed.
+    assert_eq!(listed_objects(env, &s.bia, &w1).await, 0);
+    assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::OK);
+});
+
+db_test!(roles_list_marks_default_roles, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let (status, analyst) = create_role(
+        env,
+        &s.ana,
+        &s.org_a,
+        json!({ "name": "Analyst", "permissions": ["query"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{analyst}");
+    assert_eq!(analyst["builtin"], Value::Null);
+
+    let roles = list_roles(env, &s.ana, &s.org_a).await;
+    let mut marks: Vec<(String, Value)> = roles
+        .iter()
+        .map(|r| (r["name"].as_str().unwrap().to_string(), r["builtin"].clone()))
+        .collect();
+    marks.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(
+        marks,
+        vec![
+            ("Analyst".to_string(), Value::Null),
+            ("editor".to_string(), json!("editor")),
+            ("owner".to_string(), json!("owner")),
+            ("viewer".to_string(), json!("viewer")),
+        ]
+    );
+    let owner = default_role_id(env, &s.ana, &s.org_a, "owner").await;
+    let (status, got) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/roles/{owner}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{got}");
+    assert_eq!(got["builtin"], "owner");
+    assert_eq!(
+        got["permissions"],
+        json!([
+            "view",
+            "query",
+            "read_objects",
+            "write_objects",
+            "write_data",
+            "read_files",
+            "write_files",
+            "execute",
+            "manage"
+        ])
+    );
 });
 
 async fn set_attributes(env: &Env, token: &str, user: &str, body: Value) -> (StatusCode, Value) {
@@ -6054,7 +6807,7 @@ db_test!(a_rule_member_that_is_not_a_uuid_is_503, |store| {
         .touch(&[Relationship {
             resource: ObjectRef::new("rule", "not-a-uuid"),
             relation: "member",
-            subject: ObjectRef::new("user", "bia"),
+            subject: ObjectRef::new("user", uuid_of(env, "bia").await),
         }])
         .await
         .unwrap();
@@ -6936,9 +7689,11 @@ db_test!(
             }),
             d.s.env.rbac.clone(),
         );
+        let ids = user_ids(&d.s.env, &["bia", "caio"]).await;
         let ctx = |user: &str| RequestContext {
             request_id: "req-executed-plan".into(),
-            user: Some(user.into()),
+            user: Some(ids[user].clone()),
+            username: Some(user.into()),
             workspace: Some(d.w1.clone()),
             ..RequestContext::default()
         };
@@ -7020,9 +7775,11 @@ db_test!(
             }),
             d.s.env.rbac.clone(),
         );
+        let ids = user_ids(&d.s.env, &["bia", "caio"]).await;
         let ctx = |user: &str| RequestContext {
             request_id: "req-unreporting".into(),
-            user: Some(user.into()),
+            user: Some(ids[user].clone()),
+            username: Some(user.into()),
             workspace: Some(d.w1.clone()),
             ..RequestContext::default()
         };
@@ -7415,8 +8172,8 @@ db_test!(unassign_returns_a_connection_to_platform, |store| {
     assert!(env.rbac.store.connection("shared").await.unwrap().is_none());
     assert!(released(env, &w1).await.is_empty());
     let connection = ObjectRef::new("connection", "shared");
-    assert!(!env.authz.check(&connection, "manage", "ana").await.unwrap());
-    assert!(!env.authz.check(&connection, "query", "ana").await.unwrap());
+    assert!(!env.authz.check(&connection, "manage", &uuid_of(env, "ana").await).await.unwrap());
+    assert!(!env.authz.check(&connection, "query", &uuid_of(env, "ana").await).await.unwrap());
 
     // Platform again: it can be assigned anew.
     assert_eq!(assign(env, &s.admin, "shared", &s.org_a).await, StatusCode::NO_CONTENT);
@@ -7457,7 +8214,7 @@ db_test!(a_failed_spicedb_write_unassigns_nothing, |store| {
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
     assert!(env.rbac.store.connection("shared").await.unwrap().is_some());
     let connection = ObjectRef::new("connection", "shared");
-    assert!(env.authz.check(&connection, "manage", "ana").await.unwrap());
+    assert!(env.authz.check(&connection, "manage", &uuid_of(env, "ana").await).await.unwrap());
 });
 
 db_test!(unassign_withdraws_a_release_written_while_it_ran, |store| {
@@ -7622,3 +8379,3151 @@ async fn backfill_fills_existing_rows() {
     db.drop_db().await;
     result.unwrap();
 }
+
+// ---- users named by UUID or username ----
+
+async fn patch_user(env: &Env, token: &str, user: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/users/{user}"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+db_test!(paths_take_the_uuid_or_the_username, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let bia = uuid_of(env, "bia").await;
+    let ws = workspace_id(env, &s.ana, &s.org_a, "W").await;
+
+    // /users/:id/...
+    for key in [bia.as_str(), "bia"] {
+        for (method, path, body) in [
+            (Method::GET, format!("/cube/v1/users/{key}/attributes"), None),
+            (
+                Method::PUT,
+                format!("/cube/v1/users/{key}/attributes"),
+                Some(json!({ "attributes": { "region": ["south"] } })),
+            ),
+            (Method::GET, format!("/cube/v1/users/{key}/access"), None),
+            (Method::POST, format!("/cube/v1/users/{key}/tokens"), None),
+            (
+                Method::PUT,
+                format!("/cube/v1/users/{key}/password"),
+                Some(json!({ "password": "bia-password-2" })),
+            ),
+            (
+                Method::PATCH,
+                format!("/cube/v1/users/{key}"),
+                Some(json!({ "name": "Bia" })),
+            ),
+        ] {
+            let (status, body) = send(&env.router, method.clone(), &path, Some(&s.admin), body).await;
+            assert!(status.is_success(), "{method} {path}: {status} {body}");
+        }
+    }
+    let (_, body) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/users/{bia}/access"),
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(body["user"]["id"], json!(bia));
+    assert_eq!(body["user"]["username"], "bia");
+
+    // A member set by username is removed by UUID, and the other way round;
+    // SpiceDB names the UUID either way.
+    let user_ref = || ObjectRef::new("user", bia.clone());
+    let workspace = ObjectRef::new("workspace", ws.clone());
+    assert_eq!(set_role(env, &s.ana, &ws, "bia", "viewer").await, StatusCode::OK);
+    assert!(env.authz.check(&workspace, "view", &bia).await.unwrap());
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/workspaces/{ws}/members/{bia}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!env.authz.check(&workspace, "view", &bia).await.unwrap());
+    assert_eq!(set_role(env, &s.ana, &ws, &bia, "viewer").await, StatusCode::OK);
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/workspaces/{ws}/members/bia"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!env.authz.check(&workspace, "view", &bia).await.unwrap());
+
+    // Rule members.
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &ws,
+        json!({ "description": "Readers", "type": "t", "role": "viewer" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    assert_eq!(rule_member(env, &s.ana, Method::PUT, &rule, "bia").await, StatusCode::OK);
+    assert!(env.authz.check(&workspace, "view", &bia).await.unwrap());
+    assert_eq!(
+        rule_member(env, &s.ana, Method::DELETE, &rule, &bia).await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(!env.authz.check(&workspace, "view", &bia).await.unwrap());
+
+    // Organization owners, and the owner of a new organization.
+    let org = ObjectRef::new("organization", s.org_a.clone());
+    let owners = format!("/cube/v1/organizations/{}/owners", s.org_a);
+    let (status, _) = send(&env.router, Method::PUT, &format!("{owners}/{bia}"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(env.authz.check(&org, "admin", &bia).await.unwrap());
+    let (status, _) = send(&env.router, Method::DELETE, &format!("{owners}/bia"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(!env.authz.check(&org, "admin", &bia).await.unwrap());
+    for key in [bia.as_str(), "bia"] {
+        let id = create_org(env, &s.admin, &format!("Owned by {key}"), key).await;
+        let owned = ObjectRef::new("organization", id);
+        assert!(env.authz.check(&owned, "admin", &bia).await.unwrap(), "{key}");
+    }
+    let subjects: Vec<String> = env
+        .authz
+        .read(&RelationshipFilter {
+            kind: "organization",
+            id: None,
+            relation: Some("owner"),
+            subject: Some(user_ref()),
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.subject.id)
+        .collect();
+    assert_eq!(subjects.len(), 2);
+    assert!(subjects.iter().all(|s| *s == bia), "{subjects:?}");
+
+    // Unknown either way: 404.
+    let ghost = "00000000-0000-4000-8000-000000000000";
+    for key in ["ghost", ghost] {
+        for (method, path, body) in [
+            (Method::GET, format!("/cube/v1/users/{key}/attributes"), None),
+            (Method::GET, format!("/cube/v1/users/{key}/access"), None),
+            (Method::POST, format!("/cube/v1/users/{key}/tokens"), None),
+            (Method::PATCH, format!("/cube/v1/users/{key}"), Some(json!({ "name": "x" }))),
+            (
+                Method::PUT,
+                format!("/cube/v1/workspaces/{ws}/members/{key}"),
+                Some(json!({ "role": "viewer" })),
+            ),
+            (Method::PUT, format!("/cube/v1/rules/{rule}/members/{key}"), None),
+            (Method::PUT, format!("{owners}/{key}"), None),
+        ] {
+            let (status, body) = send(&env.router, method.clone(), &path, Some(&s.admin), body).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{method} {path}: {body}");
+            assert_eq!(body["error"], "User not found", "{method} {path}");
+        }
+    }
+});
+
+db_test!(renaming_keeps_access_and_tokens, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let bia = uuid_of(env, "bia").await;
+    let ws = workspace_id(env, &s.ana, &s.org_a, "W").await;
+    assert_eq!(set_role(env, &s.ana, &ws, "bia", "editor").await, StatusCode::OK);
+    let (status, _) = send(
+        &env.router,
+        Method::PUT,
+        "/cube/v1/users/bia/attributes",
+        Some(&s.admin),
+        Some(json!({ "attributes": { "region": ["south"] } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let workspace = format!("/cube/v1/workspaces/{ws}");
+
+    // Taken, UUID-shaped or invalid: refused, nothing changes.
+    let (status, body) = patch_user(env, &s.admin, "bia", json!({ "username": "caio" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("username"), "{body}");
+    for bad in ["00000000-0000-4000-8000-000000000000", "Bea", "b e"] {
+        let (status, body) = patch_user(env, &s.admin, "bia", json!({ "username": bad })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{bad}: {body}");
+    }
+    assert_eq!(uuid_of(env, "bia").await, bia);
+
+    let (status, body) = patch_user(env, &s.admin, "bia", json!({ "username": "bea" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["id"], json!(bia));
+    assert_eq!(body["username"], "bea");
+
+    // Same id: her token, her role and her attributes stay.
+    let (status, _) = send(&env.router, Method::GET, &workspace, Some(&s.bia), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = send(
+        &env.router,
+        Method::GET,
+        "/cube/v1/users/bea/attributes",
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["attributes"]["region"], json!(["south"]));
+
+    // She logs in with the new name only.
+    let (status, _) = login(&env.router, "bia", "bia-password-1").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, body) = login(&env.router, "bea", "bia-password-1").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["id"], json!(bia));
+    assert_eq!(body["user"]["username"], "bea");
+    let bea = body["token"].as_str().unwrap().to_string();
+    let (status, _) = send(&env.router, Method::GET, &workspace, Some(&bea), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    // The old name is free, and paths by it now 404.
+    let (status, _) = send(
+        &env.router,
+        Method::GET,
+        "/cube/v1/users/bia/attributes",
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = create_user_as(env, &s.admin, "bia", "new-bia-password-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_ne!(body["id"], json!(bia));
+    let newcomer = login_token(&env.router, "bia", "new-bia-password-1").await;
+    let (status, _) = send(&env.router, Method::GET, &workspace, Some(&newcomer), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, body) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/members"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(
+        body["members"],
+        json!([{ "user": bia, "username": "bea", "role": "editor" }])
+    );
+});
+
+db_test!(member_lists_carry_the_username, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let ids = user_ids(env, &["bia", "caio"]).await;
+    let ws = workspace_id(env, &s.ana, &s.org_a, "W").await;
+    assert_eq!(set_role(env, &s.ana, &ws, "bia", "viewer").await, StatusCode::OK);
+    let (status, body) = send(
+        &env.router,
+        Method::PUT,
+        &format!("/cube/v1/workspaces/{ws}/members/caio"),
+        Some(&s.ana),
+        Some(json!({ "role": "editor" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        json!({ "user": ids["caio"], "username": "caio", "role": "editor" })
+    );
+
+    let (status, body) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/members"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let mut members = body["members"].as_array().unwrap().clone();
+    members.sort_by_key(|m| m["username"].as_str().unwrap().to_string());
+    assert_eq!(
+        members,
+        vec![
+            json!({ "user": ids["bia"], "username": "bia", "role": "viewer" }),
+            json!({ "user": ids["caio"], "username": "caio", "role": "editor" }),
+        ]
+    );
+
+    let (_, rule) = create_rule(
+        env,
+        &s.ana,
+        &ws,
+        json!({ "description": "Readers", "type": "t", "role": "viewer" }),
+    )
+    .await;
+    let rule = rule["id"].as_str().unwrap().to_string();
+    let (status, body) = send(
+        &env.router,
+        Method::PUT,
+        &format!("/cube/v1/rules/{rule}/members/bia"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, json!({ "user": ids["bia"], "username": "bia" }));
+    let (_, body) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{rule}/members"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(
+        body["members"],
+        json!([{ "user": ids["bia"], "username": "bia" }])
+    );
+
+    // A user object: {id, username, name, email, disabled, createdAt}.
+    let (_, body) = send(&env.router, Method::GET, "/cube/v1/users", Some(&s.admin), None).await;
+    let bia = body["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|u| u["username"] == "bia")
+        .expect("bia listed")
+        .clone();
+    let mut keys: Vec<&str> = bia.as_object().unwrap().keys().map(String::as_str).collect();
+    keys.sort();
+    assert_eq!(
+        keys,
+        ["createdAt", "disabled", "email", "id", "name", "username"]
+    );
+    assert_eq!(bia["id"], json!(ids["bia"]));
+});
+
+db_test!(create_accepts_the_legacy_id_field_as_username, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let admin = admin_token(&env).await;
+    let create = |body: Value| send(&env.router, Method::POST, "/cube/v1/users", Some(&admin), Some(body));
+
+    let (status, body) = create(json!({ "username": "dora", "password": "dora-password-1" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["username"], "dora");
+    assert!(cubeserver::rbac::store::is_uuid(body["id"].as_str().unwrap()), "{body}");
+
+    // The old field name: `id` is the username.
+    let (status, body) = create(json!({ "id": "eva", "password": "eva-password-1" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    assert_eq!(body["username"], "eva");
+    assert_eq!(body["id"], json!(uuid_of(&env, "eva").await));
+    login_token(&env.router, "eva", "eva-password-1").await;
+
+    let (status, body) = create(json!({ "id": "eva", "password": "eva-password-1" })).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body["error"], "A user with this username already exists");
+    let (status, _) = create(json!({ "password": "x-password-1" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) =
+        create(json!({ "username": "fia", "id": "gil", "password": "x-password-1" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = create(json!({
+        "username": "00000000-0000-4000-8000-000000000000",
+        "password": "x-password-1"
+    }))
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+});
+
+db_test!(an_admin_cannot_disable_themself_by_username_either, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let admin = admin_token(&env).await;
+    let id = uuid_of(&env, ADMIN).await;
+    for key in [ADMIN, id.as_str()] {
+        let (status, body) = patch_user(&env, &admin, key, json!({ "disabled": true })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {body}");
+    }
+    let user = store.user(&id).await.unwrap().unwrap();
+    assert!(!user.disabled);
+});
+
+db_test!(a_legacy_token_is_void_once_its_username_changes, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let ws = workspace_id(env, &s.ana, &s.org_a, "W").await;
+    assert_eq!(set_role(env, &s.ana, &ws, "bia", "viewer").await, StatusCode::OK);
+    let workspace = format!("/cube/v1/workspaces/{ws}");
+    let legacy = token_for("bia", now_secs() - 1.0);
+    let (status, _) = send(&env.router, Method::GET, &workspace, Some(&legacy), None).await;
+    assert_eq!(status, StatusCode::OK);
+    // Issued before the rename, under the name she is about to take.
+    let renamed = token_for("bea", now_secs() - 1.0);
+
+    let (status, _) = patch_user(env, &s.admin, "bia", json!({ "username": "bea" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(meta(&env.router, Some(&legacy)).await, StatusCode::UNAUTHORIZED);
+    // Not even under her new name; the UUID token is unaffected.
+    assert_eq!(meta(&env.router, Some(&renamed)).await, StatusCode::UNAUTHORIZED);
+    let (status, _) = send(&env.router, Method::GET, &workspace, Some(&s.bia), None).await;
+    assert_eq!(status, StatusCode::OK);
+    // A name change that keeps the name is no change.
+    let ana = token_for("ana", now_secs() - 1.0);
+    let (status, _) = patch_user(env, &s.admin, "ana", json!({ "username": "ana" })).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(meta(&env.router, Some(&ana)).await, StatusCode::OK);
+});
+
+db_test!(after_a_username_swap_no_legacy_token_acts_as_the_other, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    // `ana` owns organization A; `caio` sees nothing.
+    let org = format!("/cube/v1/organizations/{}", s.org_a);
+    let ana = token_for("ana", now_secs() - 1.0);
+    let caio = token_for("caio", now_secs() - 1.0);
+    let (status, _) = send(&env.router, Method::GET, &org, Some(&ana), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&env.router, Method::GET, &org, Some(&caio), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    for (from, to) in [("ana", "tmp"), ("caio", "ana"), ("tmp", "caio")] {
+        let (status, body) = patch_user(env, &s.admin, from, json!({ "username": to })).await;
+        assert_eq!(status, StatusCode::OK, "{from} → {to}: {body}");
+    }
+    // `caio`'s old token names `ana`, now his name, and the other way round:
+    // neither authenticates.
+    for token in [&ana, &caio] {
+        let (status, _) = send(&env.router, Method::GET, &org, Some(token), None).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    // Their UUID tokens still speak for who they were issued to.
+    let (status, _) = send(&env.router, Method::GET, &org, Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&env.router, Method::GET, &org, Some(&s.caio), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+db_test!(a_bootstrap_admin_or_the_sync_user_cannot_be_renamed, |store| {
+    let env = env(store.clone(), Duration::ZERO).await;
+    let admin = admin_token(&env).await;
+    let (status, body) = patch_user(&env, &admin, ADMIN, json!({ "username": "boss" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("CUBE_RBAC_ADMINS"), "{body}");
+
+    let (status, body) = create_user_as(&env, &admin, "sofiadb-sync", "sync-password-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let (status, body) =
+        patch_user(&env, &admin, "sofiadb-sync", json!({ "username": "sync2" })).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("CUBE_SYNC_USER"), "{body}");
+    assert!(store.user_by_username(ADMIN).await.unwrap().is_some());
+    assert!(store.user_by_username("sofiadb-sync").await.unwrap().is_some());
+
+    // Other changes to them, and keeping the name, still work.
+    let (status, body) = patch_user(
+        &env,
+        &admin,
+        "sofiadb-sync",
+        json!({ "username": "sofiadb-sync", "name": "Sync" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = patch_user(&env, &admin, ADMIN, json!({ "name": "Admin" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+});
+
+db_test!(a_member_with_no_user_row_can_still_be_removed, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let ws = workspace_id(env, &s.ana, &s.org_a, "W").await;
+    let (_, rule) = create_rule(
+        env,
+        &s.ana,
+        &ws,
+        json!({ "description": "Readers", "type": "t", "role": "viewer" }),
+    )
+    .await;
+    let rule = rule["id"].as_str().unwrap().to_string();
+    for orphan in ["00000000-0000-4000-8000-000000000000", "gone-user"] {
+        let subject = ObjectRef::new("user", orphan);
+        env.authz
+            .touch(&[
+                Relationship {
+                    resource: ObjectRef::new("workspace", ws.clone()),
+                    relation: "viewer",
+                    subject: subject.clone(),
+                },
+                Relationship {
+                    resource: ObjectRef::new("rule", rule.clone()),
+                    relation: "member",
+                    subject: subject.clone(),
+                },
+            ])
+            .await
+            .unwrap();
+        let (_, body) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{ws}/members"),
+            Some(&s.ana),
+            None,
+        )
+        .await;
+        assert_eq!(
+            body["members"],
+            json!([{ "user": orphan, "username": null, "role": "viewer" }])
+        );
+        let (status, body) = send(
+            &env.router,
+            Method::DELETE,
+            &format!("/cube/v1/workspaces/{ws}/members/{orphan}"),
+            Some(&s.ana),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert_eq!(
+            rule_member(env, &s.ana, Method::DELETE, &rule, orphan).await,
+            StatusCode::NO_CONTENT
+        );
+        for kind in ["workspace", "rule"] {
+            let left = env
+                .authz
+                .read(&RelationshipFilter {
+                    kind,
+                    id: None,
+                    relation: None,
+                    subject: Some(subject.clone()),
+                })
+                .await
+                .unwrap();
+            assert!(left.is_empty(), "{orphan} {kind}: {left:?}");
+        }
+    }
+    // A malformed key is still 400.
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/workspaces/{ws}/members/Not%20Valid"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+});
+
+/// The `user` subjects `kind`/`id` relates by `relation`, sorted.
+async fn subjects_of(
+    env: &Env,
+    kind: &'static str,
+    id: &str,
+    relation: &'static str,
+) -> Vec<String> {
+    let mut ids: Vec<String> = env
+        .authz
+        .read(&RelationshipFilter {
+            kind,
+            id: Some(id.to_string()),
+            relation: Some(relation),
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|r| r.subject.kind == "user")
+        .map(|r| r.subject.id)
+        .collect();
+    ids.sort();
+    ids
+}
+
+db_test!(an_orphan_member_wins_over_a_live_namesake, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let ws = workspace_id(env, &s.ana, &s.org_a, "W").await;
+    let (_, rule) = create_rule(
+        env,
+        &s.ana,
+        &ws,
+        json!({ "description": "Readers", "type": "t", "role": "viewer" }),
+    )
+    .await;
+    let rule = rule["id"].as_str().unwrap().to_string();
+    // A subject left by a user who is gone, then a live user under its name.
+    let orphan = ObjectRef::new("user", "bob");
+    env.authz
+        .touch(&[
+            Relationship {
+                resource: ObjectRef::new("workspace", ws.clone()),
+                relation: "viewer",
+                subject: orphan.clone(),
+            },
+            Relationship {
+                resource: ObjectRef::new("rule", rule.clone()),
+                relation: "member",
+                subject: orphan.clone(),
+            },
+        ])
+        .await
+        .unwrap();
+    let (status, body) = create_user_as(env, &s.admin, "bob", "bob-password-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let bob = uuid_of(env, "bob").await;
+    assert_eq!(set_role(env, &s.ana, &ws, "bob", "editor").await, StatusCode::OK);
+    assert_eq!(
+        rule_member(env, &s.ana, Method::PUT, &rule, "bob").await,
+        StatusCode::OK
+    );
+
+    // `bob` names the orphan: only it goes.
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/workspaces/{ws}/members/bob"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(subjects_of(env, "workspace", &ws, "viewer").await.is_empty());
+    assert_eq!(subjects_of(env, "workspace", &ws, "editor").await, [bob.clone()]);
+    assert!(subjects_of(env, "organization", &s.org_a, "member")
+        .await
+        .contains(&bob));
+    assert_eq!(
+        rule_member(env, &s.ana, Method::DELETE, &rule, "bob").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(subjects_of(env, "rule", &rule, "member").await, [bob.clone()]);
+
+    // With the orphan gone, `bob` is the live user again; so is their UUID.
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/workspaces/{ws}/members/{bob}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(subjects_of(env, "workspace", &ws, "editor").await.is_empty());
+    assert!(!subjects_of(env, "organization", &s.org_a, "member")
+        .await
+        .contains(&bob));
+    assert_eq!(
+        rule_member(env, &s.ana, Method::DELETE, &rule, "bob").await,
+        StatusCode::NO_CONTENT
+    );
+    assert!(subjects_of(env, "rule", &rule, "member").await.is_empty());
+});
+
+db_test!(an_owner_with_no_user_row_can_still_be_removed, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let org = format!("/cube/v1/organizations/{}/owners", s.org_a);
+    let ana = uuid_of(env, "ana").await;
+    for orphan in ["00000000-0000-4000-8000-000000000000", "gone-user"] {
+        env.authz
+            .touch(&[Relationship {
+                resource: ObjectRef::new("organization", s.org_a.clone()),
+                relation: "owner",
+                subject: ObjectRef::new("user", orphan),
+            }])
+            .await
+            .unwrap();
+        let (status, body) = send(
+            &env.router,
+            Method::DELETE,
+            &format!("{org}/{orphan}"),
+            Some(&s.ana),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{orphan}: {body}");
+        assert_eq!(subjects_of(env, "organization", &s.org_a, "owner").await, [ana.clone()]);
+    }
+
+    // An orphan `bob` beside a live owner `bob`: `bob` removes the orphan.
+    env.authz
+        .touch(&[Relationship {
+            resource: ObjectRef::new("organization", s.org_a.clone()),
+            relation: "owner",
+            subject: ObjectRef::new("user", "bob"),
+        }])
+        .await
+        .unwrap();
+    let (status, body) = create_user_as(env, &s.admin, "bob", "bob-password-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let bob = uuid_of(env, "bob").await;
+    let (status, body) =
+        send(&env.router, Method::PUT, &format!("{org}/bob"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let (status, body) =
+        send(&env.router, Method::DELETE, &format!("{org}/bob"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    let mut owners = vec![ana.clone(), bob.clone()];
+    owners.sort();
+    assert_eq!(subjects_of(env, "organization", &s.org_a, "owner").await, owners);
+    // Then `bob` is the live owner.
+    let (status, body) =
+        send(&env.router, Method::DELETE, &format!("{org}/bob"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert_eq!(subjects_of(env, "organization", &s.org_a, "owner").await, [ana.clone()]);
+
+    // Not an owner, live or orphan: 404; malformed: 400.
+    for (key, want) in [
+        ("caio", StatusCode::NOT_FOUND),
+        ("nobody", StatusCode::NOT_FOUND),
+        ("Not%20Valid", StatusCode::BAD_REQUEST),
+    ] {
+        let (status, _) =
+            send(&env.router, Method::DELETE, &format!("{org}/{key}"), Some(&s.ana), None).await;
+        assert_eq!(status, want, "{key}");
+    }
+});
+
+db_test!(a_user_search_finds_a_pasted_uuid, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let bia = uuid_of(env, "bia").await;
+    let (status, body) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/users?q={bia}"),
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let ids: Vec<&str> = body["users"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, [bia.as_str()], "{body}");
+});
+
+db_test!(a_legacy_token_cannot_act_as_a_newcomer_under_the_freed_name, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let ws = workspace_id(env, &s.ana, &s.org_a, "W").await;
+    let legacy = token_for("bia", now_secs() - 1.0);
+    let (status, _) = patch_user(env, &s.admin, "bia", json!({ "username": "bea" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, body) = create_user_as(env, &s.admin, "bia", "new-bia-password-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    // The newcomer has a role, so acting as them would show the workspace.
+    assert_eq!(set_role(env, &s.ana, &ws, "bia", "viewer").await, StatusCode::OK);
+    let newcomer = login_token(&env.router, "bia", "new-bia-password-1").await;
+    let path = format!("/cube/v1/workspaces/{ws}");
+    let (status, _) = send(&env.router, Method::GET, &path, Some(&newcomer), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = send(&env.router, Method::GET, &path, Some(&legacy), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+});
+
+// ---- groups ----
+
+async fn create_group(env: &Env, token: &str, org: &str, name: &str) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::POST,
+        &format!("/cube/v1/organizations/{org}/groups"),
+        Some(token),
+        Some(json!({ "name": name })),
+    )
+    .await
+}
+
+async fn group_id(env: &Env, token: &str, org: &str, name: &str) -> String {
+    let (status, body) = create_group(env, token, org, name).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    body["id"].as_str().expect("a group id").to_string()
+}
+
+async fn group_link(
+    env: &Env,
+    token: &str,
+    method: Method,
+    group: &str,
+    kind: &str,
+    target: &str,
+) -> StatusCode {
+    send(
+        &env.router,
+        method,
+        &format!("/cube/v1/groups/{group}/{kind}/{target}"),
+        Some(token),
+        None,
+    )
+    .await
+    .0
+}
+
+/// A viewer rule in a new workspace `W1` of A: its id and the workspace's.
+async fn viewer_rule(s: &Scenario) -> (String, String) {
+    let ws = workspace_id(&s.env, &s.ana, &s.org_a, "W1").await;
+    let (status, rule) = create_rule(
+        &s.env,
+        &s.ana,
+        &ws,
+        json!({ "description": "Analysts", "type": "analytics", "role": "viewer" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    (rule["id"].as_str().unwrap().to_string(), ws)
+}
+
+db_test!(a_group_gives_its_members_the_rules_it_is_in, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let (rule, w1) = viewer_rule(&s).await;
+    let group = group_id(env, &s.ana, &s.org_a, "  Finance team ").await;
+
+    assert_eq!(
+        group_link(env, &s.ana, Method::PUT, &group, "members", "bia").await,
+        StatusCode::OK
+    );
+    // In the group, not yet in a rule: nothing.
+    assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::NOT_FOUND);
+    assert!(org_names(env, &s.bia).await.is_empty());
+
+    assert_eq!(
+        group_link(env, &s.ana, Method::PUT, &group, "rules", &rule).await,
+        StatusCode::NO_CONTENT
+    );
+    // Through the group: the rule's viewer role and its organization.
+    assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::OK);
+    assert_eq!(org_names(env, &s.bia).await, ["A"]);
+    assert_eq!(rename_status(env, &s.bia, &w1).await, StatusCode::FORBIDDEN);
+
+    let (status, body) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/groups/{group}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Finance team");
+    assert_eq!(body["organizationName"], "A");
+    assert_eq!(body["members"], 1);
+    assert_eq!(body["rules"], 1);
+    let (_, members) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/groups/{group}/members"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(members["members"][0]["username"], "bia", "{members}");
+    let (_, rules) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/groups/{group}/rules"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(rules["rules"][0]["id"], json!(rule), "{rules}");
+    let (_, listed) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/groups?organizationId={}&q=finance", s.org_a),
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(listed["total"], 1, "{listed}");
+
+    // A group in a rule is not deleted.
+    let path = format!("/cube/v1/groups/{group}");
+    let (status, _) = send(&env.router, Method::DELETE, &path, Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Leaving the group takes the access away.
+    assert_eq!(
+        group_link(env, &s.ana, Method::DELETE, &group, "members", "bia").await,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(workspace_status(env, &s.bia, &w1).await, StatusCode::NOT_FOUND);
+
+    // Out of the rule, it goes; with it, its members.
+    assert_eq!(
+        group_link(env, &s.ana, Method::PUT, &group, "members", "caio").await,
+        StatusCode::OK
+    );
+    assert_eq!(
+        group_link(env, &s.ana, Method::DELETE, &group, "rules", &rule).await,
+        StatusCode::NO_CONTENT
+    );
+    let (status, _) = send(&env.router, Method::DELETE, &path, Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let left = env
+        .authz
+        .read(&RelationshipFilter {
+            kind: "group",
+            id: Some(group.clone()),
+            relation: None,
+            subject: None,
+        })
+        .await
+        .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+});
+
+db_test!(a_group_stays_in_its_organization, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let (rule, _) = viewer_rule(&s).await;
+    let org_b = create_org(env, &s.admin, "B", "caio").await;
+    let group_b = group_id(env, &s.caio, &org_b, "Team").await;
+
+    // Only the organization's admins create its groups.
+    let (status, _) = create_group(env, &s.bia, &s.org_a, "Mine").await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Names are unique in the organization, not across them.
+    let (status, _) = create_group(env, &s.caio, &org_b, "team").await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, _) = create_group(env, &s.caio, &org_b, "Team").await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = create_group(env, &s.ana, &s.org_a, "Team").await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // Another organization's group, in A's rule: caio cannot manage it, and
+    // the admin may not mix organizations.
+    assert_eq!(
+        group_link(env, &s.caio, Method::PUT, &group_b, "rules", &rule).await,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        group_link(env, &s.admin, Method::PUT, &group_b, "rules", &rule).await,
+        StatusCode::BAD_REQUEST
+    );
+
+    // A rule with a group does not move to another organization.
+    let group_a = group_id(env, &s.ana, &s.org_a, "Movers").await;
+    assert_eq!(
+        group_link(env, &s.ana, Method::PUT, &group_a, "rules", &rule).await,
+        StatusCode::NO_CONTENT
+    );
+    let ws_b = workspace_id(env, &s.caio, &org_b, "WB").await;
+    let (status, body) = patch_rule(env, &s.admin, &rule, json!({ "workspaceId": ws_b })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // caio lists B's groups, not A's.
+    let (_, listed) = send(&env.router, Method::GET, "/cube/v1/groups", Some(&s.caio), None).await;
+    let mut names: Vec<&str> = listed["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|g| g["name"].as_str().unwrap())
+        .collect();
+    names.sort();
+    assert_eq!(names, ["Team", "team"], "{listed}");
+});
+
+db_test!(the_access_graph_shows_the_group_between_user_and_rule, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let (rule, w1) = viewer_rule(&s).await;
+    let group = group_id(env, &s.ana, &s.org_a, "Finance team").await;
+    group_link(env, &s.ana, Method::PUT, &group, "members", "bia").await;
+    group_link(env, &s.ana, Method::PUT, &group, "rules", &rule).await;
+
+    let (status, graph) = send(
+        &env.router,
+        Method::GET,
+        "/cube/v1/users/bia/access",
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{graph}");
+    let bia = uuid_of(env, "bia").await;
+    let group_node = format!("group:{group}");
+    let rule_node = format!("rule:{rule}");
+    assert!(
+        graph["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["id"] == json!(group_node) && n["kind"] == "group" && n["name"] == "Finance team"),
+        "{graph}"
+    );
+    let edge = |from: &str, to: &str| {
+        graph["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["from"] == json!(from) && e["to"] == json!(to))
+    };
+    assert!(edge(&format!("user:{bia}"), &group_node), "{graph}");
+    assert!(edge(&group_node, &rule_node), "{graph}");
+    // Not a direct member of the rule.
+    assert!(!edge(&format!("user:{bia}"), &rule_node), "{graph}");
+    let query = graph["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["resource"] == json!(format!("workspace:{w1}")) && g["permission"] == "query")
+        .unwrap_or_else(|| panic!("no query grant: {graph}"));
+    let path = &query["reasons"][0]["path"];
+    assert_eq!(
+        path,
+        &json!([format!("user:{bia}"), group_node, rule_node, format!("workspace:{w1}")]),
+        "{query}"
+    );
+    assert!(
+        query["reasons"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("(group Finance team)"),
+        "{query}"
+    );
+});
+
+// ---- a user's permissions, by kind ----
+
+db_test!(the_permissions_list_what_a_user_reaches_by_kind, |store| {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let (rule, w1) = viewer_rule(&s).await;
+    let group = group_id(env, &s.ana, &s.org_a, "Finance team").await;
+    group_link(env, &s.ana, Method::PUT, &group, "members", "bia").await;
+    group_link(env, &s.ana, Method::PUT, &group, "rules", &rule).await;
+    let (status, object) = create_object(env, &s.ana, &w1, pipeline("daily", "{}")).await;
+    assert_eq!(status, StatusCode::CREATED, "{object}");
+
+    let get = |token: &str, user: &str| {
+        let path = format!("/cube/v1/users/{user}/permissions");
+        let token = token.to_string();
+        async move { send(&env.router, Method::GET, &path, Some(&token), None).await }
+    };
+    assert_eq!(get(&s.ana, "bia").await.0, StatusCode::FORBIDDEN);
+    assert_eq!(get(&s.admin, "nobody").await.0, StatusCode::NOT_FOUND);
+
+    let (status, body) = get(&s.admin, "bia").await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["user"]["username"], "bia");
+    assert_eq!(body["platformAdmin"], false);
+    let ids = |kind: &str| -> Vec<Value> {
+        body[kind]
+            .as_array()
+            .unwrap_or_else(|| panic!("no {kind}: {body}"))
+            .iter()
+            .map(|x| x["id"].clone())
+            .collect()
+    };
+    assert_eq!(ids("organizations"), [json!(s.org_a)], "{body}");
+    assert_eq!(ids("groups"), [json!(group)], "{body}");
+    assert_eq!(ids("rules"), [json!(rule)], "{body}");
+    assert_eq!(body["rules"][0]["direct"], false, "{body}");
+    assert_eq!(body["rules"][0]["groups"], json!([group]), "{body}");
+    assert_eq!(body["rules"][0]["workspaceId"], json!(w1), "{body}");
+    let role = body["rules"][0]["roleId"].clone();
+    assert_eq!(ids("roles"), [role], "{body}");
+    assert_eq!(body["roles"][0]["name"], "viewer", "{body}");
+    assert_eq!(ids("workspaces"), [json!(w1)], "{body}");
+    assert_eq!(
+        body["workspaces"][0]["permissions"],
+        json!(["view", "query", "read objects", "read files"]),
+        "{body}"
+    );
+    assert_eq!(ids("objects"), [object["id"].clone()], "{body}");
+    assert_eq!(body["objects"][0]["permissions"], json!(["read"]), "{body}");
+    assert_eq!(body["objects"][0]["type"], "pipeline");
+    assert!(body["cubes"].is_array() && body["connections"].is_array(), "{body}");
+
+    // Out of the group, nothing is left.
+    group_link(env, &s.ana, Method::DELETE, &group, "members", "bia").await;
+    let (_, body) = get(&s.admin, "bia").await;
+    for kind in ["organizations", "groups", "rules", "roles", "workspaces", "objects"] {
+        assert_eq!(body[kind], json!([]), "{kind}: {body}");
+    }
+});
+
+// ---- dashboard folders ----
+
+/// Organization A's `W1` (owner ana through the organization, viewer bia,
+/// editor caio) and `W2` (ana only); `dora` is in neither.
+struct FolderScenario {
+    s: Scenario,
+    dora: String,
+    w1: String,
+    w2: String,
+}
+
+async fn folder_scenario(store: Store) -> FolderScenario {
+    let s = scenario(store).await;
+    let env = &s.env;
+    let (status, body) = create_user_as(env, &s.admin, "dora", "dora-password-1").await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
+    let dora = login_token(&env.router, "dora", "dora-password-1").await;
+    let w1 = workspace_id(env, &s.ana, &s.org_a, "W1").await;
+    let w2 = workspace_id(env, &s.ana, &s.org_a, "W2").await;
+    assert_eq!(set_role(env, &s.ana, &w1, "bia", "viewer").await, StatusCode::OK);
+    assert_eq!(set_role(env, &s.ana, &w1, "caio", "editor").await, StatusCode::OK);
+    FolderScenario { s, dora, w1, w2 }
+}
+
+async fn create_folder(env: &Env, token: &str, ws: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::POST,
+        &format!("/cube/v1/workspaces/{ws}/folders"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+/// The id of a new folder, which must be created.
+async fn folder_id(env: &Env, token: &str, ws: &str, body: Value) -> String {
+    let (status, folder) = create_folder(env, token, ws, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{folder}");
+    folder["id"].as_str().unwrap().to_string()
+}
+
+async fn patch_folder(env: &Env, token: &str, id: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{id}"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+async fn list_folders(env: &Env, token: &str, ws: &str) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/folders"),
+        Some(token),
+        None,
+    )
+    .await
+}
+
+async fn list_objects(env: &Env, token: &str, ws: &str) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/objects"),
+        Some(token),
+        None,
+    )
+    .await
+}
+
+async fn move_object(env: &Env, token: &str, id: &str, body: Value) -> (StatusCode, Value) {
+    send(
+        &env.router,
+        Method::PUT,
+        &format!("/cube/v1/objects/{id}/folder"),
+        Some(token),
+        Some(body),
+    )
+    .await
+}
+
+fn dashboard(name: &str) -> Value {
+    json!({ "type": "dashboard", "name": name, "contentType": "application/json", "content": "{}" })
+}
+
+/// The id of a new dashboard, in `folder` when given.
+async fn dashboard_id(env: &Env, token: &str, ws: &str, name: &str, folder: Option<&str>) -> String {
+    let mut body = dashboard(name);
+    if let Some(folder) = folder {
+        body["folderId"] = json!(folder);
+    }
+    let (status, created) = create_object(env, token, ws, body).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    assert_eq!(created["folderId"], json!(folder), "{created}");
+    created["id"].as_str().unwrap().to_string()
+}
+
+/// `(relation, subject id)` of every relationship of `kind:id`.
+async fn relations_of(env: &Env, kind: &'static str, id: &str) -> Vec<(&'static str, String)> {
+    let mut rels: Vec<(&'static str, String)> = env
+        .authz
+        .read(&RelationshipFilter {
+            kind,
+            id: Some(id.to_string()),
+            relation: None,
+            subject: None,
+        })
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| (r.relation, r.subject.id))
+        .collect();
+    rels.sort();
+    rels
+}
+
+db_test!(folders_are_created_listed_and_renamed_by_permission, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+
+    // An editor creates an open folder at the root, not a restricted one.
+    let (status, sales) = create_folder(env, &s.caio, &f.w1, json!({ "name": " Sales " })).await;
+    assert_eq!(status, StatusCode::CREATED, "{sales}");
+    assert_eq!(sales["name"], "Sales");
+    assert_eq!(sales["workspaceId"], json!(f.w1));
+    assert_eq!(sales["parentId"], Value::Null);
+    assert_eq!(sales["restricted"], json!(false));
+    assert_eq!(sales["canWrite"], json!(true));
+    assert_eq!(sales["canManage"], json!(false));
+    assert_eq!(sales["createdBy"], "caio");
+    assert!(sales["createdAt"].is_string(), "{sales}");
+    let sales = sales["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        relations_of(env, "folder", &sales).await,
+        [("inherit_workspace", f.w1.clone()), ("workspace", f.w1.clone())]
+    );
+    let (status, _) = create_folder(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "Secret", "restricted": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // A viewer creates nothing; a stranger does not see the workspace.
+    let (status, _) = create_folder(env, &s.bia, &f.w1, json!({ "name": "X" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = create_folder(env, &f.dora, &f.w1, json!({ "name": "X" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    // Bad bodies.
+    let (status, _) = create_folder(env, &s.caio, &f.w1, json!({ "name": "  " })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = create_folder(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "X", "parentId": "nope" }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Siblings may share a name: a 409 would confirm hidden folders' names.
+    let (status, twin) = create_folder(env, &s.caio, &f.w1, json!({ "name": "Sales" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{twin}");
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{}", twin["id"].as_str().unwrap()),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, sub) = create_folder(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "Sales", "parentId": sales }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{sub}");
+    assert_eq!(sub["parentId"], json!(sales));
+    let sub = sub["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        relations_of(env, "folder", &sub).await,
+        [("inherit_folder", sales.clone()), ("workspace", f.w1.clone())]
+    );
+    folder_id(env, &s.ana, &f.w2, json!({ "name": "Sales" })).await;
+    // A parent of another workspace.
+    let (status, _) = create_folder(
+        env,
+        &s.ana,
+        &f.w2,
+        json!({ "name": "Y", "parentId": sales }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // The owner makes a restricted one.
+    let (status, secret) = create_folder(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "name": "Secret", "restricted": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{secret}");
+    assert_eq!(secret["restricted"], json!(true));
+    assert_eq!(secret["canManage"], json!(true));
+    let secret = secret["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        relations_of(env, "folder", &secret).await,
+        [("workspace", f.w1.clone())]
+    );
+
+    let (status, list) = list_folders(env, &s.bia, &f.w1).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list, "folders"), ["Sales", "Sales"]);
+    assert!(list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["canWrite"] == json!(false) && x["canManage"] == json!(false)));
+    let (_, list) = list_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(names(&list, "folders"), ["Sales", "Sales", "Secret"]);
+    assert!(list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|x| x["canManage"] == json!(true)));
+
+    // Renaming takes write; restricting takes manage.
+    let (status, _) = patch_folder(env, &s.bia, &sales, json!({ "name": "Ventas" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = patch_folder(env, &s.caio, &sales, json!({ "name": "Ventas" })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["name"], "Ventas");
+    let (status, _) = patch_folder(env, &s.caio, &sales, json!({ "name": "Secret" })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = patch_folder(env, &s.caio, &sales, json!({ "restricted": true })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = patch_folder(env, &s.ana, &sales, json!({ "restricted": true })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["restricted"], json!(true));
+    assert_eq!(
+        relations_of(env, "folder", &sales).await,
+        [("workspace", f.w1.clone())]
+    );
+    // Restricted, the editor no longer reaches it, nor its open subfolder.
+    let (_, list) = list_folders(env, &s.caio, &f.w1).await;
+    assert_eq!(names(&list, "folders"), Vec::<String>::new());
+    let (status, _) = patch_folder(env, &s.caio, &sales, json!({ "name": "Z" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, body) = patch_folder(env, &s.ana, &sales, json!({ "restricted": false })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(
+        relations_of(env, "folder", &sales).await,
+        [("inherit_workspace", f.w1.clone()), ("workspace", f.w1.clone())]
+    );
+    let (status, _) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{}", uuid::Uuid::new_v4()),
+        Some(&s.ana),
+        Some(json!({ "name": "Q" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+db_test!(a_restricted_folder_is_seen_only_through_its_rules_and_managers, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    // An open subfolder of the restricted one inherits from it.
+    let inner = folder_id(env, &s.ana, &f.w1, json!({ "name": "Inner", "parentId": secret })).await;
+    let root = dashboard_id(env, &s.caio, &f.w1, "Root", None).await;
+    let hidden = dashboard_id(env, &s.ana, &f.w1, "Hidden", Some(&secret)).await;
+    let nested = dashboard_id(env, &s.ana, &f.w1, "Nested", Some(&inner)).await;
+    assert_eq!(
+        relations_of(env, "object", &hidden).await,
+        [("folder", secret.clone())]
+    );
+
+    // The workspace's viewer and editor see neither the folders nor what
+    // is in them.
+    for token in [&s.bia, &s.caio] {
+        let (status, list) = list_objects(env, token, &f.w1).await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(names(&list, "objects"), ["Root"]);
+        let (_, list) = list_folders(env, token, &f.w1).await;
+        assert_eq!(names(&list, "folders"), Vec::<String>::new());
+        for id in [&hidden, &nested] {
+            let (status, _) = send(
+                &env.router,
+                Method::GET,
+                &format!("/cube/v1/objects/{id}"),
+                Some(token),
+                None,
+            )
+            .await;
+            assert_eq!(status, StatusCode::NOT_FOUND);
+        }
+        let (status, _) = create_object(env, token, &f.w1, {
+            let mut d = dashboard("x");
+            d["folderId"] = json!(secret);
+            d
+        })
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+    let (_, list) = list_objects(env, &s.caio, &f.w1).await;
+    assert_eq!(list["canWrite"], json!(true));
+    assert_eq!(list["objects"][0]["canWrite"], json!(true));
+    assert_eq!(list["objects"][0]["folderId"], Value::Null);
+    let (_, list) = list_objects(env, &s.ana, &f.w1).await;
+    assert_eq!(names(&list, "objects"), ["Hidden", "Nested", "Root"]);
+
+    // A rule scoped to the folder: its members see the workspace and the
+    // folder (and its open subfolder), not the rest of the workspace.
+    let (status, _) = create_rule(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "description": "Readers", "type": "t", "role": "viewer", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Readers", "type": "t", "role": "viewer", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    assert_eq!(rule["folderId"], json!(secret));
+    assert_eq!(rule["folderName"], "Secret");
+    assert_eq!(rule["workspaceId"], json!(f.w1));
+    let rule = rule["id"].as_str().unwrap().to_string();
+    let placed = rule_relationships(env, &f.w1).await;
+    assert_eq!(
+        placed
+            .iter()
+            .map(|r| (r.relation, r.subject.id.clone()))
+            .collect::<Vec<_>>(),
+        [("folder_rule", rule.clone())],
+        "never workspace#rule"
+    );
+    assert!(relations_of(env, "folder", &secret)
+        .await
+        .contains(&("rule", rule.clone())));
+    assert_eq!(rule_member(env, &s.ana, Method::PUT, &rule, "dora").await, StatusCode::OK);
+
+    assert_eq!(workspace_status(env, &f.dora, &f.w1).await, StatusCode::OK);
+    let (status, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    assert_eq!(names(&list, "objects"), ["Hidden", "Nested"]);
+    assert_eq!(list["canWrite"], json!(false));
+    assert!(list["objects"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|o| o["canWrite"] == json!(false)));
+    let (_, list) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "folders"), ["Inner", "Secret"]);
+    // The folder rule does not grant the whole workspace.
+    let (status, _) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/objects/{root}"),
+        Some(&f.dora),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = create_object(env, &f.dora, &f.w1, dashboard("mine")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = create_folder(env, &f.dora, &f.w1, json!({ "name": "Mine" })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The folder rule is shown only to those who read the folder.
+    let rules_path = format!("/cube/v1/workspaces/{}/rules", f.w1);
+    let (_, list) = send(&env.router, Method::GET, &rules_path, Some(&s.bia), None).await;
+    assert_eq!(list["rules"], json!([]), "{list}");
+    let (_, list) = send(&env.router, Method::GET, "/cube/v1/rules", Some(&s.bia), None).await;
+    assert_eq!(list["rules"], json!([]), "{list}");
+    assert_eq!(list["total"], json!(0), "{list}");
+    let (status, _) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{rule}"),
+        Some(&s.bia),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (_, list) = send(&env.router, Method::GET, &rules_path, Some(&s.ana), None).await;
+    assert_eq!(list["rules"][0]["folderName"], "Secret", "{list}");
+    let (_, list) = send(&env.router, Method::GET, "/cube/v1/rules", Some(&s.ana), None).await;
+    assert_eq!(list["rules"][0]["folderId"], json!(secret), "{list}");
+    assert_eq!(list["rules"][0]["folderName"], "Secret", "{list}");
+
+    // Out of the folder, the rule applies to the whole workspace; back in,
+    // to the folder alone.
+    let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["folderId"], Value::Null);
+    let (_, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "objects"), ["Root"]);
+    let (status, body) = patch_rule(env, &s.ana, &rule, json!({ "folderId": inner })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["folderName"], "Inner");
+    let (_, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "objects"), ["Nested"]);
+    assert_eq!(
+        rule_relationships(env, &f.w1)
+            .await
+            .iter()
+            .map(|r| r.relation)
+            .collect::<Vec<_>>(),
+        ["folder_rule"]
+    );
+    assert!(!relations_of(env, "folder", &secret)
+        .await
+        .contains(&("rule", rule.clone())));
+    // A folder of another workspace, and a move without a folder there.
+    let other = folder_id(env, &s.ana, &f.w2, json!({ "name": "O" })).await;
+    let (status, _) = patch_rule(env, &s.ana, &rule, json!({ "folderId": other })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = patch_rule(env, &s.ana, &rule, json!({ "workspaceId": f.w2 })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = patch_rule(
+        env,
+        &s.ana,
+        &rule,
+        json!({ "workspaceId": f.w2, "folderId": other }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["folderId"], json!(other));
+    assert!(rule_relationships(env, &f.w1).await.is_empty());
+    assert_eq!(workspace_status(env, &f.dora, &f.w1).await, StatusCode::NOT_FOUND);
+    assert_eq!(workspace_status(env, &f.dora, &f.w2).await, StatusCode::OK);
+});
+
+db_test!(a_folder_rule_with_write_lets_its_members_write_there, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Writers", "type": "t", "role": "editor", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    rule_member(env, &s.ana, Method::PUT, &rule, "dora").await;
+    let mine = dashboard_id(env, &f.dora, &f.w1, "Mine", Some(&secret)).await;
+    let (_, list) = list_objects(env, &f.dora, &f.w1).await;
+    assert_eq!(list["objects"][0]["canWrite"], json!(true), "{list}");
+    let (_, list) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(list["folders"][0]["canWrite"], json!(true), "{list}");
+    assert_eq!(list["folders"][0]["canManage"], json!(false), "{list}");
+    // A subfolder: open only; the rule's members do not manage the folder.
+    folder_id(env, &f.dora, &f.w1, json!({ "name": "Sub", "parentId": secret })).await;
+    let (status, _) = create_folder(
+        env,
+        &f.dora,
+        &f.w1,
+        json!({ "name": "Sub2", "parentId": secret, "restricted": true }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    // Only who manages the folder manages its rules.
+    assert_eq!(
+        rule_member(env, &f.dora, Method::PUT, &rule, "bia").await,
+        StatusCode::FORBIDDEN
+    );
+    // Moving out to the root takes write_objects on the workspace.
+    let (status, _) = move_object(env, &f.dora, &mine, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+});
+
+db_test!(moving_an_object_swaps_its_relationship, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let sales = folder_id(env, &s.caio, &f.w1, json!({ "name": "Sales" })).await;
+    let d = dashboard_id(env, &s.caio, &f.w1, "D", None).await;
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("workspace", f.w1.clone())]
+    );
+
+    let (status, _) = move_object(env, &s.bia, &d, json!({ "folderId": sales })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = move_object(env, &s.caio, &d, json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = move_object(env, &s.caio, &d, json!({ "folderId": "x" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let other = folder_id(env, &s.ana, &f.w2, json!({ "name": "Other" })).await;
+    let (status, _) = move_object(env, &s.ana, &d, json!({ "folderId": other })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, _) = move_object(env, &s.caio, &d, json!({ "folderId": secret })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    let (status, moved) = move_object(env, &s.caio, &d, json!({ "folderId": sales })).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["folderId"], json!(sales));
+    assert_eq!(moved["version"], json!(1));
+    assert!(moved["content"].is_null(), "{moved}");
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("folder", sales.clone())]
+    );
+    let (_, read) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/objects/{d}"),
+        Some(&s.bia),
+        None,
+    )
+    .await;
+    assert_eq!(read["folderId"], json!(sales), "{read}");
+    // Again: nothing changes.
+    let (status, _) = move_object(env, &s.caio, &d, json!({ "folderId": sales })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, moved) = move_object(env, &s.ana, &d, json!({ "folderId": secret })).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("folder", secret.clone())]
+    );
+    let (_, list) = list_objects(env, &s.bia, &f.w1).await;
+    assert_eq!(names(&list, "objects"), Vec::<String>::new());
+    let (status, moved) = move_object(env, &s.ana, &d, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(moved["folderId"], Value::Null);
+    assert_eq!(
+        relations_of(env, "object", &d).await,
+        [("workspace", f.w1.clone())]
+    );
+
+    // Created straight into a folder; deleted with its relationship.
+    let inside = dashboard_id(env, &s.caio, &f.w1, "In", Some(&sales)).await;
+    assert_eq!(
+        relations_of(env, "object", &inside).await,
+        [("folder", sales.clone())]
+    );
+    let (status, _) = create_object(env, &s.ana, &f.w2, {
+        let mut d = dashboard("x");
+        d["folderId"] = json!(sales);
+        d
+    })
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/objects/{inside}"),
+        Some(&s.caio),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert!(relations_of(env, "object", &inside).await.is_empty());
+});
+
+db_test!(folders_move_and_delete_only_when_allowed, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let a = folder_id(env, &s.caio, &f.w1, json!({ "name": "A" })).await;
+    let b = folder_id(env, &s.caio, &f.w1, json!({ "name": "B", "parentId": a })).await;
+    let c = folder_id(env, &s.caio, &f.w1, json!({ "name": "C", "parentId": b })).await;
+
+    // Into itself or a descendant: 400.
+    for target in [&a, &b, &c] {
+        let (status, body) = patch_folder(env, &s.ana, &a, json!({ "parentId": target })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    // Moving takes manage on the folder.
+    let (status, _) = patch_folder(env, &s.caio, &c, json!({ "parentId": null })).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, body) = patch_folder(env, &s.ana, &c, json!({ "parentId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["parentId"], Value::Null);
+    assert_eq!(
+        relations_of(env, "folder", &c).await,
+        [("inherit_workspace", f.w1.clone()), ("workspace", f.w1.clone())]
+    );
+    let (status, body) = patch_folder(env, &s.ana, &c, json!({ "parentId": a })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["parentId"], json!(a));
+    assert_eq!(
+        relations_of(env, "folder", &c).await,
+        [("inherit_folder", a.clone()), ("workspace", f.w1.clone())]
+    );
+    let other = folder_id(env, &s.ana, &f.w2, json!({ "name": "O" })).await;
+    let (status, _) = patch_folder(env, &s.ana, &c, json!({ "parentId": other })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // Not empty: 409, with a subfolder or with an object.
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{a}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert_eq!(body["error"], "The folder is not empty", "{body}");
+    let d = dashboard_id(env, &s.caio, &f.w1, "D", Some(&c)).await;
+    let delete = |id: String, token: String| {
+        let router = env.router.clone();
+        async move {
+            send(
+                &router,
+                Method::DELETE,
+                &format!("/cube/v1/folders/{id}"),
+                Some(&token),
+                None,
+            )
+            .await
+            .0
+        }
+    };
+    assert_eq!(delete(c.clone(), s.ana.clone()).await, StatusCode::CONFLICT);
+    // An editor does not manage folders.
+    assert_eq!(delete(b.clone(), s.caio.clone()).await, StatusCode::FORBIDDEN);
+    assert_eq!(delete(b.clone(), f.dora.clone()).await, StatusCode::NOT_FOUND);
+
+    // An empty folder goes, with the rules scoped to it.
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "R", "type": "t", "role": "viewer", "folderId": b }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    rule_member(env, &s.ana, Method::PUT, &rule, "dora").await;
+    assert_eq!(delete(b.clone(), s.ana.clone()).await, StatusCode::NO_CONTENT);
+    assert!(relations_of(env, "folder", &b).await.is_empty());
+    assert!(relations_of(env, "rule", &rule).await.is_empty());
+    assert!(rule_relationships(env, &f.w1).await.is_empty());
+    let (status, _) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/rules/{rule}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(workspace_status(env, &f.dora, &f.w1).await, StatusCode::NOT_FOUND);
+    assert_eq!(delete(b.clone(), s.ana.clone()).await, StatusCode::NOT_FOUND);
+
+    // The workspace goes with its folders, their objects and rules.
+    let (status, _) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "R2", "type": "t", "role": "viewer", "folderId": a }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/workspaces/{}", f.w1),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    for id in [&a, &c] {
+        assert!(relations_of(env, "folder", id).await.is_empty());
+        assert!(env.rbac.store.folder(id.parse().unwrap()).await.unwrap().is_none());
+    }
+    assert!(relations_of(env, "object", &d).await.is_empty());
+    assert!(rule_relationships(env, &f.w1).await.is_empty());
+});
+
+db_test!(a_group_lists_only_the_folder_rules_its_reader_may_see, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Hidden", "type": "t", "role": "viewer", "folderId": secret }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    let (status, group) = create_group(env, &s.ana, &s.org_a, "G").await;
+    assert_eq!(status, StatusCode::CREATED, "{group}");
+    let group = group["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        group_link(env, &s.ana, Method::PUT, &group, "rules", &rule).await,
+        StatusCode::NO_CONTENT
+    );
+    let path = format!("/cube/v1/groups/{group}/rules");
+    // bia views the organization (a viewer of W1), not the folder.
+    let (status, body) = send(&env.router, Method::GET, &path, Some(&s.bia), None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["rules"], json!([]), "{body}");
+    let (_, body) = send(&env.router, Method::GET, &path, Some(&s.ana), None).await;
+    assert_eq!(body["rules"][0]["folderName"], "Secret", "{body}");
+    let (_, body) = send(&env.router, Method::GET, &path, Some(&s.admin), None).await;
+    assert_eq!(body["rules"][0]["id"], json!(rule), "{body}");
+});
+
+db_test!(a_role_counts_only_the_rules_its_reader_may_see, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let secret = folder_id(env, &s.ana, &f.w1, json!({ "name": "Secret", "restricted": true })).await;
+    let (status, role) = create_role(
+        env,
+        &s.ana,
+        &s.org_a,
+        json!({ "name": "Folder readers", "permissions": ["read_objects"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let role = role["id"].as_str().unwrap().to_string();
+    for folder in [None, Some(&secret)] {
+        let mut body = json!({ "description": "R", "type": "t", "roleId": role });
+        if let Some(folder) = folder {
+            body["folderId"] = json!(folder);
+        }
+        let (status, rule) = create_rule(env, &s.ana, &f.w1, body).await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+    }
+    let count = |token: String| {
+        let router = env.router.clone();
+        let (org, role) = (s.org_a.clone(), role.clone());
+        async move {
+            let (_, list) = send(
+                &router,
+                Method::GET,
+                &format!("/cube/v1/organizations/{org}/roles"),
+                Some(&token),
+                None,
+            )
+            .await;
+            let listed = list["roles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == json!(role))
+                .unwrap()["rules"]
+                .clone();
+            let (_, one) = send(
+                &router,
+                Method::GET,
+                &format!("/cube/v1/roles/{role}"),
+                Some(&token),
+                None,
+            )
+            .await;
+            assert_eq!(one["rules"], listed, "{one}");
+            listed
+        }
+    };
+    assert_eq!(count(s.bia.clone()).await, json!(1));
+    assert_eq!(count(s.ana.clone()).await, json!(2));
+    assert_eq!(count(s.admin.clone()).await, json!(2));
+});
+
+db_test!(a_folder_rule_never_restricts_the_workspace_queries, |store| {
+    let d = data_scenario(store).await;
+    let env = &d.s.env;
+    let (status, folder) = create_folder(env, &d.s.ana, &d.w1, json!({ "name": "F" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{folder}");
+    let (status, role) = create_role(
+        env,
+        &d.s.ana,
+        &d.s.org_a,
+        json!({ "name": "Restricted", "permissions": ["view", "query"], "restrictions": by_region() }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    let (status, rule) = create_rule(
+        env,
+        &d.s.ana,
+        &d.w1,
+        json!({ "description": "F", "type": "t", "roleId": role["id"], "folderId": folder["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    assert_eq!(rule_member(env, &d.s.ana, Method::PUT, &rule, "bia").await, StatusCode::OK);
+    // bia (a viewer of W1, no region attribute) queries as before: no
+    // filter, no blocked member.
+    let (status, body) = load_in(
+        env,
+        &d.s.bia,
+        Some(&d.w1),
+        json!({ "measures": ["a_orders.count"], "dimensions": ["a_orders.margin"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert!(!last_filters(&d).to_string().contains("a_orders.region"), "{body}");
+    // The same rule over the whole workspace restricts her.
+    let (status, body) = patch_rule(env, &d.s.ana, &rule, json!({ "folderId": null })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, _) = load_in(
+        env,
+        &d.s.bia,
+        Some(&d.w1),
+        json!({ "measures": ["a_orders.count"], "dimensions": ["a_orders.margin"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+});
+
+db_test!(a_folder_with_only_hidden_contents_is_not_empty, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let shared = folder_id(env, &s.ana, &f.w1, json!({ "name": "Shared", "restricted": true })).await;
+    let hidden = folder_id(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "name": "Hidden", "parentId": shared, "restricted": true }),
+    )
+    .await;
+    // dora manages Shared through a folder rule, but not Hidden inside it.
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "description": "Managers", "type": "t", "role": "owner", "folderId": shared }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let rule = rule["id"].as_str().unwrap().to_string();
+    rule_member(env, &s.ana, Method::PUT, &rule, "dora").await;
+    let (_, list) = list_folders(env, &f.dora, &f.w1).await;
+    assert_eq!(names(&list, "folders"), ["Shared"]);
+    // Her own folder with the hidden one's name: no conflict to probe with.
+    folder_id(env, &f.dora, &f.w1, json!({ "name": "Hidden", "parentId": shared, "restricted": true })).await;
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{shared}"),
+        Some(&f.dora),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(body, json!({ "error": "The folder is not empty" }));
+    let (status, _) = patch_folder(env, &f.dora, &hidden, json!({ "name": "X" })).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+db_test!(folders_nest_at_most_eight_levels, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let mut chain = vec![folder_id(env, &s.ana, &f.w1, json!({ "name": "1" })).await];
+    for level in 2..=8 {
+        let parent = chain.last().unwrap().clone();
+        chain.push(
+            folder_id(
+                env,
+                &s.ana,
+                &f.w1,
+                json!({ "name": level.to_string(), "parentId": parent }),
+            )
+            .await,
+        );
+    }
+    let (status, body) = create_folder(
+        env,
+        &s.ana,
+        &f.w1,
+        json!({ "name": "9", "parentId": chain[7] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "Folders nest at most 8 levels");
+    // A two-level subtree fits under level 6, not under level 7.
+    let top = folder_id(env, &s.ana, &f.w1, json!({ "name": "top" })).await;
+    folder_id(env, &s.ana, &f.w1, json!({ "name": "below", "parentId": top })).await;
+    let (status, body) = patch_folder(env, &s.ana, &top, json!({ "parentId": chain[6] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "Folders nest at most 8 levels");
+    let (status, body) = patch_folder(env, &s.ana, &top, json!({ "parentId": chain[5] })).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Moving the chain's top under its own bottom: a cycle, refused.
+    let (status, _) = patch_folder(env, &s.ana, &chain[0], json!({ "parentId": chain[7] })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+});
+
+db_test!(a_folder_delete_commits_before_its_relationships_go, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let gone = folder_id(env, &s.ana, &f.w1, json!({ "name": "Gone" })).await;
+    // SpiceDB refuses writes: the rows still go, the leftovers are harmless.
+    env.authz.set_failing_writes(true);
+    let (status, body) = send(
+        &env.router,
+        Method::DELETE,
+        &format!("/cube/v1/folders/{gone}"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    env.authz.set_failing_writes(false);
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+    assert!(env.rbac.store.folder(gone.parse().unwrap()).await.unwrap().is_none());
+    let (_, list) = list_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(names(&list, "folders"), Vec::<String>::new());
+});
+
+db_test!(concurrent_moves_leave_one_consistent_placement, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    let a = folder_id(env, &s.ana, &f.w1, json!({ "name": "A" })).await;
+    let b = folder_id(env, &s.ana, &f.w1, json!({ "name": "B" })).await;
+    let d = dashboard_id(env, &s.ana, &f.w1, "D", None).await;
+
+    // Many moves of one object at once: it ends in exactly one place, the
+    // row's.
+    let targets = [json!(a), json!(b), Value::Null, json!(a), json!(b), Value::Null];
+    let moves = targets.iter().map(|target| {
+        let router = env.router.clone();
+        let token = s.ana.clone();
+        let path = format!("/cube/v1/objects/{d}/folder");
+        let body = json!({ "folderId": target });
+        async move { send(&router, Method::PUT, &path, Some(&token), Some(body)).await.0 }
+    });
+    for status in futures::future::join_all(moves).await {
+        assert_eq!(status, StatusCode::OK);
+    }
+    let rels = relations_of(env, "object", &d).await;
+    let row = env.rbac.store.object(d.parse().unwrap()).await.unwrap().unwrap();
+    let expected = match row.folder_id {
+        Some(folder) => vec![("folder", folder.to_string())],
+        None => vec![("workspace", f.w1.clone())],
+    };
+    assert_eq!(rels, expected);
+
+    // Two folders moved into each other at once: never a cycle.
+    let swap = [(a.clone(), b.clone()), (b.clone(), a.clone())].map(|(x, y)| {
+        let router = env.router.clone();
+        let token = s.ana.clone();
+        async move {
+            send(
+                &router,
+                Method::PATCH,
+                &format!("/cube/v1/folders/{x}"),
+                Some(&token),
+                Some(json!({ "parentId": y })),
+            )
+            .await
+            .0
+        }
+    });
+    let statuses = futures::future::join_all(swap).await;
+    assert_eq!(
+        statuses.iter().filter(|s| **s == StatusCode::OK).count(),
+        1,
+        "{statuses:?}"
+    );
+    assert!(statuses.contains(&StatusCode::BAD_REQUEST), "{statuses:?}");
+
+    // A rename and a restriction at once: neither undoes the other.
+    let c = folder_id(env, &s.ana, &f.w1, json!({ "name": "C" })).await;
+    let patches = [json!({ "name": "C2" }), json!({ "restricted": true })].map(|body| {
+        let router = env.router.clone();
+        let token = s.ana.clone();
+        let path = format!("/cube/v1/folders/{c}");
+        async move { send(&router, Method::PATCH, &path, Some(&token), Some(body)).await.0 }
+    });
+    for status in futures::future::join_all(patches).await {
+        assert_eq!(status, StatusCode::OK);
+    }
+    let row = env.rbac.store.folder(c.parse().unwrap()).await.unwrap().unwrap();
+    assert_eq!((row.name.as_str(), row.restricted), ("C2", true));
+    assert_eq!(
+        relations_of(env, "folder", &c).await,
+        [("workspace", f.w1.clone())]
+    );
+});
+
+db_test!(
+    forms_read_with_query_and_write_with_write_data_on_an_organization_connection,
+    |store| {
+        let d = data_scenario(store).await;
+        let (env, w1) = (&d.s.env, &d.w1);
+        // The table the form writes to (a_sqlite is released to W1).
+        let answer = call(
+            &env.router,
+            Method::POST,
+            "/cube/v1/execute",
+            Some(&d.s.admin),
+            &[],
+            Some(json!({ "connection": "a_sqlite",
+                "query": "CREATE TABLE people (id INTEGER PRIMARY KEY, name TEXT NOT NULL, age INTEGER)" })),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+
+        let definition = |connection: &str| {
+            json!({ "schema": 1, "connection": connection, "items": [
+                { "id": "name", "kind": "text", "column": "name", "required": true },
+                { "id": "age", "kind": "number", "column": "age" },
+                { "id": "save", "kind": "button", "action": { "kind": "insert", "table": "people" } },
+                { "id": "grid", "kind": "table", "table": "people", "columns": ["id", "name", "age"],
+                  "key": ["id"], "searchColumns": ["name"], "allowDelete": true }
+            ]})
+            .to_string()
+        };
+        let form = |name: &str, connection: &str| {
+            json!({ "type": "form", "name": name, "contentType": "application/json",
+                "content": definition(connection) })
+        };
+        let (status, created) = create_object(env, &d.s.caio, w1, form("Cadastro", "a_sqlite")).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        let run_path = format!("/cube/v1/forms/{}/run", created["id"].as_str().unwrap());
+        let run = |token: String, body: Value| {
+            let router = env.router.clone();
+            let path = run_path.clone();
+            async move {
+                let (status, body) = send(&router, Method::POST, &path, Some(&token), Some(body)).await;
+                (status, body)
+            }
+        };
+
+        // A viewer reads but does not write.
+        let insert = json!({ "element": "save", "values": { "name": "Ana", "age": 30 } });
+        let (status, body) = run(d.s.bia.clone(), insert.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("write_data"), "{body}");
+        // The editor writes.
+        let (status, body) = run(d.s.caio.clone(), insert).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) =
+            run(d.s.caio.clone(), json!({ "element": "save", "values": { "name": "Bruno" } })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // Required fields and unmapped columns are refused.
+        let (status, body) = run(d.s.caio.clone(), json!({ "element": "save", "values": { "age": 1 } })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        let (status, _) =
+            run(d.s.caio.clone(), json!({ "element": "save", "values": { "name": "x", "id": 99 } })).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+
+        let (status, body) = run(d.s.bia.clone(), json!({ "element": "grid", "search": "an" })).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["columns"], json!(["id", "name", "age"]));
+        assert_eq!(body["rows"], json!([[1, "Ana", 30]]), "{body}");
+
+        // Deleting a row: write_data again.
+        let delete = json!({ "element": "grid", "operation": "delete", "key": { "id": 1 } });
+        let (status, _) = run(d.s.bia.clone(), delete.clone()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, body) = run(d.s.caio.clone(), delete).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (_, body) = run(d.s.caio.clone(), json!({ "element": "grid" })).await;
+        assert_eq!(body["rows"], json!([[2, "Bruno", null]]), "{body}");
+
+        // Any connection of the organization serves, released to the workspace or not (as the
+        // Data Model lists them): b_sqlite is only released to W2, and has no table people.
+        let (_, other) = create_object(env, &d.s.caio, w1, form("Outro", "b_sqlite")).await;
+        let path = format!("/cube/v1/forms/{}/run", other["id"].as_str().unwrap());
+        let (status, body) =
+            send(&env.router, Method::POST, &path, Some(&d.s.caio), Some(json!({ "element": "grid" }))).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+        assert!(body["error"].as_str().unwrap().contains("people"), "{body}");
+        // A connection the organization does not have runs nothing.
+        let (_, foreign) = create_object(env, &d.s.caio, w1, form("Fora", "c_sqlite")).await;
+        let path = format!("/cube/v1/forms/{}/run", foreign["id"].as_str().unwrap());
+        let (status, body) =
+            send(&env.router, Method::POST, &path, Some(&d.s.caio), Some(json!({ "element": "grid" }))).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+        // The designer's connections: the organization's.
+        let (status, body) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/form-connections"),
+            Some(&d.s.bia),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let names: Vec<&str> = body["connections"].as_array().unwrap().iter().map(|c| c["name"].as_str().unwrap()).collect();
+        assert_eq!(names, ["a_sqlite", "b_sqlite"], "{body}");
+
+        // The designer's tables: the organization's connections only.
+        let (status, body) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/connections/a_sqlite/tables"),
+            Some(&d.s.caio),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(body["writable"], true);
+        assert!(body.to_string().contains("\"people\""), "{body}");
+        let (status, _) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/connections/b_sqlite/tables"),
+            Some(&d.s.caio),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let (status, _) = send(
+            &env.router,
+            Method::GET,
+            &format!("/cube/v1/workspaces/{w1}/connections/c_sqlite/tables"),
+            Some(&d.s.caio),
+            None,
+        )
+        .await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+    }
+);
+
+db_test!(dashboards_and_forms_keep_folders_of_their_own, |store| {
+    let d = data_scenario(store).await;
+    let (env, w1) = (&d.s.env, &d.w1);
+    let object = |kind: &str, name: &str, folder: &str| {
+        json!({ "type": kind, "name": name, "contentType": "application/json", "content": "{}", "folderId": folder })
+    };
+    let (status, dashboards) = create_folder(env, &d.s.caio, w1, json!({ "name": "Fibras" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{dashboards}");
+    assert_eq!(dashboards["kind"], "dashboard");
+    let (status, forms) = create_folder(env, &d.s.caio, w1, json!({ "name": "Fibras", "kind": "form" })).await;
+    assert_eq!(status, StatusCode::CREATED, "{forms}");
+    let (dash_id, form_id) = (dashboards["id"].as_str().unwrap(), forms["id"].as_str().unwrap());
+
+    // Each page lists its own folders.
+    for (kind, id) in [("dashboard", dash_id), ("form", form_id)] {
+        let (status, body) = send(&env.router, Method::GET, &format!("/cube/v1/workspaces/{w1}/folders?kind={kind}"), Some(&d.s.caio), None).await;
+        assert_eq!(status, StatusCode::OK);
+        let ids: Vec<&str> = body["folders"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
+        assert_eq!(ids, [id], "{kind}: {body}");
+    }
+
+    // An object goes only into a folder of its kind, created there or moved.
+    let (status, body) = create_object(env, &d.s.caio, w1, object("form", "F", dash_id)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, dash) = create_object(env, &d.s.caio, w1, object("dashboard", "D", dash_id)).await;
+    assert_eq!(status, StatusCode::CREATED, "{dash}");
+    let (status, body) = send(
+        &env.router,
+        Method::PUT,
+        &format!("/cube/v1/objects/{}/folder", dash["id"].as_str().unwrap()),
+        Some(&d.s.caio),
+        Some(json!({ "folderId": form_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // A subfolder has its parent's kind.
+    let (status, _) = create_folder(env, &d.s.caio, w1, json!({ "name": "Sub", "parentId": dash_id, "kind": "form" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, body) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{form_id}"),
+        Some(&d.s.ana),
+        Some(json!({ "parentId": dash_id })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+
+    // The forms folder is empty, whatever the dashboards folder holds.
+    let (status, body) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{form_id}"), Some(&d.s.ana), None).await;
+    assert!(status == StatusCode::NO_CONTENT || status == StatusCode::OK, "{status} {body}");
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{dash_id}"), Some(&d.s.ana), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+});
+
+// ---- storage ----
+
+/// `method path` with a raw body; the status, the body and its content type.
+async fn send_raw(
+    env: &Env,
+    method: Method,
+    path: &str,
+    token: &str,
+    body: Option<(&str, &'static [u8])>,
+) -> (StatusCode, Vec<u8>, Option<String>) {
+    let request = Request::builder()
+        .method(method)
+        .uri(path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"));
+    let request = match body {
+        Some((content_type, bytes)) => request
+            .header(header::CONTENT_TYPE, content_type)
+            .body(Body::from(bytes)),
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let response = env.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap().to_string());
+    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, bytes, content_type)
+}
+
+/// The storage folders of `ws` the caller reads: name → (id, canWrite).
+async fn storage_folders(env: &Env, token: &str, ws: &str) -> std::collections::BTreeMap<String, (String, bool)> {
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{ws}/folders?kind=storage"),
+        Some(token),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{list}");
+    list["folders"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| {
+            (
+                f["name"].as_str().unwrap().to_string(),
+                (f["id"].as_str().unwrap().to_string(), f["canWrite"].as_bool().unwrap()),
+            )
+        })
+        .collect()
+}
+
+async fn file_names(env: &Env, token: &str, folder: &str) -> (StatusCode, Vec<String>) {
+    let (status, list) = send(
+        &env.router,
+        Method::GET,
+        &format!("/cube/v1/folders/{folder}/files"),
+        Some(token),
+        None,
+    )
+    .await;
+    let names = list["files"]
+        .as_array()
+        .map(|files| files.iter().map(|f| f["name"].as_str().unwrap().to_string()).collect())
+        .unwrap_or_default();
+    (status, names)
+}
+
+db_test!(storage_folders_and_files_follow_roles_and_rules, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+
+    // Every workspace has its public and private folders; the plain listing
+    // keeps showing the objects' folders only.
+    let w1 = storage_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(w1.keys().collect::<Vec<_>>(), ["private", "public"]);
+    let (public, private) = (w1["public"].0.clone(), w1["private"].0.clone());
+    let (_, plain) = list_folders(env, &s.ana, &f.w1).await;
+    assert_eq!(plain["folders"], json!([]));
+    assert_eq!(
+        relations_of(env, "folder", &public).await,
+        [
+            ("inherit_workspace_files", f.w1.clone()),
+            ("organization", s.org_a.clone()),
+            ("workspace", f.w1.clone())
+        ]
+    );
+
+    // Without an object store the file routes are 503.
+    let (status, _) = file_names(env, &s.ana, &public).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    env.rbac
+        .storage
+        .set(Arc::new(cubeserver::rbac::storage::MemoryFileStore::default()))
+        .unwrap();
+
+    // An editor uploads; a viewer reads but does not write.
+    let upload = |token: &str, folder: &str, name: &str, bytes: &'static [u8]| {
+        let path = format!("/cube/v1/folders/{folder}/files/{name}");
+        let token = token.to_string();
+        async move { send_raw(env, Method::PUT, &path, &token, Some(("text/csv", bytes))).await.0 }
+    };
+    assert_eq!(upload(&s.caio, &private, "a.csv", b"x,y\n1,2\n").await, StatusCode::CREATED);
+    assert_eq!(upload(&s.caio, &private, "a.csv", b"x,y\n3,4\n").await, StatusCode::OK);
+    assert_eq!(upload(&s.bia, &private, "b.csv", b"1").await, StatusCode::FORBIDDEN);
+    assert_eq!(upload(&s.caio, &private, "..", b"1").await, StatusCode::BAD_REQUEST);
+    assert_eq!(file_names(env, &s.bia, &private).await, (StatusCode::OK, vec!["a.csv".to_string()]));
+    let (status, bytes, content_type) = send_raw(
+        env,
+        Method::GET,
+        &format!("/cube/v1/folders/{private}/files/a.csv"),
+        &s.bia,
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes, b"x,y\n3,4\n");
+    assert_eq!(content_type.as_deref(), Some("text/csv"));
+    let bia_folders = storage_folders(env, &s.bia, &f.w1).await;
+    assert!(!bia_folders["private"].1, "a viewer cannot write");
+
+    // Someone of the organization but not of W1 (dora, a viewer of W2)
+    // reads W1's public folder only.
+    assert_eq!(set_role(env, &s.ana, &f.w2, "dora", "viewer").await, StatusCode::OK);
+    assert_eq!(upload(&s.caio, &public, "open.txt", b"hi").await, StatusCode::CREATED);
+    assert_eq!(file_names(env, &f.dora, &public).await, (StatusCode::OK, vec!["open.txt".to_string()]));
+    assert_eq!(file_names(env, &f.dora, &private).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(upload(&f.dora, &public, "no.txt", b"x").await, StatusCode::FORBIDDEN);
+
+    // The root folders stay as they are; subfolders go inside them.
+    let (status, _) = create_folder(env, &s.caio, &f.w1, json!({ "name": "X", "kind": "storage" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = patch_folder(env, &s.ana, &private, json!({ "name": "secret" })).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{public}"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let reports = folder_id(
+        env,
+        &s.caio,
+        &f.w1,
+        json!({ "name": "Reports", "kind": "storage", "parentId": public }),
+    )
+    .await;
+    assert_eq!(upload(&s.caio, &reports, "r.pdf", b"%PDF").await, StatusCode::CREATED);
+    // The organization reads the public folder's subfolders too.
+    assert_eq!(file_names(env, &f.dora, &reports).await.0, StatusCode::OK);
+
+    // Rename and move a file; a taken name is 409.
+    let (status, moved) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{reports}/files/r.pdf"),
+        Some(&s.caio),
+        Some(json!({ "name": "r-2026.pdf", "folderId": private })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(file_names(env, &s.caio, &private).await.1, ["a.csv", "r-2026.pdf"]);
+    let (status, _) = send(
+        &env.router,
+        Method::PATCH,
+        &format!("/cube/v1/folders/{private}/files/r-2026.pdf"),
+        Some(&s.caio),
+        Some(json!({ "name": "a.csv" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // A folder with files cannot be deleted; empty, it can.
+    assert_eq!(upload(&s.caio, &reports, "keep.txt", b"k").await, StatusCode::CREATED);
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{reports}"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _, _) = send_raw(env, Method::DELETE, &format!("/cube/v1/folders/{reports}/files/keep.txt"), &s.caio, None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = send(&env.router, Method::DELETE, &format!("/cube/v1/folders/{reports}"), Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // A role with write_files, through a rule of W2, lets dora write there
+    // without writing objects.
+    let (status, role) = create_role(env, &s.ana, &s.org_a, json!({ "name": "Uploader", "permissions": ["write_files"] })).await;
+    assert_eq!(status, StatusCode::CREATED, "{role}");
+    assert_eq!(role["permissions"], json!(["view", "read_files", "write_files"]));
+    let (status, rule) = create_rule(
+        env,
+        &s.ana,
+        &f.w2,
+        json!({ "description": "Uploads", "type": "storage", "roleId": role["id"] }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED, "{rule}");
+    let dora_id = uuid_of(env, "dora").await;
+    assert_eq!(
+        rule_member(env, &s.ana, Method::PUT, rule["id"].as_str().unwrap(), &dora_id).await,
+        StatusCode::OK
+    );
+    let w2 = storage_folders(env, &f.dora, &f.w2).await;
+    assert!(w2["private"].1, "the rule's role writes files");
+    assert_eq!(upload(&f.dora, &w2["private"].0, "d.txt", b"d").await, StatusCode::CREATED);
+    let (status, _) = create_object(env, &f.dora, &f.w2, dashboard("No")).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // The monitor is the platform admins': 403 for an organization owner,
+    // 503 while it is off.
+    let (status, _) = send(&env.router, Method::GET, "/cube/v1/storage/monitor", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&env.router, Method::GET, "/cube/v1/storage/monitor", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+
+    // The overview counts what each viewed workspace's readable folders
+    // hold, and searches their files by name.
+    let (status, overview) = send(&env.router, Method::GET, "/cube/v1/storage/overview?q=CSV", Some(&s.caio), None).await;
+    assert_eq!(status, StatusCode::OK, "{overview}");
+    let w1_stats = overview["workspaces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == json!(f.w1))
+        .cloned()
+        .expect("W1 in caio's overview");
+    assert_eq!(w1_stats["files"], json!(3), "{w1_stats}");
+    assert_eq!(w1_stats["bytes"], json!(8 + 4 + 2));
+    assert_eq!(w1_stats["rootId"], json!(public));
+    assert_eq!(
+        overview["matches"],
+        json!([{ "workspaceId": f.w1, "folderId": private, "path": "private", "name": "a.csv", "size": 8, "modified": null }])
+    );
+    // dora views W2 only: W1's public files are not in her overview.
+    let (_, overview) = send(&env.router, Method::GET, "/cube/v1/storage/overview?q=txt", Some(&f.dora), None).await;
+    let ids: Vec<&Value> = overview["workspaces"].as_array().unwrap().iter().map(|w| &w["id"]).collect();
+    assert_eq!(ids, [&json!(f.w2)]);
+    assert_eq!(overview["matches"].as_array().unwrap().iter().map(|m| m["name"].clone()).collect::<Vec<_>>(), [json!("d.txt")]);
+});
+
+// ---- the SQL runner ----
+
+/// `POST /v1/connections/:name/sql` in `workspace`.
+async fn run_sql(env: &Env, token: &str, workspace: &str, connection: &str, sql: &str) -> Answer {
+    call(
+        &env.router,
+        Method::POST,
+        &format!("/cube/v1/connections/{connection}/sql"),
+        Some(token),
+        &[("x-cube-workspace", workspace)],
+        Some(json!({ "sql": sql })),
+    )
+    .await
+}
+
+/// `POST /v1/connections/:name/sql` with `body` (`sql`, `confirm`) in `workspace`.
+async fn run_sql_body(env: &Env, token: &str, workspace: &str, connection: &str, body: Value) -> Answer {
+    call(
+        &env.router,
+        Method::POST,
+        &format!("/cube/v1/connections/{connection}/sql"),
+        Some(token),
+        &[("x-cube-workspace", workspace)],
+        Some(body),
+    )
+    .await
+}
+
+/// Whether `/sql-tables` lets `token` write in `workspace`.
+async fn can_write_sql(env: &Env, token: &str, workspace: &str) -> Value {
+    let answer = call(
+        &env.router,
+        Method::GET,
+        "/cube/v1/connections/a_sqlite/sql-tables",
+        Some(token),
+        &[("x-cube-workspace", workspace)],
+        None,
+    )
+    .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+    answer.json()["canWrite"].clone()
+}
+
+db_test!(
+    the_sql_runner_writes_for_a_role_with_sql_write_and_asks_before_what_removes_data,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        let sent = || d.queries.statements.lock().unwrap().len();
+
+        // An editor runs SELECTs, not writes: no rule filters a write.
+        assert_eq!(can_write_sql(env, &d.s.caio, &d.w1).await, json!(false));
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "DELETE FROM orders", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+        assert_eq!(sent(), 0);
+
+        // A role that grants it; it implies running queries.
+        let (status, role) = create_role(env, &d.s.ana, &d.s.org_a, json!({ "name": "SQL writers", "permissions": ["sql_write"] })).await;
+        assert_eq!(status, StatusCode::CREATED, "{role}");
+        assert_eq!(role["permissions"], json!(["view", "query", "sql_write"]));
+        let (status, rule) = create_rule(env, &d.s.ana, &d.w1, json!({ "description": "Writers", "type": "t", "roleId": role["id"] })).await;
+        assert_eq!(status, StatusCode::CREATED, "{rule}");
+        assert_eq!(rule_member(env, &d.s.ana, Method::PUT, rule["id"].as_str().unwrap(), "caio").await, StatusCode::OK);
+        assert_eq!(can_write_sql(env, &d.s.caio, &d.w1).await, json!(true));
+
+        // INSERT runs as written, without a question.
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "INSERT INTO orders (id) VALUES (3)" })).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["write"], json!(true));
+        assert_eq!(answer.json()["statement"], json!("INSERT"));
+        assert_eq!(
+            d.queries.statements.lock().unwrap().last().cloned().unwrap(),
+            ("a_sqlite".to_string(), "INSERT INTO orders (id) VALUES (3)".to_string())
+        );
+
+        // DELETE waits for a confirmation: nothing reaches the database before it.
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "DELETE FROM orders WHERE id = 3" })).await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.json());
+        assert_eq!(answer.json()["problems"], json!({ "confirm": true, "statement": "DELETE" }));
+        assert_eq!(sent(), 1);
+        let answer = run_sql_body(env, &d.s.caio, &d.w1, "a_sqlite", json!({ "sql": "DELETE FROM orders WHERE id = 3", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["statement"], json!("DELETE"));
+        assert_eq!(d.queries.statements.lock().unwrap().last().unwrap().1, "DELETE FROM orders WHERE id = 3");
+
+        // Only in the workspace the rule is in.
+        let answer = run_sql_body(env, &d.s.caio, &d.w2, "b_sqlite", json!({ "sql": "DROP TABLE orders", "confirm": true })).await;
+        assert!(answer.status == StatusCode::FORBIDDEN || answer.status == StatusCode::NOT_FOUND, "{}", answer.status);
+        // A viewer neither.
+        let answer = run_sql_body(env, &d.s.bia, &d.w1, "a_sqlite", json!({ "sql": "DROP TABLE orders", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+        // The organization's owner and a platform admin do.
+        assert_eq!(can_write_sql(env, &d.s.ana, &d.w1).await, json!(true));
+        let answer = run_sql_body(env, &d.s.admin, &d.w1, "a_sqlite", json!({ "sql": "DROP TABLE orders", "confirm": true })).await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["statement"], json!("DROP TABLE"));
+        assert_eq!(sent(), 3);
+    }
+);
+
+db_test!(
+    the_sql_runner_reads_a_table_through_the_rules_of_the_user,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        restricted_rule(&d, &d.w1, "bia", by_region()).await;
+        let (status, _) = set_attributes(
+            env,
+            &d.s.admin,
+            "bia",
+            json!({ "attributes": { "region": ["Sul"] } }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+
+        // the tables: margin is blocked, and margin_pct reads it
+        let answer = call(
+            &env.router,
+            Method::GET,
+            "/cube/v1/connections/a_sqlite/sql-tables",
+            Some(&d.s.bia),
+            &[("x-cube-workspace", &d.w1)],
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let tables = answer.json();
+        assert_eq!(tables["restricted"], json!(true));
+        assert_eq!(
+            tables["tables"],
+            json!([{
+                "table": "orders",
+                "cubes": ["a_orders"],
+                "columns": ["id", "status", "region"],
+                "rowFiltered": true,
+                "modeled": true,
+            }])
+        );
+
+        // the rows: only her region reaches the database, and no margin
+        let answer = run_sql(env, &d.s.bia, &d.w1, "a_sqlite", "SELECT * FROM orders").await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let body = answer.json();
+        assert_eq!(body["columns"], json!(["id", "region"]));
+        assert_eq!(body["rows"], json!([[1, "Sul"], [2, null]]));
+        assert_eq!(body["restricted"], json!(true));
+        assert_eq!(body["sql"], Value::Null, "the rewritten statement stays on the server");
+        let (connection, sql) = d.queries.statements.lock().unwrap().last().cloned().unwrap();
+        assert_eq!(connection, "a_sqlite");
+        assert_eq!(
+            sql,
+            "SELECT * FROM (SELECT id, status, region FROM orders AS __cube_rbac_t \
+             WHERE region IN ('Sul')) AS orders LIMIT 1000"
+        );
+
+        // a blocked column, a table outside the model, a write: refused
+        let before = d.queries.statements.lock().unwrap().len();
+        for (sql, status) in [
+            ("SELECT margin FROM orders", StatusCode::BAD_REQUEST),
+            ("SELECT * FROM customers", StatusCode::FORBIDDEN),
+            // a viewer has no sql_write
+            ("DELETE FROM orders", StatusCode::FORBIDDEN),
+            ("SELECT * FROM orders; SELECT 1", StatusCode::BAD_REQUEST),
+        ] {
+            let answer = run_sql(env, &d.s.bia, &d.w1, "a_sqlite", sql).await;
+            assert_eq!(answer.status, status, "{sql}: {}", answer.json());
+        }
+        assert_eq!(d.queries.statements.lock().unwrap().len(), before, "nothing ran");
+
+        // every connection of the organization, released to the workspace
+        // or not; none outside it
+        let answer = call(
+            &env.router,
+            Method::GET,
+            "/cube/v1/sql-connections",
+            Some(&d.s.bia),
+            &[("x-cube-workspace", &d.w1)],
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        let names: Vec<Value> = answer.json()["connections"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["name"].clone())
+            .collect();
+        assert_eq!(names, [json!("a_sqlite"), json!("b_sqlite")]);
+        let answer = call(
+            &env.router,
+            Method::GET,
+            "/cube/v1/connections/b_sqlite/sql-tables",
+            Some(&d.s.bia),
+            &[("x-cube-workspace", &d.w1)],
+            None,
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["restricted"], json!(true));
+        let answer = run_sql(env, &d.s.bia, &d.w1, "c_sqlite", "SELECT * FROM orders").await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.json());
+        // a workspace not hers
+        let answer = run_sql(env, &d.s.bia, &d.w2, "b_sqlite", "SELECT * FROM orders").await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+
+        // without her attribute, the table is closed to her
+        let (status, _) =
+            set_attributes(env, &d.s.admin, "bia", json!({ "attributes": {} })).await;
+        assert_eq!(status, StatusCode::OK);
+        let answer = run_sql(env, &d.s.bia, &d.w1, "a_sqlite", "SELECT id FROM orders").await;
+        assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.json());
+        assert_eq!(d.queries.statements.lock().unwrap().len(), before, "nothing ran");
+    }
+);
+
+db_test!(
+    a_platform_admin_runs_the_statement_as_written_and_confirms_a_drop,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        let answer = run_sql(env, &d.s.admin, &d.w1, "a_sqlite", "SELECT margin FROM orders").await;
+        assert_eq!(answer.status, StatusCode::OK, "{}", answer.json());
+        assert_eq!(answer.json()["restricted"], json!(false));
+        assert_eq!(
+            answer.json()["sql"],
+            json!("SELECT margin FROM orders LIMIT 1000")
+        );
+        // A DROP waits for the confirmation: nothing runs before it.
+        let before = d.queries.statements.lock().unwrap().len();
+        let answer = run_sql(env, &d.s.admin, &d.w1, "a_sqlite", "DROP TABLE orders").await;
+        assert_eq!(answer.status, StatusCode::CONFLICT, "{}", answer.json());
+        assert_eq!(d.queries.statements.lock().unwrap().len(), before);
+    }
+);
+
+db_test!(
+    each_user_keeps_their_own_sql_queries,
+    |store| {
+        let d = data_scenario(store).await;
+        let env = &d.s.env;
+        let send = |token: &str, method: Method, path: String, body: Option<Value>| {
+            let token = token.to_string();
+            async move { call(&env.router, method, &path, Some(&token), &[], body).await }
+        };
+
+        let created = send(
+            &d.s.bia,
+            Method::POST,
+            "/cube/v1/sql-queries".into(),
+            Some(json!({ "connection": "a_sqlite", "name": "Orders", "sql": "SELECT 1" })),
+        )
+        .await;
+        assert_eq!(created.status, StatusCode::CREATED, "{}", created.json());
+        let id = created.json()["id"].as_str().unwrap().to_string();
+
+        let saved = send(
+            &d.s.bia,
+            Method::PATCH,
+            format!("/cube/v1/sql-queries/{id}"),
+            Some(json!({ "sql": "SELECT id FROM orders" })),
+        )
+        .await;
+        assert_eq!(saved.status, StatusCode::OK, "{}", saved.json());
+        assert_eq!(saved.json()["name"], json!("Orders"));
+        assert_eq!(saved.json()["sql"], json!("SELECT id FROM orders"));
+
+        let mine = send(&d.s.bia, Method::GET, "/cube/v1/sql-queries?connection=a_sqlite".into(), None).await;
+        assert_eq!(mine.status, StatusCode::OK);
+        assert_eq!(mine.json()["queries"].as_array().unwrap().len(), 1);
+        let other = send(&d.s.bia, Method::GET, "/cube/v1/sql-queries?connection=b_sqlite".into(), None).await;
+        assert_eq!(other.json()["queries"], json!([]));
+
+        // another user neither sees nor changes it
+        let theirs = send(&d.s.caio, Method::GET, "/cube/v1/sql-queries".into(), None).await;
+        assert_eq!(theirs.json()["queries"], json!([]));
+        let answer = send(
+            &d.s.caio,
+            Method::PATCH,
+            format!("/cube/v1/sql-queries/{id}"),
+            Some(json!({ "name": "Mine" })),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+        let answer = send(&d.s.caio, Method::DELETE, format!("/cube/v1/sql-queries/{id}"), None).await;
+        assert_eq!(answer.status, StatusCode::NOT_FOUND);
+
+        // an empty name is refused; deleting is hers
+        let answer = send(
+            &d.s.bia,
+            Method::PATCH,
+            format!("/cube/v1/sql-queries/{id}"),
+            Some(json!({ "name": "  " })),
+        )
+        .await;
+        assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+        let answer = send(&d.s.bia, Method::DELETE, format!("/cube/v1/sql-queries/{id}"), None).await;
+        assert_eq!(answer.status, StatusCode::NO_CONTENT);
+        let mine = send(&d.s.bia, Method::GET, "/cube/v1/sql-queries".into(), None).await;
+        assert_eq!(mine.json()["queries"], json!([]));
+    }
+);
+
+// ---- deleting users ----
+
+/// Every relationship SpiceDB keeps for `user`, on any kind that relates users.
+async fn relationships_of(env: &Env, user: &str) -> Vec<Relationship> {
+    let mut all = Vec::new();
+    for kind in ["platform", "organization", "workspace", "group", "rule"] {
+        all.extend(
+            env.authz
+                .read(&RelationshipFilter {
+                    kind,
+                    id: None,
+                    relation: None,
+                    subject: Some(ObjectRef::new("user", user.to_string())),
+                })
+                .await
+                .unwrap(),
+        );
+    }
+    all
+}
+
+db_test!(an_admin_deletes_a_user_with_all_their_access, |store| {
+    let s = scenario(store).await;
+    let w1 = workspace_id(&s.env, &s.ana, &s.org_a, "W1").await;
+    assert!(set_role(&s.env, &s.ana, &w1, "bia", "editor").await.is_success());
+    let bia = uuid_of(&s.env, "bia").await;
+    assert!(!relationships_of(&s.env, &bia).await.is_empty());
+
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/bia", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/users/bia/access", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert!(relationships_of(&s.env, &bia).await.is_empty());
+    // Their token and their password stop working at once.
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/workspaces", Some(&s.bia), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let (status, _) = login(&s.env.router, "bia", "bia-password-1").await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    // The workspace keeps its other members.
+    let (status, members) = send(
+        &s.env.router,
+        Method::GET,
+        &format!("/cube/v1/workspaces/{w1}/members"),
+        Some(&s.ana),
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{members}");
+    assert!(!members.to_string().contains(&bia));
+});
+
+db_test!(only_platform_admins_delete_users, |store| {
+    let s = scenario(store).await;
+    let (status, _) = send(&s.env.router, Method::DELETE, "/cube/v1/users/caio", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, _) = send(&s.env.router, Method::DELETE, "/cube/v1/users/nobody-here", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/users/caio/access", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::OK);
+});
+
+db_test!(an_admin_cannot_delete_their_own_account, |store| {
+    let s = scenario(store).await;
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/admin", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+});
+
+db_test!(the_last_owner_of_an_organization_is_not_deleted, |store| {
+    let s = scenario(store).await;
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/ana", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains('A'), "{body}");
+    // Nothing was taken from her.
+    let (status, _) = send(&s.env.router, Method::GET, "/cube/v1/workspaces", Some(&s.ana), None).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, body) = send(
+        &s.env.router,
+        Method::PUT,
+        &format!("/cube/v1/organizations/{}/owners/bia", s.org_a),
+        Some(&s.admin),
+        None,
+    )
+    .await;
+    assert!(status.is_success(), "{status} {body}");
+    let (status, body) = send(&s.env.router, Method::DELETE, "/cube/v1/users/ana", Some(&s.admin), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+});
+
+// ---- Data pipelines ---------------------------------------------------------------
+
+/// A pipelines call in workspace `ws`, JSON in and out.
+async fn pipelines_call(env: &Env, token: &str, ws: &str, method: Method, path: &str, body: Option<Value>) -> (StatusCode, Value) {
+    let a = call(&env.router, method, &format!("/cube/v1{path}"), Some(token), &[("x-cube-workspace", ws)], body).await;
+    (a.status, a.json())
+}
+
+/// A pipelines call with a raw body (`content_type`), answered raw.
+async fn pipelines_raw(env: &Env, token: &str, ws: &str, method: Method, path: &str, body: Option<(&str, String)>) -> (StatusCode, String) {
+    let mut request = Request::builder()
+        .method(method)
+        .uri(format!("/cube/v1{path}"))
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header("x-cube-workspace", ws);
+    let request = match body {
+        Some((content_type, text)) => {
+            request = request.header(header::CONTENT_TYPE, content_type);
+            request.body(Body::from(text))
+        }
+        None => request.body(Body::empty()),
+    }
+    .unwrap();
+    let response = env.router.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    (status, String::from_utf8_lossy(&bytes).into_owned())
+}
+
+fn readings_pipeline() -> Value {
+    json!({
+        "version": 1,
+        "mode": "batch",
+        "parameters": [{ "name": "minimum", "default": "0" }],
+        "nodes": [
+            { "id": "src", "type": "source.storage", "name": "Readings", "position": { "x": 0, "y": 0 },
+              "config": { "path": "public/readings.dat", "format": "auto", "options": { "delimiter": "|" } } },
+            { "id": "flt", "type": "transform.filter", "name": "Valid", "position": { "x": 200, "y": 0 },
+              "config": { "sql": "value >= ${minimum}" } },
+            { "id": "agg", "type": "transform.aggregate", "name": "Per sensor", "position": { "x": 400, "y": 0 },
+              "config": { "groupBy": ["sensor"], "measures": [{ "column": "value", "fn": "sum", "as": "total" }, { "fn": "count", "as": "readings" }] } },
+            { "id": "h5", "type": "sink.storage", "name": "HDF5", "position": { "x": 600, "y": 0 },
+              "config": { "folder": "public", "fileName": "sensors", "format": "h5" } },
+            { "id": "csv", "type": "sink.storage", "name": "CSV", "position": { "x": 600, "y": 120 },
+              "config": { "folder": "private", "fileName": "sensors", "format": "csv" } }
+        ],
+        "edges": [
+            { "id": "e1", "from": "src", "to": "flt" },
+            { "id": "e2", "from": "flt", "to": "agg" },
+            { "id": "e3", "from": "agg", "to": "h5" },
+            { "id": "e4", "from": "agg", "to": "csv" }
+        ]
+    })
+}
+
+db_test!(pipelines_are_saved_run_by_id_and_exported_with_the_workspace_roles, |store| {
+    let f = folder_scenario(store).await;
+    let (s, env) = (&f.s, &f.s.env);
+    env.rbac.storage.set(Arc::new(cubeserver::rbac::storage::MemoryFileStore::default())).unwrap();
+    let public = storage_folders(env, &s.caio, &f.w1).await["public"].0.clone();
+    let (status, _, _) = send_raw(
+        env,
+        Method::PUT,
+        &format!("/cube/v1/folders/{public}/files/readings.dat"),
+        &s.caio,
+        Some(("text/plain", b"sensor|value\nA|1.5\nA|2.5\nB|4\nB|-1\n")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    // A viewer reads but does not save; an editor saves.
+    let body = json!({ "name": "Sensors", "description": "DAT to H5", "definition": readings_pipeline() });
+    let (status, _) = pipelines_call(env, &s.bia, &f.w1, Method::POST, "/pipelines", Some(body.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, created) = pipelines_call(env, &s.caio, &f.w1, Method::POST, "/pipelines", Some(body)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let id = created["id"].as_str().unwrap().to_string();
+    assert_eq!(id.as_bytes()[14], b'7', "a UUIDv7: {id}");
+    assert_eq!(created["version"], 1);
+    let (status, list) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipelines", None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(list["pipelines"][0]["name"], "Sensors");
+    // Another workspace does not see it.
+    let (status, _) = pipelines_call(env, &s.ana, &f.w2, Method::GET, &format!("/pipelines/{id}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+
+    // Validation and the component catalog.
+    let (status, v) = pipelines_call(env, &s.bia, &f.w1, Method::POST, "/pipelines/validate", Some(json!({ "definition": readings_pipeline() }))).await;
+    assert_eq!((status, v["valid"].clone()), (StatusCode::OK, json!(true)), "{v}");
+    let (_, c) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipelines/components", None).await;
+    assert!(c["components"].as_array().unwrap().len() >= 30);
+
+    // Saving needs the live version.
+    let (status, conflict) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{id}"), Some(json!({ "name": "Sensors", "expectedVersion": 7 }))).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    assert_eq!(conflict["problems"]["version"], 1);
+    let (status, saved) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{id}"), Some(json!({ "description": "DAT to H5 and CSV", "expectedVersion": 1 }))).await;
+    assert_eq!((status, saved["version"].clone()), (StatusCode::OK, json!(2)), "{saved}");
+
+    // Running and previewing take `execute`: the owner holds it, an editor does not.
+    let (status, _) = pipelines_call(env, &s.caio, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, preview) = pipelines_call(
+        env, &s.ana, &f.w1, Method::POST, "/pipelines/preview",
+        Some(json!({ "definition": readings_pipeline(), "node": "agg", "limit": 10, "params": { "minimum": "2" } })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{preview}");
+    assert_eq!(preview["rowCount"], 2);
+    assert_eq!(preview["columns"][0]["name"], "sensor");
+
+    // The published endpoint: a run by id, its status, the files it wrote.
+    let (status, started) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({ "params": { "minimum": "0" } }))).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{started}");
+    let run = started["runId"].as_str().unwrap().to_string();
+    assert_eq!(started["statusUrl"], format!("/cube/v1/pipeline-runs/{run}"));
+    let mut state = Value::Null;
+    for _ in 0..200 {
+        let (_, r) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipeline-runs/{run}"), None).await;
+        state = r;
+        if matches!(state["status"].as_str(), Some("succeeded" | "failed" | "cancelled")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(state["status"], "succeeded", "{state}");
+    assert_eq!(state["trigger"], "api");
+    assert_eq!(state["nodes"]["src"]["rows"], 4, "{state}");
+    assert_eq!(state["nodes"]["h5"]["rows"], 2);
+    assert_eq!(state["rowsWritten"], 4);
+    assert_eq!(state["outputs"].as_array().unwrap().len(), 2);
+    assert_eq!(file_names(env, &s.caio, &public).await.1, ["readings.dat", "sensors.h5"]);
+
+    // `wait: true` answers the run once it ends; a parameter it lacks is 400.
+    let (status, waited) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({ "wait": true, "params": { "minimum": "3" } }))).await;
+    assert_eq!(status, StatusCode::OK, "{waited}");
+    assert_eq!(waited["run"]["status"], "succeeded");
+    assert_eq!(waited["run"]["nodes"]["agg"]["status"], "succeeded");
+    let (status, _) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{id}/runs"), Some(json!({ "params": { "nope": 1 } }))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (_, runs) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{id}/runs"), None).await;
+    assert_eq!(runs["runs"].as_array().unwrap().len(), 2);
+    let (_, stats) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipeline-runs/stats?days=7", None).await;
+    assert_eq!(stats["total"], 2, "{stats}");
+    assert_eq!(stats["successRate"], 1.0);
+    let (status, _) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipeline-runs/{run}/cancel"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "an ended run cannot be cancelled");
+
+    // XML out, XML in: a new pipeline with the same definition.
+    let (status, xml) = pipelines_raw(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{id}/export?format=xml"), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(xml.contains("<pipeline xmlns=\"urn:cube:pipeline:1\""), "{xml}");
+    let (status, imported) = pipelines_raw(env, &s.caio, &f.w1, Method::POST, "/pipelines/import", Some(("application/xml", xml))).await;
+    assert_eq!(status, StatusCode::CREATED, "{imported}");
+    let imported: Value = serde_json::from_str(&imported).unwrap();
+    assert_ne!(imported["id"], json!(id));
+    assert_eq!(imported["definition"], saved["definition"]);
+    let (status, _) = pipelines_raw(env, &s.caio, &f.w1, Method::POST, "/pipelines/import", Some(("application/xml", "<dashboard/>".into()))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // A schedule runs as who set it; an editor cannot set one.
+    let schedule = json!({ "kind": "daily", "at": "02:00", "timezone": "America/Sao_Paulo", "enabled": true });
+    let (status, _) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{id}/schedule"), Some(schedule.clone())).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let (status, scheduled) = pipelines_call(env, &s.ana, &f.w1, Method::PUT, &format!("/pipelines/{id}/schedule"), Some(schedule)).await;
+    assert_eq!(status, StatusCode::OK, "{scheduled}");
+    assert!(scheduled["schedule"]["nextRunAt"].is_string(), "{scheduled}");
+
+    // Deleting takes its runs with it.
+    let (status, _) = pipelines_call(env, &s.caio, &f.w1, Method::DELETE, &format!("/pipelines/{id}"), None).await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipeline-runs/{run}"), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+});
+
+db_test!(custom_components_are_listed_used_and_kept_while_used_and_secrets_never_come_back, |store| {
+    let f = folder_scenario(store.clone()).await;
+    let (s, env) = (&f.s, &f.s.env);
+
+    // a component: input → filter (${minimum}) → output
+    let component = json!({
+        "name": "Positive", "kind": "component",
+        "definition": {
+            "version": 1, "mode": "batch",
+            "parameters": [{ "name": "minimum", "default": "0" }],
+            "nodes": [
+                { "id": "i", "type": "component.input", "config": { "port": "readings", "sample": "v\n1\n-2" } },
+                { "id": "f", "type": "transform.filter", "config": { "mode": "sql", "condition": "v >= ${minimum}" } },
+                { "id": "o", "type": "component.output", "config": { "port": "kept" } }
+            ],
+            "edges": [{ "from": "i", "to": "f" }, { "from": "f", "to": "o" }]
+        }
+    });
+    let (status, created) = pipelines_call(env, &s.caio, &f.w1, Method::POST, "/pipelines", Some(component)).await;
+    assert_eq!(status, StatusCode::CREATED, "{created}");
+    let cid = created["id"].as_str().unwrap().to_string();
+    // listed apart from the pipelines, with its ports and parameters
+    let (_, pipes) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipelines", None).await;
+    assert!(pipes["pipelines"].as_array().unwrap().iter().all(|p| p["id"] != json!(cid)));
+    let (_, comps) = pipelines_call(env, &s.bia, &f.w1, Method::GET, "/pipeline-components", None).await;
+    let c = &comps["components"][0];
+    assert_eq!((c["type"].clone(), c["inputs"].clone(), c["outputs"].clone()), (json!(format!("custom.{cid}")), json!(["readings"]), json!(["kept"])), "{comps}");
+    // a component is not run itself
+    let (status, _) = pipelines_call(env, &s.ana, &f.w1, Method::POST, &format!("/pipelines/{cid}/runs"), Some(json!({}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    // a pipeline that uses it, in a container, with an e-mail notification after it
+    let pipeline = json!({
+        "name": "Uses it",
+        "definition": {
+            "version": 1, "mode": "batch",
+            "nodes": [
+                { "id": "box", "type": "control.container" },
+                { "id": "src", "type": "source.inline", "config": { "text": "v\n5\n-1\n7" }, "parent": "box" },
+                { "id": "pos", "type": format!("custom.{cid}"), "config": { "params": { "minimum": "6" } }, "parent": "box" },
+                { "id": "dst", "type": "sink.connection", "config": { "connection": "default", "table": "t", "mode": "append" }, "parent": "box" },
+                { "id": "mail", "type": "notify.email", "config": { "provider": "smtp", "host": "mail.example.com", "to": "ops@example.com", "password": "hunter22-secret" } }
+            ],
+            "edges": [
+                { "from": "src", "to": "pos", "toPort": "readings" },
+                { "from": "pos", "fromPort": "kept", "to": "dst" },
+                { "from": "box", "fromPort": "done", "to": "mail", "toPort": "after" }
+            ]
+        }
+    });
+    let (status, used) = pipelines_call(env, &s.caio, &f.w1, Method::POST, "/pipelines", Some(pipeline)).await;
+    assert_eq!(status, StatusCode::CREATED, "{used}");
+    let pid = used["id"].as_str().unwrap().to_string();
+    // the password is never sent back, nor in an export
+    assert!(!used.to_string().contains("hunter22"), "{used}");
+    let (_, read) = pipelines_call(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{pid}"), None).await;
+    let mail = read["definition"]["nodes"].as_array().unwrap().iter().find(|n| n["id"] == "mail").unwrap().clone();
+    assert_eq!(mail["config"]["password"], "••••••••");
+    assert_eq!(read["definition"]["nodes"][1]["parent"], "box");
+    let (_, xml) = pipelines_raw(env, &s.bia, &f.w1, Method::GET, &format!("/pipelines/{pid}/export?format=xml"), None).await;
+    assert!(xml.contains("container=\"box\"") && !xml.contains("hunter22"), "{xml}");
+    // saved back as it was read, it keeps the password: still masked, and still there
+    let (status, saved) = pipelines_call(env, &s.caio, &f.w1, Method::PUT, &format!("/pipelines/{pid}"), Some(json!({ "definition": read["definition"] }))).await;
+    assert_eq!(status, StatusCode::OK, "{saved}");
+    let stored = cubeserver::pipelines::store::get(&store, uuid::Uuid::parse_str(&pid).unwrap()).await.unwrap().unwrap();
+    assert!(stored.definition.to_string().contains("hunter22-secret"));
+
+    // the preview of the custom node: the rows its output gives, the parameter applied
+    let (status, p) = pipelines_call(env, &s.ana, &f.w1, Method::POST, "/pipelines/preview", Some(json!({ "definition": read["definition"], "node": "pos", "port": "kept", "pipeline": pid }))).await;
+    assert_eq!(status, StatusCode::OK, "{p}");
+    assert_eq!(p["rows"], json!([[7]]), "{p}");
+
+    // a component in use is not deleted
+    let (status, refused) = pipelines_call(env, &s.caio, &f.w1, Method::DELETE, &format!("/pipelines/{cid}"), None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{refused}");
+    assert_eq!(refused["problems"]["usedBy"], json!(["Uses it"]), "{refused}");
+});

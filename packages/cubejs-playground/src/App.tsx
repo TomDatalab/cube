@@ -1,5 +1,6 @@
 /* eslint-disable no-undef,react/jsx-no-target-blank */
 import '@ant-design/compatible/assets/index.css';
+import './shadcn.css';
 import { Alert, Layout } from 'antd';
 import { Component, PropsWithChildren, useEffect } from 'react';
 import { RouteComponentProps, withRouter } from 'react-router-dom';
@@ -9,6 +10,8 @@ import { Root } from '@cube-dev/ui-kit';
 import { CubeLoader } from './atoms';
 import { AppContextConsumer, PlaygroundContext } from './components/AppContext';
 import GlobalStyles from './components/GlobalStyles';
+import { Toaster } from './components/ui/sonner';
+import { installColumnResize } from './shared/column-resize';
 import Header from './components/Header/Header';
 import { Sidebar } from './components/Sidebar/Sidebar';
 import { LivePreviewContextProvider } from './components/LivePreviewContext/LivePreviewContextProvider';
@@ -21,6 +24,8 @@ import {
 } from './events';
 import { useAppContext } from './hooks';
 import { LoginPage } from './pages/Login/LoginPage';
+import { Onboarding } from './pages/Login/Onboarding';
+import { accountsApi, takeOAuthResult, takeRememberAcrossOAuth } from './shared/accounts';
 import { QUERY_BUILDER_COLOR_TOKENS } from './QueryBuilderV2';
 import { getSession, Session } from './shared/auth';
 import { setPlaygroundKey } from './shared/helpers';
@@ -52,6 +57,10 @@ type AppState = {
   context: PlaygroundContext | null;
   // With RBAC on: the context, until the user logs in.
   loginContext: PlaygroundContext | null;
+  // Why an OAuth sign-in failed, shown on the sign-in page.
+  loginError: string | null;
+  // Signed in, but in no organization yet: join or create one first.
+  onboarding: { context: PlaygroundContext; session: Session } | null;
   showLoader: boolean;
   isAppContextSet: boolean;
 };
@@ -75,6 +84,8 @@ class App extends Component<PropsWithChildren<RouteComponentProps>, AppState> {
       fatalError: null,
       context: null,
       loginContext: null,
+      loginError: null,
+      onboarding: null,
       showLoader: false,
       isAppContextSet: false,
     };
@@ -107,11 +118,21 @@ class App extends Component<PropsWithChildren<RouteComponentProps>, AppState> {
 
     if (context.authRequired) {
       forgetSecurityContextToken();
-      const session = getSession();
+      // Back from Google, Microsoft or GitHub: a one-time ticket, or why not.
+      const oauth = takeOAuthResult();
+      let session = getSession();
+      let loginError = oauth.error;
+      if (oauth.ticket) {
+        try {
+          session = await accountsApi(context.basePath).oauthExchange(oauth.ticket, takeRememberAcrossOAuth());
+        } catch (e: any) {
+          loginError = e.message;
+        }
+      }
       if (session == null) {
-        this.setState({ loginContext: context });
+        this.setState({ loginContext: context, loginError });
       } else {
-        this.setState({ context: { ...context, cubejsToken: session.token } });
+        this.enter(context, session);
       }
     } else {
       this.setState({ context });
@@ -121,10 +142,19 @@ class App extends Component<PropsWithChildren<RouteComponentProps>, AppState> {
   onLogin(session: Session) {
     const { loginContext } = this.state;
     forgetSecurityContextToken();
-    this.setState({
-      context: { ...loginContext!, cubejsToken: session.token },
-      loginContext: null,
-    });
+    this.enter(loginContext!, session);
+  }
+
+  // Into the app, or first into the onboarding of a user with no organization.
+  enter(context: PlaygroundContext, session: Session) {
+    if (session.user.needsOrganization) {
+      this.setState({ onboarding: { context, session }, loginContext: null });
+    } else {
+      this.setState({
+        context: { ...context, cubejsToken: session.token },
+        loginContext: null,
+      });
+    }
   }
 
   componentDidCatch(error, info) {
@@ -137,8 +167,18 @@ class App extends Component<PropsWithChildren<RouteComponentProps>, AppState> {
   render() {
     const { location, children } = this.props;
     const {
-      context, loginContext, fatalError, isAppContextSet, showLoader,
+      context, loginContext, loginError, onboarding, fatalError, isAppContextSet, showLoader,
     } = this.state;
+
+    if (onboarding != null) {
+      return (
+        <>
+          <GlobalStyles />
+          <ThemeStyles />
+          <Onboarding basePath={onboarding.context.basePath} session={onboarding.session} />
+        </>
+      );
+    }
 
     if (loginContext != null) {
       return (
@@ -147,6 +187,7 @@ class App extends Component<PropsWithChildren<RouteComponentProps>, AppState> {
           <ThemeStyles />
           <LoginPage
             basePath={loginContext.basePath}
+            initialError={loginError}
             onLogin={(session) => this.onLogin(session)}
           />
         </>
@@ -198,9 +239,22 @@ class App extends Component<PropsWithChildren<RouteComponentProps>, AppState> {
             </StyledLayoutContent>
           </Main>
         </Root>
+        {/*
+          shadcn/ui notifications (`toast`), in place of antd's `message`.
+          Outside Root: Root is a two-column grid (sidebar, main), and the
+          Toaster's <section> would take a column.
+        */}
+        <Toaster richColors closeButton position="top-center" />
+        <ColumnResize />
       </LivePreviewContextProvider>
     );
   }
+}
+
+// Every table's columns resize by hand (src/shared/column-resize.ts).
+function ColumnResize() {
+  useEffect(() => installColumnResize(document.body), []);
+  return null;
 }
 
 type ContextSetterProps = {

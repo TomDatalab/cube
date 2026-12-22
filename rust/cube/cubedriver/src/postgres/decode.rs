@@ -72,7 +72,7 @@ fn text(raw: &[u8]) -> Result<Value, BoxError> {
     Ok(Value::String(pt::text_from_sql(raw)?.to_string()))
 }
 
-fn float(v: f64) -> Value {
+pub(crate) fn float(v: f64) -> Value {
     serde_json::Number::from_f64(v)
         .map(Value::Number)
         .unwrap_or(Value::Null)

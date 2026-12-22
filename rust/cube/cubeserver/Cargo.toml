@@ -12,9 +12,14 @@ path = "src/main.rs"
 [features]
 default = ["all-drivers"]
 # Every CUBEJS_DB_TYPE (cubedriver's default feature set).
-all-drivers = ["cubedriver/default"]
+all-drivers = ["cubedriver/default", "federation"]
+# One federated data source per organization (DataFusion over its
+# connections); without it a `federated` data source fails to build.
+federation = ["cubedriver/federation"]
 
 [dependencies]
+# The SQL runner of the connections parses and rewrites statements with it.
+sqlparser = { version = "0.62", features = ["visitor"] }
 argon2 = { version = "0.5", features = ["std"] }
 aes-gcm = "0.11"
 async-trait = "0.1.36"
@@ -36,18 +41,35 @@ axum = { version = "0.7.9", features = ["default", "json", "query", "ws"] }
 serde = { version = "1.0.217", features = ["derive"] }
 serde_json = "1.0.127"
 serde_yaml = "0.9"
+sha2 = "0.10"
 thiserror = "1"
 futures = "0.3"
+libc = "0.2"
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
 tower-http = { version = "0.6", features = ["cors", "fs", "limit", "request-id", "trace"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
-uuid = { version = "1", features = ["v4", "serde"] }
+uuid = { version = "1", features = ["v4", "v7", "serde"] }
+# Data pipelines: DuckDB runs them; HDF5, XML, Kafka and WebSocket in Rust.
+duckdb = { version = "1.10505", features = ["bundled"] }
+hdf5-reader = "0.13"
+chrono-tz = "0.8.2"
+hdf5-writer = "0.13"
+xmlparser = "0.13"
+rskafka = { version = "0.6", default-features = false, features = ["transport-tls"] }
+tokio-tungstenite = { version = "0.29", features = ["rustls-tls-webpki-roots"] }
 tokio-postgres = { version = "0.7", features = ["with-uuid-1", "with-chrono-0_4", "with-serde_json-1"] }
 deadpool-postgres = "0.14"
 chrono = "0.4"
+bytes = "1"
+http-body-util = "0.1"
+# The STORAGE's object store (an embedded Apache Ozone) through the S3 API.
+aws-sdk-s3 = { version = "1", default-features = false, features = ["default-https-client", "rt-tokio", "behavior-version-latest"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+# The SMTP client of the sign-up and password-reset codes (rbac::accounts::mailer).
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "logging", "tls12"] }
+webpki-roots = "1"
 
 [dev-dependencies]
 http-body-util = "0.1"

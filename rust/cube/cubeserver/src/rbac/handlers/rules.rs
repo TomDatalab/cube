@@ -1,14 +1,22 @@
 //! Rules: `/v1/rules` and `/v1/workspaces/{id}/rules`.
 //!
 //! A rule is a named role in one workspace: a description, a type (any
-//! label, e.g. `finance`) and what it grants, either a built-in role
-//! (`role`: `owner`, `editor` or `viewer`) or one its organization defines
-//! (`roleId`, see [`super::roles`]). In SpiceDB a built-in role is
-//! `workspace#<role>_rule@rule`; an organization's is `workspace#rule@rule`
-//! plus `rule#role@role`. Its members (`rule#member@user`) hold those
+//! label, e.g. `finance`) and what it grants, one of its organization's roles
+//! (`roleId`, see [`super::roles`]). `role` (`owner`, `editor` or `viewer`)
+//! names the organization's default role with that key, whatever its name.
+//! In SpiceDB a rule is `workspace#rule@rule` plus `rule#role@role`; a row
+//! not yet moved off a built-in role (`workspace#<role>_rule@rule`) is still
+//! read and removed, never written. Its members (`rule#member@user`) hold those
 //! permissions in the workspace and see its organization through
-//! `organization#rule@rule`. Managing a rule, or its members, takes `manage`
+//! `organization#rule@rule`, as do the members of its groups
+//! (`rule#group@group`, see [`super::groups`]). Managing a rule, or its members, takes `manage`
 //! on its workspace; moving it to another workspace takes `manage` on both.
+//!
+//! A rule with a `folderId` is scoped to that folder of its workspace (see
+//! [`super::folders`]): `folder#rule@rule` and `workspace#folder_rule@rule`
+//! instead of `workspace#rule@rule`, so its role applies in the folder and
+//! its members only see the workspace. Managing it takes `manage` on the
+//! folder; it is visible only to those who read the folder.
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, State};
@@ -18,14 +26,14 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
+use super::folders::{folder_in, folder_ref, visible_folder};
 use super::organizations::{organization_ref, user_ref};
 use super::roles::{builtin_permissions, role_ref};
 use super::workspaces::{visible_workspace, workspace_ref, ROLES};
 use super::{body, caller, existing_user, resource_id, store_error, SearchParams};
 use crate::app::AppState;
 use crate::error::ApiError;
-use crate::rbac::identity::validate_user_id;
-use crate::rbac::store::{Rule, RuleListing, RuleRole, Workspace};
+use crate::rbac::store::{Folder, Rule, RuleListing, RuleRole, RuleRoleRow, Workspace};
 use crate::rbac::{authz_error, ObjectRef, Rbac, Relationship, RelationshipFilter, Update};
 use crate::services::RequestContext;
 
@@ -41,6 +49,7 @@ pub struct NewRule {
     r#type: String,
     role: Option<String>,
     role_id: Option<String>,
+    folder_id: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -51,6 +60,9 @@ pub struct RulePatch {
     role: Option<String>,
     role_id: Option<String>,
     workspace_id: Option<String>,
+    /// Absent: kept; `null`: the whole workspace; an id: that folder.
+    #[serde(default, deserialize_with = "super::present")]
+    folder_id: Option<Option<String>>,
 }
 
 #[derive(Deserialize)]
@@ -64,7 +76,8 @@ pub(crate) fn rule_ref(id: Uuid) -> ObjectRef {
     ObjectRef::new("rule", id.to_string())
 }
 
-/// The workspace relation that gives a rule a built-in role.
+/// The workspace relation that gave a rule not yet migrated its built-in
+/// role.
 fn builtin_relation(role: &str) -> &'static str {
     match role {
         "owner" => "owner_rule",
@@ -73,8 +86,15 @@ fn builtin_relation(role: &str) -> &'static str {
     }
 }
 
-/// Every relationship that places `rule` in `ws` with `role`.
-fn placement(rule: Uuid, ws: &Workspace, role: RuleRole<'_>) -> Vec<Relationship> {
+/// Every relationship that places `rule` in `ws` with `role`: in the whole
+/// workspace, or only in `folder` (a folder of `ws`). A rule on a built-in
+/// role is never scoped to a folder.
+fn placement(
+    rule: Uuid,
+    ws: &Workspace,
+    role: RuleRole<'_>,
+    folder: Option<Uuid>,
+) -> Vec<Relationship> {
     let mut rels = vec![Relationship {
         resource: organization_ref(ws.organization_id),
         relation: "rule",
@@ -87,11 +107,25 @@ fn placement(rule: Uuid, ws: &Workspace, role: RuleRole<'_>) -> Vec<Relationship
             subject: rule_ref(rule),
         }),
         RuleRole::Custom(role) => {
-            rels.push(Relationship {
-                resource: workspace_ref(ws.id),
-                relation: "rule",
-                subject: rule_ref(rule),
-            });
+            match folder {
+                Some(folder) => {
+                    rels.push(Relationship {
+                        resource: folder_ref(folder),
+                        relation: "rule",
+                        subject: rule_ref(rule),
+                    });
+                    rels.push(Relationship {
+                        resource: workspace_ref(ws.id),
+                        relation: "folder_rule",
+                        subject: rule_ref(rule),
+                    });
+                }
+                None => rels.push(Relationship {
+                    resource: workspace_ref(ws.id),
+                    relation: "rule",
+                    subject: rule_ref(rule),
+                }),
+            }
             rels.push(Relationship {
                 resource: rule_ref(rule),
                 relation: "role",
@@ -100,6 +134,18 @@ fn placement(rule: Uuid, ws: &Workspace, role: RuleRole<'_>) -> Vec<Relationship
         }
     }
     rels
+}
+
+/// The folder a request names for a rule of `ws`: one of its folders on
+/// which the caller has `manage` (404 when they cannot read it, 403
+/// without `manage`, 400 for a folder of another workspace).
+async fn rule_folder(
+    rbac: &Rbac,
+    id: &str,
+    ws: &Workspace,
+    user: &str,
+) -> Result<Folder, ApiError> {
+    folder_in(rbac, id, "folderId", ws.id, "manage", user).await
 }
 
 fn membership(rule: Uuid, user: &str) -> Relationship {
@@ -148,8 +194,19 @@ fn builtin_role(text: &str) -> Result<&'static str, ApiError> {
         .ok_or_else(|| ApiError::bad_request("The role must be owner, editor or viewer"))
 }
 
+/// The default role of `organization` with `key`: 400 when it was deleted.
+async fn default_role(rbac: &Rbac, organization: Uuid, key: &str) -> Result<Uuid, ApiError> {
+    rbac.store
+        .default_role(organization, key)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?
+        .map(|r| r.id)
+        .ok_or_else(|| ApiError::bad_request(format!("This organization has no {key} role")))
+}
+
 /// The role a request names (`role` or `roleId`, not both), `None` when it
-/// names none. A `roleId` must be a role of `organization`.
+/// names none. A `roleId` must be a role of `organization`; a `role` names
+/// its default role with that key.
 async fn requested_role(
     rbac: &Rbac,
     role: Option<&str>,
@@ -158,7 +215,12 @@ async fn requested_role(
 ) -> Result<Option<RuleRole<'static>>, ApiError> {
     match (role, role_id) {
         (Some(_), Some(_)) => Err(ApiError::bad_request("Give role or roleId, not both")),
-        (Some(r), None) => Ok(Some(RuleRole::Builtin(builtin_role(r)?))),
+        (Some(r), None) => {
+            let key = builtin_role(r)?;
+            Ok(Some(RuleRole::Custom(
+                default_role(rbac, organization, key).await?,
+            )))
+        }
         (None, Some(id)) => {
             let id: Uuid = id
                 .parse()
@@ -188,24 +250,33 @@ fn optional_uuid(id: Option<&str>, name: &str) -> Result<Option<Uuid>, ApiError>
     .transpose()
 }
 
-fn view(listing: &RuleListing) -> Value {
+pub(crate) fn rule_view(listing: &RuleListing) -> Value {
     let rule = &listing.rule;
-    let (role_name, permissions): (String, Vec<String>) = match (&rule.role, &listing.custom_role) {
-        (Some(r), _) => (
-            r.clone(),
-            builtin_permissions(r)
-                .iter()
-                .map(|p| p.to_string())
-                .collect(),
-        ),
-        (None, Some((name, perms))) => (name.clone(), perms.clone()),
-        (None, None) => (String::new(), vec![]),
-    };
+    let (key, role_name, permissions): (Option<String>, String, Vec<String>) =
+        match (&listing.role, &rule.role) {
+            (Some(role), _) => (
+                role.builtin.clone(),
+                role.name.clone(),
+                role.permissions.clone(),
+            ),
+            // Not yet migrated: the built-in role's fixed permissions.
+            (None, Some(r)) => (
+                Some(r.clone()),
+                r.clone(),
+                builtin_permissions(r)
+                    .iter()
+                    .map(|p| p.to_string())
+                    .collect(),
+            ),
+            (None, None) => (None, String::new(), vec![]),
+        };
     json!({
         "id": rule.id,
+        "folderId": rule.folder_id,
+        "folderName": listing.folder_name,
         "description": rule.description,
         "type": rule.r#type,
-        "role": rule.role,
+        "role": key,
         "roleId": rule.role_id,
         "roleName": role_name,
         "permissions": permissions,
@@ -218,20 +289,29 @@ fn view(listing: &RuleListing) -> Value {
     })
 }
 
-/// `rule` with the names of its workspace, organization and custom role.
-async fn listing(rbac: &Rbac, rule: Rule, ws: &Workspace) -> Result<RuleListing, ApiError> {
+/// `rule` with the names of its workspace, organization and role.
+pub(crate) async fn rule_listing(rbac: &Rbac, rule: Rule, ws: &Workspace) -> Result<RuleListing, ApiError> {
     let org = rbac
         .store
         .organization(ws.organization_id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
-    let custom_role = match rule.role_id {
+    let role = match rule.role_id {
         Some(id) => rbac
             .store
             .role(id)
             .await
             .map_err(|e| store_error(e, "Conflict"))?
-            .map(|r| (r.name, r.permissions)),
+            .map(RuleRoleRow::from),
+        None => None,
+    };
+    let folder_name = match rule.folder_id {
+        Some(id) => rbac
+            .store
+            .folder(id)
+            .await
+            .map_err(|e| store_error(e, "Conflict"))?
+            .map(|f| f.name),
         None => None,
     };
     Ok(RuleListing {
@@ -239,17 +319,37 @@ async fn listing(rbac: &Rbac, rule: Rule, ws: &Workspace) -> Result<RuleListing,
         workspace_name: ws.name.clone(),
         organization_id: ws.organization_id,
         organization_name: org.map(|o| o.name).unwrap_or_default(),
-        custom_role,
+        role,
+        folder_name,
     })
+}
+
+/// The ids of the folders `user` reads: the folder rules they may see.
+/// Storage folders are read through `read_files`.
+pub(crate) async fn readable_folders(rbac: &Rbac, user: &str) -> Result<Vec<Uuid>, ApiError> {
+    let (objects, files) = futures::try_join!(
+        rbac.authz.lookup_resources("folder", "read", user),
+        rbac.authz.lookup_resources("folder", "read_files", user),
+    )
+    .map_err(authz_error)?;
+    let mut ids: Vec<Uuid> = objects
+        .iter()
+        .chain(files.iter())
+        .filter_map(|id| id.parse().ok())
+        .collect();
+    ids.sort();
+    ids.dedup();
+    Ok(ids)
 }
 
 /// The rule in the path and its workspace, after `permission` is checked on
 /// the workspace (404 when the caller cannot view it, 403 when they lack
-/// `permission`).
-async fn visible_rule(
+/// `permission`). For a rule scoped to a folder, the folder is checked
+/// instead: `read` for `view` (404 without it), `permission` otherwise.
+pub(crate) async fn visible_rule(
     rbac: &Rbac,
     id: &str,
-    permission: &str,
+    permission: &'static str,
     user: &str,
 ) -> Result<(Rule, Workspace), ApiError> {
     let id = resource_id(id, "rule")?;
@@ -259,19 +359,35 @@ async fn visible_rule(
         .await
         .map_err(|e| store_error(e, "Conflict"))?
         .ok_or_else(not_found)?;
-    let ws = visible_workspace(rbac, &rule.workspace_id.to_string(), permission, user)
+    let hide = |e: ApiError| {
+        if e.status == StatusCode::NOT_FOUND {
+            not_found()
+        } else {
+            e
+        }
+    };
+    let Some(folder) = rule.folder_id else {
+        let ws = visible_workspace(rbac, &rule.workspace_id.to_string(), permission, user)
+            .await
+            .map_err(hide)?;
+        return Ok((rule, ws));
+    };
+    let ws = visible_workspace(rbac, &rule.workspace_id.to_string(), "view", user)
         .await
-        .map_err(|e| {
-            if e.status == StatusCode::NOT_FOUND {
-                not_found()
-            } else {
-                e
-            }
-        })?;
+        .map_err(hide)?;
+    let permission = if permission == "view" {
+        "read"
+    } else {
+        permission
+    };
+    visible_folder(rbac, folder, permission, user)
+        .await
+        .map_err(hide)?;
     Ok((rule, ws))
 }
 
-/// `{description, type, role | roleId}` → 201: `manage` on the workspace.
+/// `{description, type, role | roleId, folderId?}` → 201: `manage` on the
+/// workspace, or on the folder with `folderId`.
 pub async fn create(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -279,8 +395,15 @@ pub async fn create(
     request: Result<Json<NewRule>, JsonRejection>,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
-    let ws = visible_workspace(rbac, &ws, "manage", user).await?;
     let request = body(request)?;
+    let (ws, folder) = match &request.folder_id {
+        Some(folder) => {
+            let ws = visible_workspace(rbac, &ws, "view", user).await?;
+            let folder = rule_folder(rbac, folder, &ws, user).await?;
+            (ws, Some(folder.id))
+        }
+        None => (visible_workspace(rbac, &ws, "manage", user).await?, None),
+    };
     let text = description(&request.description)?;
     let r#type = rule_type(&request.r#type)?;
     let role = requested_role(
@@ -298,17 +421,17 @@ pub async fn create(
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     let rule = tx
-        .create_rule(ws.id, &text, &r#type, role, user)
+        .create_rule(ws.id, &text, &r#type, role, folder, super::actor(&ctx)?)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     rbac.authz
-        .touch(&placement(rule.id, &ws, role))
+        .touch(&placement(rule.id, &ws, role, folder))
         .await
         // Dropping `tx` rolls the row back.
         .map_err(authz_error)?;
     tx.commit().await.map_err(|e| store_error(e, "Conflict"))?;
-    let listing = listing(rbac, rule, &ws).await?;
-    Ok((StatusCode::CREATED, Json(view(&listing))))
+    let listing = rule_listing(rbac, rule, &ws).await?;
+    Ok((StatusCode::CREATED, Json(rule_view(&listing))))
 }
 
 /// `?q&organizationId&workspaceId&limit&offset` → `{rules: [...], total}`:
@@ -324,8 +447,8 @@ pub(crate) async fn list_all(
     let search = params.search()?;
     let organization = optional_uuid(filter.organization_id.as_deref(), "organizationId")?;
     let workspace = optional_uuid(filter.workspace_id.as_deref(), "workspaceId")?;
-    let visible = if ctx.platform_admin {
-        None
+    let (visible, folders) = if ctx.platform_admin {
+        (None, None)
     } else {
         let ids: Vec<Uuid> = rbac
             .authz
@@ -335,18 +458,25 @@ pub(crate) async fn list_all(
             .iter()
             .filter_map(|id| id.parse().ok())
             .collect();
-        Some(ids)
+        (Some(ids), Some(readable_folders(rbac, user).await?))
     };
     let page = rbac
         .store
-        .search_rules(visible.as_deref(), organization, workspace, &search)
+        .search_rules(
+            visible.as_deref(),
+            folders.as_deref(),
+            organization,
+            workspace,
+            &search,
+        )
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
-    let rules: Vec<Value> = page.items.iter().map(view).collect();
+    let rules: Vec<Value> = page.items.iter().map(rule_view).collect();
     Ok(Json(json!({ "rules": rules, "total": page.total })))
 }
 
-/// → `{rules: [...]}`: those of the workspace, `view`.
+/// → `{rules: [...]}`: those of the workspace, `view`; a rule scoped to a
+/// folder only for those who read the folder.
 pub async fn of_workspace(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -354,14 +484,18 @@ pub async fn of_workspace(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let ws = visible_workspace(rbac, &ws, "view", user).await?;
-    let rules = rbac
+    let mut rules = rbac
         .store
         .rules_of_workspace(ws.id)
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
+    if rules.iter().any(|r| r.folder_id.is_some()) {
+        let folders = readable_folders(rbac, user).await?;
+        rules.retain(|r| r.folder_id.is_none_or(|f| folders.contains(&f)));
+    }
     let mut out = Vec::with_capacity(rules.len());
     for rule in rules {
-        out.push(view(&listing(rbac, rule, &ws).await?));
+        out.push(rule_view(&rule_listing(rbac, rule, &ws).await?));
     }
     Ok(Json(json!({ "rules": out })))
 }
@@ -374,13 +508,18 @@ pub async fn get(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let (rule, ws) = visible_rule(rbac, &id, "view", user).await?;
-    Ok(Json(view(&listing(rbac, rule, &ws).await?)))
+    Ok(Json(rule_view(&rule_listing(rbac, rule, &ws).await?)))
 }
 
-/// `{description?, type?, role? | roleId?, workspaceId?}`: `manage` on the
-/// workspace, and on the new one when `workspaceId` moves the rule. Its
-/// members come along. A rule with an organization's role moves to another
-/// organization only with a role of that one.
+/// `{description?, type?, role? | roleId?, workspaceId?, folderId?}`:
+/// `manage` on the workspace (on the folder for a rule scoped to one), and
+/// on the new one when `workspaceId` moves the rule. `folderId` scopes it to
+/// a folder (`manage` there) or, `null`, to the whole workspace (`manage`
+/// on it); a rule scoped to a folder moves to another workspace only with
+/// a `folderId` (or `null`) there. Its members come along. A rule with a
+/// default role moves to another organization's default role with the same
+/// key; one with another role moves only with a role of the new
+/// organization.
 pub async fn update(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -404,6 +543,33 @@ pub async fn update(
         }
         _ => from.clone(),
     };
+    let folder = match &patch.folder_id {
+        None if to.id != from.id && rule.folder_id.is_some() => {
+            return Err(ApiError::bad_request(
+                "Give the rule a folderId of the new workspace, or null for all of it",
+            ))
+        }
+        None => rule.folder_id,
+        Some(None) => None,
+        Some(Some(id))
+            if to.id == from.id && rule.folder_id.is_some_and(|f| f.to_string() == *id) =>
+        {
+            rule.folder_id
+        }
+        Some(Some(id)) => Some(rule_folder(rbac, id, &to, user).await?.id),
+    };
+    // Out of its folder, the rule applies to the whole workspace.
+    if folder.is_none() && rule.folder_id.is_some() && to.id == from.id {
+        rbac.require(&workspace_ref(to.id), "manage", user).await?;
+    }
+    // A group belongs to the rule's organization: it does not move along.
+    if to.organization_id != from.organization_id
+        && !super::groups::groups_of_rule(rbac, rule.id).await?.is_empty()
+    {
+        return Err(ApiError::bad_request(
+            "Take the rule's groups out of it before moving it to another organization",
+        ));
+    }
     let current = rule.role_ref();
     let role = match requested_role(
         rbac,
@@ -414,24 +580,14 @@ pub async fn update(
     .await?
     {
         Some(role) => role,
-        None if matches!(current, RuleRole::Custom(_))
-            && to.organization_id != from.organization_id =>
-        {
-            return Err(ApiError::bad_request(
-                "The rule's role belongs to its organization: give a role of the new one",
-            ));
-        }
-        None => match current {
-            RuleRole::Builtin(r) => RuleRole::Builtin(builtin_role(r)?),
-            RuleRole::Custom(id) => RuleRole::Custom(id),
-        },
+        None => kept_role(rbac, current, &from, &to).await?,
     };
 
     // Only what changes, as one atomic write: SpiceDB refuses the same
     // relationship twice in a request, and the rule never grants in two
     // places.
-    let old = placement(rule.id, &from, current);
-    let new = placement(rule.id, &to, role);
+    let old = placement(rule.id, &from, current, rule.folder_id);
+    let new = placement(rule.id, &to, role, folder);
     let mut updates: Vec<Update> = old
         .iter()
         .filter(|r| !new.contains(r))
@@ -451,7 +607,7 @@ pub async fn update(
         .await
         .map_err(|e| store_error(e, "Conflict"))?;
     let updated = tx
-        .update_rule(rule.id, to.id, &text, &r#type, role)
+        .update_rule(rule.id, to.id, &text, &r#type, role, folder)
         .await
         .map_err(|e| store_error(e, "Conflict"))?
         .ok_or_else(not_found)?;
@@ -461,7 +617,44 @@ pub async fn update(
         // Dropping `tx` rolls the row back.
         .map_err(authz_error)?;
     tx.commit().await.map_err(|e| store_error(e, "Conflict"))?;
-    Ok(Json(view(&listing(rbac, updated, &to).await?)))
+    Ok(Json(rule_view(&rule_listing(rbac, updated, &to).await?)))
+}
+
+/// The role a rule keeps when an update names none, in `to`'s organization:
+/// its own, or there the default role with its key. A rule not yet moved
+/// off a built-in role moves to its default role now.
+async fn kept_role(
+    rbac: &Rbac,
+    current: RuleRole<'_>,
+    from: &Workspace,
+    to: &Workspace,
+) -> Result<RuleRole<'static>, ApiError> {
+    let id = match current {
+        RuleRole::Builtin(r) => {
+            let key = builtin_role(r)?;
+            return Ok(RuleRole::Custom(
+                default_role(rbac, to.organization_id, key).await?,
+            ));
+        }
+        RuleRole::Custom(id) if to.organization_id == from.organization_id => {
+            return Ok(RuleRole::Custom(id))
+        }
+        RuleRole::Custom(id) => id,
+    };
+    let key = rbac
+        .store
+        .role(id)
+        .await
+        .map_err(|e| store_error(e, "Conflict"))?
+        .and_then(|r| r.builtin);
+    match key {
+        Some(key) => Ok(RuleRole::Custom(
+            default_role(rbac, to.organization_id, &key).await?,
+        )),
+        None => Err(ApiError::bad_request(
+            "The rule's role belongs to its organization: give a role of the new one",
+        )),
+    }
 }
 
 /// `manage` on the workspace. The row goes only after SpiceDB forgot the
@@ -491,7 +684,7 @@ pub async fn delete(
 /// role.
 pub(crate) async fn forget(rbac: &Rbac, rule: &Rule, ws: &Workspace) -> Result<(), ApiError> {
     rbac.authz
-        .delete(&placement(rule.id, ws, rule.role_ref()))
+        .delete(&placement(rule.id, ws, rule.role_ref(), rule.folder_id))
         .await
         .map_err(authz_error)?;
     rbac.authz
@@ -525,7 +718,8 @@ async fn read_members(rbac: &Rbac, rule: Uuid) -> Result<Vec<String>, ApiError> 
     Ok(members)
 }
 
-/// → `{members: [{user}]}`: `view` on the workspace.
+/// → `{members: [{user, username}]}`, `user` the UUID: `view` on the
+/// workspace.
 pub async fn members(
     State(state): State<AppState>,
     Extension(ctx): Extension<RequestContext>,
@@ -533,10 +727,11 @@ pub async fn members(
 ) -> Result<Json<Value>, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let (rule, _) = visible_rule(rbac, &id, "view", user).await?;
-    let members: Vec<Value> = read_members(rbac, rule.id)
-        .await?
+    let members = read_members(rbac, rule.id).await?;
+    let names = super::workspaces::usernames(rbac, &members).await?;
+    let members: Vec<Value> = members
         .into_iter()
-        .map(|user| json!({ "user": user }))
+        .map(|user| json!({ "username": names.get(&user), "user": user }))
         .collect();
     Ok(Json(json!({ "members": members })))
 }
@@ -554,7 +749,9 @@ pub async fn add_member(
         .touch(&[membership(rule.id, &member.id)])
         .await
         .map_err(authz_error)?;
-    Ok(Json(json!({ "user": member.id })))
+    Ok(Json(
+        json!({ "user": member.id, "username": member.username }),
+    ))
 }
 
 /// `manage` on the workspace: the user leaves the rule.
@@ -565,7 +762,8 @@ pub async fn remove_member(
 ) -> Result<StatusCode, ApiError> {
     let (rbac, user) = caller(&state, &ctx)?;
     let (rule, _) = visible_rule(rbac, &id, "manage", user).await?;
-    validate_user_id(&member)?;
+    let member =
+        super::member_subject(rbac, &member, "rule", rule.id.to_string(), &["member"]).await?;
     rbac.authz
         .delete(&[membership(rule.id, &member)])
         .await

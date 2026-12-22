@@ -634,6 +634,18 @@ async fn a_taken_or_malformed_name_is_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let (status, body) = post_json(
+        router(),
+        "/playground/data-sources",
+        json!({ "name": "acme__federado", "variables": variables }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        body["error"],
+        "O nome acme__federado é reservado para a conexão federada"
+    );
 }
 
 #[tokio::test]

@@ -1,7 +1,9 @@
-import { LogoutOutlined, RightOutlined } from '@ant-design/icons';
+import { LogoutOutlined, RightOutlined, SettingOutlined } from '@ant-design/icons';
+import { Link } from 'react-router-dom';
 import styled from 'styled-components';
 
 import { usePlaygroundContext, useRbac } from '../../hooks';
+import { SETTINGS_PATH } from '../../pages/Admin/sections';
 import { logout } from '../../shared/auth';
 import { pageTrail } from '../Sidebar/Sidebar';
 import { ThemeSwitcher } from '../ThemeSwitcher';
@@ -74,13 +76,44 @@ const IconButton = styled.button`
   }
 `;
 
+// The gear: Settings (the API for everyone; users, organizations,
+// workspaces... for platform admins). Turns while hovered, and stays lit on
+// the Settings pages.
+const Gear = styled(Link)<{ $active: boolean }>`
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  color: ${(props) => (props.$active ? 'var(--pg-accent)' : 'var(--pg-muted)')};
+  background: ${(props) => (props.$active ? 'var(--pg-accent-soft, transparent)' : 'none')};
+  font-size: 16px;
+
+  .anticon {
+    transition: transform 0.4s ease;
+  }
+
+  &:hover {
+    color: var(--pg-text);
+  }
+
+  &:hover .anticon {
+    transform: rotate(90deg);
+  }
+
+  &:focus-visible {
+    outline: 2px solid var(--pg-accent);
+    outline-offset: 2px;
+  }
+`;
+
 type Props = {
   pathname: string;
 };
 
 export default function Header({ pathname }: Props) {
   // With RBAC on, who logged in and which workspace the data comes from.
-  const { session, isAdmin } = useRbac();
+  const { enabled, session, isAdmin } = useRbac();
   const { basePath = '' } = usePlaygroundContext();
   // Admin > Users for a page inside a group
   const trail = pageTrail(pathname);
@@ -104,11 +137,22 @@ export default function Header({ pathname }: Props) {
 
       <Actions>
         {session ? <WorkspaceSelector basePath={basePath} isAdmin={isAdmin} /> : null}
+        {session || !enabled ? (
+          <Gear
+            to={SETTINGS_PATH}
+            aria-label="Settings"
+            title="Settings"
+            data-testid="settings-gear"
+            $active={pathname === SETTINGS_PATH || pathname.startsWith(`${SETTINGS_PATH}/`)}
+          >
+            <SettingOutlined />
+          </Gear>
+        ) : null}
         <ThemeSwitcher />
         {session ? (
           <>
-            <User>{session.user.name || session.user.id}</User>
-            <IconButton type="button" aria-label="Sair" title="Sair" onClick={logOut}>
+            <User>{session.user.name || session.user.username || session.user.id}</User>
+            <IconButton type="button" aria-label="Sign out" title="Sign out" onClick={logOut}>
               <LogoutOutlined />
             </IconButton>
           </>

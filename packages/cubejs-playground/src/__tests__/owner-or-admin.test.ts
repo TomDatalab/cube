@@ -17,7 +17,7 @@ import { OwnerOrAdmin } from '../components/AdminOnly/OwnerOrAdmin';
 const session = (platformAdmin: boolean, owned: { id: string; slug: string; name: string }[]) => ({
   token: 't',
   expiresAt: '',
-  user: { id: 'u', name: null, platformAdmin, ownedOrganizations: owned },
+  user: { id: 'u', username: 'u', name: null, platformAdmin, ownedOrganizations: owned },
 });
 const ORG = [{ id: 'o1', slug: 'a', name: 'A' }];
 const ON = { authRequired: true };
@@ -29,7 +29,7 @@ describe('OwnerOrAdmin', () => {
   function render() {
     act(() => root.render(createElement(MemoryRouter, { initialEntries: ['/schema'] }, [
       createElement(Route, { key: 's', path: '/schema', render: () => createElement(OwnerOrAdmin, null, 'model page') }),
-      createElement(Route, { key: 'b', path: '/build', render: () => 'builder' }),
+      createElement(Route, { key: 'b', path: '/explorer/playground', render: () => 'builder' }),
     ])));
     return host.textContent;
   }

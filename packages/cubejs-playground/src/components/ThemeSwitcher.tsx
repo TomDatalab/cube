@@ -1,4 +1,4 @@
-import { BulbFilled, BulbOutlined, CheckOutlined, DesktopOutlined } from '@ant-design/icons';
+import { BulbFilled, BulbOutlined, CheckOutlined, CodeOutlined, DesktopOutlined } from '@ant-design/icons';
 import { Dropdown, Menu } from 'antd';
 import styled from 'styled-components';
 
@@ -32,6 +32,8 @@ const OPTIONS: { value: ThemePreference; label: string; icon: JSX.Element }[] = 
   { value: 'system', label: 'System', icon: <DesktopOutlined /> },
   { value: 'light', label: 'Light', icon: <BulbOutlined /> },
   { value: 'dark', label: 'Dark', icon: <BulbFilled /> },
+  // Cobalt2's (VS Code) cobalt palette over the dark theme
+  { value: 'developer', label: 'Developer', icon: <CodeOutlined /> },
 ];
 
 // Independent of the app context, so it also works on the login page. The
