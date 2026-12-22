@@ -64,6 +64,8 @@ const FOLDERS_OPENED: usize = 50;
 const FOLDER_ENTRIES: usize = 200;
 /// Pages read for one listing at most.
 const MAX_PAGES: usize = 20;
+/// The pages a filtered listing reads at most: 100 million blobs.
+const MAX_MATCH_PAGES: usize = 20_000;
 /// Bytes one request of a download reads.
 pub const DOWNLOAD_CHUNK: u64 = 32 * 1024 * 1024;
 
@@ -369,11 +371,37 @@ impl AzureStorageDriver {
     /// The files whose path starts with `prefix`, at every level (a flat
     /// listing), `max` at most.
     pub async fn blobs_under(&self, container: &str, prefix: &str, max: usize) -> Result<Vec<crate::azure_sql::Blob>> {
-        let size = max.min(5000).to_string();
+        let pages = MAX_PAGES.max(max.div_ceil(5000) * 2);
+        self.list_blobs(container, prefix, max, pages, max.clamp(1, 5000), |_| true).await
+    }
+
+    /// The blobs under `prefix` whose path `keep` accepts, `max` of them at most: the listing goes
+    /// on past the blobs it leaves out (a container may hold millions of other files before the
+    /// first one kept), up to [`MAX_MATCH_PAGES`] pages of 5,000.
+    pub async fn blobs_matching(
+        &self,
+        container: &str,
+        prefix: &str,
+        max: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<Vec<crate::azure_sql::Blob>> {
+        // Full pages: most of what comes back may be left out.
+        self.list_blobs(container, prefix, max, MAX_MATCH_PAGES, 5000, keep).await
+    }
+
+    async fn list_blobs(
+        &self,
+        container: &str,
+        prefix: &str,
+        max: usize,
+        pages: usize,
+        page_size: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<Vec<crate::azure_sql::Blob>> {
+        let size = page_size.to_string();
         let mut out = Vec::new();
         let mut marker: Option<String> = None;
         // Pages of 5,000 at most (Azure's limit), and some may come short.
-        let pages = MAX_PAGES.max(max.div_ceil(5000) * 2);
         for _ in 0..pages {
             let mut query = vec![("restype", "container"), ("comp", "list"), ("maxresults", size.as_str())];
             if !prefix.is_empty() {
@@ -384,8 +412,12 @@ impl AzureStorageDriver {
             }
             let body = self.get(Service::Blob, &[container], &query).await?;
             out.extend(elements(&body, "Blob").iter().filter_map(|e| {
+                let path = text_of(e, "Name")?;
+                if !keep(&path) {
+                    return None;
+                }
                 Some(crate::azure_sql::Blob {
-                    path: text_of(e, "Name")?,
+                    path,
                     size: text_of(e, "Content-Length").and_then(|s| s.parse().ok()).unwrap_or(0),
                     last_modified: text_of(e, "Last-Modified")
                         .and_then(|t| chrono::DateTime::parse_from_rfc2822(&t).ok())
@@ -961,6 +993,36 @@ mod tests {
 
     fn reply(xml: &str) -> MockResponse {
         MockResponse { status: 200, headers: vec![("Content-Type".into(), "application/xml".into())], body: xml.as_bytes().to_vec() }
+    }
+
+    #[tokio::test]
+    async fn keeps_listing_past_blobs_that_do_not_match() {
+        // Three pages: two of other files, then the one that matches.
+        let server = MockServer::start(|req| {
+            let t = req.target.as_str();
+            if t.contains("marker=m2") {
+                reply("<EnumerationResults><Blobs><Blob><Name>z/c.h5</Name><Properties><Content-Length>7</Content-Length></Properties></Blob></Blobs><NextMarker/></EnumerationResults>")
+            } else if t.contains("marker=m1") {
+                reply("<EnumerationResults><Blobs><Blob><Name>b/2.sgy</Name></Blob></Blobs><NextMarker>m2</NextMarker></EnumerationResults>")
+            } else {
+                reply("<EnumerationResults><Blobs><Blob><Name>a/1.sgy</Name></Blob><Blob><Name>a/2.sgy</Name></Blob></Blobs><NextMarker>m1</NextMarker></EnumerationResults>")
+            }
+        })
+        .await;
+        let blob = format!("{}/blob", server.endpoint);
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_USER", "acct"),
+            ("CUBEJS_DB_PASS", KEY),
+            ("CUBEJS_DB_AZURE_BLOB_ENDPOINT", &blob),
+        ])
+        .unwrap();
+        let driver = AzureStorageDriver::new(c).unwrap();
+        // The cap counts the files kept, not the files listed.
+        let found = driver.blobs_matching("data", "", 2, |path| path.ends_with(".h5")).await.unwrap();
+        assert_eq!(found.iter().map(|b| (b.path.as_str(), b.size)).collect::<Vec<_>>(), [("z/c.h5", 7)]);
+        // Unfiltered, the cap still counts every file.
+        assert_eq!(driver.blobs_under("data", "", 2).await.unwrap().len(), 2);
     }
 
     #[tokio::test]

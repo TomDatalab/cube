@@ -234,12 +234,15 @@ impl Io for ServerIo {
                 };
                 let prefix = text("prefix");
                 let mut files: Vec<SourceFile> = Vec::new();
-                // the listing is filtered by name: it may hold more than `max`
-                for b in account.blobs_under(&text("container"), &prefix, super::engine::MAX_LISTED_FILES).await.map_err(|e| e.to_string())? {
-                    let name = b.path.rsplit('/').next().unwrap_or(&b.path);
-                    if !b.path.ends_with('/') && glob(&pattern, name) {
-                        files.push(SourceFile { name: b.path.clone(), size: b.size, modified: b.last_modified.clone() });
-                    }
+                // Only the files that match count toward the cap: the container may hold
+                // millions of others listed before them.
+                let keep = |path: &str| !path.ends_with('/') && glob(&pattern, path.rsplit('/').next().unwrap_or(path));
+                for b in account
+                    .blobs_matching(&text("container"), &prefix, super::engine::MAX_LISTED_FILES, keep)
+                    .await
+                    .map_err(|e| e.to_string())?
+                {
+                    files.push(SourceFile { name: b.path, size: b.size, modified: b.last_modified });
                 }
                 files.sort_by(|a, b| a.name.cmp(&b.name));
                 files.truncate(max);
