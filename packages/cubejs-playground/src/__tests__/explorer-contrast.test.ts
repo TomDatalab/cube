@@ -26,6 +26,7 @@ describe('chart colors on the theme surfaces', () => {
   });
 
   it('the mono palette is no longer near-black grays on dark', () => {
-    readablePalette(DASHBOARD_PALETTES.mono, SURFACES.dark).forEach((c) => expect(contrast(c, '#000000')).toBeGreaterThan(4));
+    // 3:1 on the card already; also clear of the page under the cards, the darkest surface.
+    readablePalette(DASHBOARD_PALETTES.mono, SURFACES.dark).forEach((c) => expect(contrast(c, PG_DARK['--pg-bg'])).toBeGreaterThan(3));
   });
 });

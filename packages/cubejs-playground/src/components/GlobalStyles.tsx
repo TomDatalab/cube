@@ -175,9 +175,9 @@ const GlobalStyles = createGlobalStyle`
     overflow: auto;
     background: transparent;
     /* The text is the colored copy's; the caret keeps the text color. */
-    color: var(--pg-text, #3b3838);
+    color: var(--pg-text, #1d2023);
     -webkit-text-fill-color: transparent;
-    caret-color: var(--pg-text, #3b3838);
+    caret-color: var(--pg-text, #1d2023);
   }
 
   .numbered-code-editor textarea::selection {

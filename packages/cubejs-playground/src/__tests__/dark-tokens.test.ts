@@ -74,7 +74,7 @@ function block(css: string, selector: string): string {
   return css.slice(start, css.indexOf('}', start));
 }
 
-const BG = parseColor('#1c1c1c');
+const BG = parseColor('#070708');
 
 describe('dark tokens', () => {
   it('covers every ui-kit color with a dark value and rgb triple', () => {
@@ -90,10 +90,22 @@ describe('dark tokens', () => {
     }
   });
 
-  it('defines the SofiaDB dark playground variables', () => {
-    expect(DARK_CSS).toContain('--pg-bg: #1c1c1c;');
+  it('follows the SofiaDB design system (FrontEnd/src/style.css), in blue instead of its green', () => {
+    // light: cool neutrals, firmer borders
+    expect(PG_LIGHT['--pg-bg']).toBe('#f6f7f8');
+    expect(PG_LIGHT['--pg-text']).toBe('#1d2023');
+    expect(PG_LIGHT['--pg-line']).toBe('#d0d2d3');
+    expect(PG_LIGHT['--pg-muted']).toBe('#5b5d5f');
+    expect(PG_LIGHT['--pg-hover']).toBe('#e7f3ff');
+    // dark: a deeper page under its cards
+    expect(DARK_CSS).toContain('--pg-bg: #070708;');
+    expect(DARK_CSS).toContain('--pg-surface: #171718;');
+    expect(DARK_CSS).toContain('--pg-text: #edeeef;');
+    expect(DARK_CSS).toContain('--pg-line: #3a3a3b;');
+    expect(DARK_CSS).toContain('--pg-hover: #213452;');
+    // the blue stays: the SofiaDB primary, lightened on dark to read as text
+    expect(PG_LIGHT['--pg-accent']).toBe('#2a72e7');
     expect(DARK_CSS).toContain('--pg-accent: #7bb1f4;');
-    expect(DARK_CSS).toContain('--pg-text: #eaeaea;');
   });
 
   it('defines every playground variable in both themes', () => {

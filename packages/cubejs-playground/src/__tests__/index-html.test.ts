@@ -103,7 +103,7 @@ describe('index.html', () => {
     expect(r.dark).not.toContain('disabled');
     expect(r.light).toMatch(/href="\/antd\.min\.css\?v=[\w-]+"/);
     expect(r.light).toContain('disabled');
-    expect(r.written).toContain('html[data-theme="dark"]{background:#1c1c1c;color-scheme:dark}');
+    expect(r.written).toContain('html[data-theme="dark"]{background:#070708;color-scheme:dark}');
   });
 
   it('writes the developer sheet enabled, over the dark theme, for a developer preference', () => {

@@ -1,8 +1,8 @@
-// antd's Less variables for the developer theme: the dark ones (variables-dark.js)
+// antd's Less variables for the developer theme: the dark ones (variables-developer-base.js)
 // in the cobalt colors of Cobalt2 for VS Code (https://github.com/wesbos/cobalt2-vscode),
 // named by their keys in https://code.visualstudio.com/api/references/theme-color.
 // Read by scripts/build-antd-dark.mjs to write public/antd.developer.min.css.
-const dark = require('./variables-dark.js');
+const dark = require('./variables-developer-base.js');
 
 // the dark palette's colors and the Cobalt2 ones that take their place
 const REMAP = [
