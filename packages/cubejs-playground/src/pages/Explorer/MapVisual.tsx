@@ -165,7 +165,7 @@ function withLogin(basePath: string): RequestTransformFunction {
 }
 
 /** Frames the map on a box once it is loaded, and again when the box changes. */
-function Frame({ bounds, icons = false }: { bounds: [[number, number], [number, number]] | null; icons?: boolean }) {
+function Frame({ bounds, icons = false, inset = 0 }: { bounds: [[number, number], [number, number]] | null; icons?: boolean; inset?: number }) {
   const { map, isLoaded } = useMap();
   const key = JSON.stringify(bounds);
   useEffect(() => {
@@ -173,9 +173,10 @@ function Frame({ bounds, icons = false }: { bounds: [[number, number], [number, 
     const [[w, s], [e, n]] = bounds;
     // A single point gets a box around it.
     const pad = w === e && s === n ? 0.5 : 0;
-    map.fitBounds([[w - pad, s - pad], [e + pad, n + pad]], { padding: framePadding(icons), maxZoom: 12, duration: 0 });
+    const covered = (map.getContainer().clientWidth * inset) / 100;
+    map.fitBounds([[w - pad, s - pad], [e + pad, n + pad]], { padding: framePadding(icons, covered), maxZoom: 12, duration: 0 });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, isLoaded, key, icons]);
+  }, [map, isLoaded, key, icons, inset]);
   return null;
 }
 
@@ -438,7 +439,7 @@ function Outlines({ lines, color }: { lines: RouteLine[]; color: string }) {
 }
 
 /** The latitude and longitude under the pointer. */
-function Coordinates() {
+function Coordinates({ inset = 0 }: { inset?: number }) {
   const { map, isLoaded } = useMap();
   const [at, setAt] = useState<{ lat: number; lng: number } | null>(null);
   useEffect(() => {
@@ -450,14 +451,14 @@ function Coordinates() {
   if (!at) return null;
   const deg = (v: number, pos: string, neg: string) => `${Math.abs(v).toFixed(3)}° ${v < 0 ? neg : pos}`;
   return (
-    <div className="tw:pointer-events-none tw:absolute tw:bottom-2 tw:left-2 tw:z-10 tw:rounded-md tw:bg-neutral-900/80 tw:px-2.5 tw:py-1 tw:text-[11px] tw:font-medium tw:tabular-nums tw:text-white" data-testid="map-coords">
+    <div className="tw:pointer-events-none tw:absolute tw:bottom-2 tw:z-10 tw:rounded-md tw:bg-neutral-900/80 tw:px-2.5 tw:py-1 tw:text-[11px] tw:font-medium tw:tabular-nums tw:text-white" style={{ left: `calc(${inset}% + 0.5rem)` }} data-testid="map-coords">
       {deg(at.lat, 'N', 'S')}&nbsp;&nbsp;{deg(at.lng, 'E', 'W')}
     </div>
   );
 }
 
 /** A Map / Satellite switch over the map's top left corner. */
-function QuickSwitch({ basemap, onBasemap }: { basemap: Basemap; onBasemap: (b: Basemap) => void }) {
+function QuickSwitch({ basemap, onBasemap, inset = 0 }: { basemap: Basemap; onBasemap: (b: Basemap) => void; inset?: number }) {
   const satellite = basemap === 'satellite';
   const button = (on: boolean, label: string, target: Basemap) => (
     <button
@@ -470,7 +471,7 @@ function QuickSwitch({ basemap, onBasemap }: { basemap: Basemap; onBasemap: (b: 
     </button>
   );
   return (
-    <div className="tw:absolute tw:left-2 tw:top-2 tw:z-10 tw:flex tw:gap-0.5 tw:rounded-lg tw:bg-neutral-100/95 tw:p-1 tw:shadow" role="group" aria-label="Basemap" data-testid="map-quick-switch">
+    <div className="tw:absolute tw:top-2 tw:z-10 tw:flex tw:gap-0.5 tw:rounded-lg tw:bg-neutral-100/95 tw:p-1 tw:shadow" style={{ left: `calc(${inset}% + 0.5rem)` }} role="group" aria-label="Basemap" data-testid="map-quick-switch">
       {button(!satellite, 'Map', 'voyager')}
       {button(satellite, 'Satellite', 'satellite')}
     </div>
@@ -672,8 +673,8 @@ function PointMap({
       <Map {...mapStyle} center={[0, 20]} zoom={1} scrollZoom={false} attributionControl={mapStyle.blank ? false : { compact: true }}>
         <MapControls position="top-right" />
         <CollapsedAttribution />
-        <Frame bounds={boundsOf(features)} icons={withIcons} />
-        {format.mapCoords ? <Coordinates /> : null}
+        <Frame bounds={boundsOf(features)} icons={withIcons} inset={format.mapInsetLeft} />
+        {format.mapCoords ? <Coordinates inset={format.mapInsetLeft} /> : null}
         <Rasters rasters={rasters} />
         {shows('layer') && format.pathStyle === 'outline' ? <Outlines lines={layerLines} color="#5eead4" /> : null}
         {(shows('layer') && format.pathStyle !== 'outline' ? layerLines : []).map((l) => (
@@ -759,7 +760,7 @@ function PointMap({
         ) : null}
       </Map>
       <LayersButton switcher={switcher} rasters={rasters} overlays={overlays} onOverlay={toggle} />
-      {format.mapQuickSwitch && switcher ? <QuickSwitch basemap={switcher.basemap} onBasemap={switcher.onBasemap} /> : null}
+      {format.mapQuickSwitch && switcher ? <QuickSwitch basemap={switcher.basemap} onBasemap={switcher.onBasemap} inset={format.mapInsetLeft} /> : null}
       {kinds.length && format.legend !== 'none' ? (
         <div className="tw:absolute tw:bottom-6 tw:right-2 tw:z-10 tw:flex tw:flex-wrap tw:items-center tw:gap-x-3 tw:gap-y-1 tw:rounded-lg tw:bg-white/95 tw:px-3 tw:py-1.5 tw:text-xs tw:font-medium tw:text-neutral-900 tw:shadow" data-testid="map-icon-legend">
           {kinds.map((k) => (

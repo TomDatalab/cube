@@ -27,6 +27,8 @@ declare module 'react-grid-layout' {
     draggableHandle?: string;
     draggableCancel?: string;
     compactType?: 'vertical' | 'horizontal' | null;
+    // Items may lie over each other (react-grid-layout 1.3+).
+    allowOverlap?: boolean;
     onLayoutChange?: (layout: Layout[]) => void;
     onDrop?: (layout: Layout[], item: Layout | undefined, event: DragEvent) => void;
     onDropDragOver?: (event: DragEvent) => { w?: number; h?: number } | false | undefined;

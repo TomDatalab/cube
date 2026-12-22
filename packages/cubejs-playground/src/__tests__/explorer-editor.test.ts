@@ -109,6 +109,33 @@ describe('DashboardEditor', () => {
     expect(q('[data-testid="unsaved"]')).toBeNull();
   });
 
+  it('lays a free dashboard out with its visuals over each other, in their order, and saves the choice', async () => {
+    const base = newChart('text', {}, []);
+    const under = { ...base, id: 'under', layout: { x: 0, y: 0, w: 12, h: 10 }, format: { ...base.format, z: 0, card: 'none' as const, showTitle: false } };
+    const over = { ...base, id: 'over', layout: { x: 0, y: 0, w: 3, h: 6 }, format: { ...base.format, z: 2, card: 'translucent' as const } };
+    await render(object(true, serialize([under, over] as any, { sync: true, sources: [], layout: 'free' })));
+    const card = (id: string) => q(`[data-testid="chart-${id}"]`)!;
+    expect(card('over').style.zIndex).toBe('2');
+    expect(card('over').dataset.card).toBe('translucent');
+    // With no card and no title, the visual fills its whole box (e.g. a map under the others).
+    expect(card('under').querySelector('[data-testid="chart-body"]')!.getAttribute('data-bleed')).toBe('true');
+    expect(card('over').querySelector('[data-testid="chart-body"]')!.getAttribute('data-bleed')).toBeNull();
+    // A see-through card with no title keeps its margin, but no empty header row over it.
+    expect(card('under').querySelector('[data-testid="chart-header"]')!.getAttribute('data-floating')).toBe('true');
+    expect(card('over').querySelector('[data-testid="chart-header"]')!.getAttribute('data-floating')).toBe(String(!card('over').querySelector('[data-testid="chart-title"]')));
+    // Both stay where they were put: a free canvas does not pack them apart.
+    expect(card('over').style.transform).toBe(card('under').style.transform);
+    const toggle = q('[data-testid="free-layout"]')!;
+    expect(toggle.getAttribute('aria-pressed')).toBe('true');
+    await act(async () => toggle.click());
+    expect(toggle.getAttribute('aria-pressed')).toBe('false');
+    expect(card('over').style.zIndex).toBe('');
+    await act(async () => toggle.click());
+    await act(async () => q('[data-testid="save-dashboard"]')!.click());
+    const put = fetchMock.mock.calls.find(([u, init]: any) => u === '/cube/v1/objects/d1' && init?.method === 'PUT');
+    expect(JSON.parse(JSON.parse(put![1].body).content).settings.layout).toBe('free');
+  });
+
   it('says so when someone saved first, without overwriting', async () => {
     saveStatus = 409;
     await render(object(true));
@@ -285,4 +312,5 @@ describe('applyLayout', () => {
     expect(applyLayout(charts, [{ i: chart.id, x: 0, y: 0, w: 6, h: 8 }])).toBe(charts);
     expect(applyLayout(charts, [{ i: chart.id, x: 6, y: 2, w: 4, h: 5 }])[0].layout).toEqual({ x: 6, y: 2, w: 4, h: 5 });
   });
+
 });

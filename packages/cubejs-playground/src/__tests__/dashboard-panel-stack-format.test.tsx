@@ -99,7 +99,8 @@ describe('a panel stack in the XML export', () => {
       : c));
     const back = parseDashboardXml(dashboardXml({ name: 'Telas', charts: named, settings: { sync: true, sources: [] } })).charts;
     const s = back.find((c) => c.id === 's1')!;
-    expect(s.stack).toEqual(named[0].stack);
+    // Each panel comes back with its layout (grid unless saved as free).
+    expect(s.stack).toEqual({ ...named[0].stack, panels: named[0].stack!.panels.map((p) => ({ ...p, layout: 'grid' })) });
     expect(back.find((c) => c.id === 'c1')!.parent).toEqual({ stack: 's1', panel: p2.id });
     expect(back.find((c) => c.id === 'c2')!.parent).toBeUndefined();
   });

@@ -54,6 +54,9 @@ export const BASEMAPS = [
 export const MAP_REGIONS = ['auto', 'world', 'brazil'] as const;
 export const MAP_DRAWS = ['points', 'routes', 'both'] as const;
 
+// A visual's card: solid, see-through (over a map), or none (only its content).
+export const CARD_STYLES = ['solid', 'translucent', 'none'] as const;
+
 export type ChartFormat = {
   showTitle: boolean;
   legend: LegendPosition;
@@ -121,8 +124,14 @@ export type ChartFormat = {
   mapBlink: boolean;
   // The route layer as lines, or as outlines (closed, dashed, lightly filled: e.g. fields).
   pathStyle: 'line' | 'outline';
+  // On a free canvas: the visual's place in the pile (higher in front) and its card.
+  z: number;
+  card: (typeof CARD_STYLES)[number];
   // Under this zoom the points of one group (Group well) are one mark with their count.
   clusterZoom: number;
+  // The share of the map's width (%) other visuals lie over on its left (a free canvas): the
+  // points are framed, and its buttons drawn, right of it.
+  mapInsetLeft: number;
   // A Map / Satellite switch over the map's top left corner.
   mapQuickSwitch: boolean;
   // The latitude and longitude under the pointer, over the map's bottom left corner.
@@ -239,7 +248,11 @@ export const defaultSlicer = (visual: VisualId): SlicerSpec => ({
 // a selector above (horizontal), beside (vertical) or none.
 export const STACK_SELECTORS = ['horizontal', 'vertical', 'none'] as const;
 export const PANEL_ICONS = ['none', 'map', 'gantt', 'calendar', 'server', 'layers', 'chart', 'table', 'list', 'home', 'gauge', 'settings'] as const;
-export type PanelSpec = { id: string; title: string; icon: (typeof PANEL_ICONS)[number] };
+// A canvas (the dashboard, or a panel of a stack) lays its visuals out in a grid that packs them
+// up, or freely: they may lie over each other, in their order in the pile (format.z).
+export const CANVAS_LAYOUTS = ['grid', 'free'] as const;
+export type CanvasLayout = (typeof CANVAS_LAYOUTS)[number];
+export type PanelSpec = { id: string; title: string; icon: (typeof PANEL_ICONS)[number]; layout?: CanvasLayout };
 export type StackSpec = { panels: PanelSpec[]; selector: (typeof STACK_SELECTORS)[number]; active: string };
 // Where a visual is: in a panel of a stack; none on the canvas.
 export type ParentRef = { stack: string; panel: string };
@@ -358,13 +371,16 @@ export const defaultFormat = (): ChartFormat => ({
   mapPopup: true,
   mapBlink: true,
   pathStyle: 'line',
+  z: 0,
+  card: 'solid',
   clusterZoom: 8,
+  mapInsetLeft: 0,
   mapQuickSwitch: false,
   mapCoords: false,
 });
 
 // `sources`: the connection tables and statements its visuals may read (sources.ts).
-export type DashboardSettings = { sync: boolean; sources: Source[] };
+export type DashboardSettings = { sync: boolean; sources: Source[]; layout?: CanvasLayout };
 export const defaultSettings = (): DashboardSettings => ({ sync: true, sources: [] });
 
 let counter = 0;
@@ -512,6 +528,7 @@ const ONE_OF: Partial<Record<keyof ChartFormat, readonly unknown[]>> = {
   mapRegion: MAP_REGIONS,
   mapDraw: MAP_DRAWS,
   pathStyle: ['line', 'outline'],
+  card: CARD_STYLES,
 };
 const NULLABLE = new Set<keyof ChartFormat>(['yMin', 'yMax', 'referenceValue', 'gaugeMax', 'radarMax']);
 
@@ -535,7 +552,7 @@ export function parseFormat(raw: unknown, legacy?: Record<string, any>): ChartFo
     } else if (typeof d === 'boolean') {
       if (typeof v === 'boolean') out[key] = v;
     } else if (typeof d === 'number') {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = v;
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = key === 'mapInsetLeft' ? Math.min(v, 60) : v;
     }
   });
   // The first interval choices.
@@ -621,6 +638,7 @@ function parseStack(raw: unknown): StackSpec {
       id: p.id,
       title: typeof p.title === 'string' ? p.title : 'Panel',
       icon: PANEL_ICONS.includes(p.icon) ? p.icon : 'none',
+      layout: CANVAS_LAYOUTS.includes(p.layout) ? p.layout : 'grid',
     }));
   if (!panels.length) panels.push({ id: newPanelId([]), title: 'Panel 1', icon: 'none' });
   return {
@@ -747,7 +765,11 @@ export function parseContent(text: string): { charts: ChartSpec[]; settings: Das
   }
   const rawSources: unknown[] = isObject(raw.settings) && Array.isArray(raw.settings.sources) ? raw.settings.sources : [];
   const sources = rawSources.map(parseSource).filter((x): x is Source => x != null);
-  const settings: DashboardSettings = { sync: !(isObject(raw.settings) && raw.settings.sync === false), sources };
+  const settings: DashboardSettings = {
+    sync: !(isObject(raw.settings) && raw.settings.sync === false),
+    sources,
+    layout: isObject(raw.settings) && CANVAS_LAYOUTS.includes(raw.settings.layout) ? raw.settings.layout : 'grid',
+  };
   const charts = raw.charts.map(parseChart);
   const kept = charts.filter((c): c is ChartSpec => c != null);
   const ids = new Set<string>();
@@ -1090,4 +1112,37 @@ export async function moveDashboard(basePath: string, id: string, folderId: stri
 /** Headers of a chart's data requests: the session and the dashboard's workspace. */
 export function dataHeaders(workspaceId: string): Record<string, string> {
   return { ...authHeaders(), [WORKSPACE_HEADER]: workspaceId };
+}
+
+// ---- Free canvases ----
+
+/** How the grid behaves on a canvas: a grid packs the visuals up; a free one lets them overlap. */
+export function gridBehavior(layout: CanvasLayout): { compactType: 'vertical' | null; allowOverlap: boolean } {
+  return layout === 'free' ? { compactType: null, allowOverlap: true } : { compactType: 'vertical', allowOverlap: false };
+}
+
+/** Where a card sits in the pile (on a free canvas only) and its background. */
+export function cardLook(format: ChartFormat, free: boolean): { zIndex: number | undefined; background: ChartFormat['card'] } {
+  return { zIndex: free ? format.z : undefined, background: format.card };
+}
+
+const sameCanvas = (a: ChartSpec, b: ChartSpec) => (a.parent?.stack ?? '') === (b.parent?.stack ?? '') && (a.parent?.panel ?? '') === (b.parent?.panel ?? '');
+const withZ = (c: ChartSpec, z: number): ChartSpec => ({ ...c, format: { ...c.format, z } });
+
+/** The visual in front of the others on its own canvas. */
+export function bringToFront(charts: ChartSpec[], id: string): ChartSpec[] {
+  const me = charts.find((c) => c.id === id);
+  if (!me) return charts;
+  const top = Math.max(0, ...charts.filter((c) => c.id !== id && sameCanvas(c, me)).map((c) => c.format.z));
+  return charts.map((c) => (c.id === id ? withZ(c, top + 1) : c));
+}
+
+/** The visual behind the others on its own canvas (the others move up one). */
+export function sendToBack(charts: ChartSpec[], id: string): ChartSpec[] {
+  const me = charts.find((c) => c.id === id);
+  if (!me) return charts;
+  return charts.map((c) => {
+    if (c.id === id) return withZ(c, 0);
+    return sameCanvas(c, me) ? withZ(c, c.format.z + 1) : c;
+  });
 }

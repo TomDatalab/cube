@@ -143,8 +143,10 @@ export function assetIconKind(kind: string): AssetIcon {
 
 /** The room the frame leaves around the points: what sits over the map (the legend and attribution
  * below, the zoom buttons right) and, with icons, the icon above each point and half its label to each side. */
-export function framePadding(icons: boolean): { top: number; left: number; right: number; bottom: number } {
-  return icons ? { top: 72, left: 96, right: 96, bottom: 72 } : { top: 24, left: 24, right: 56, bottom: 64 };
+export function framePadding(icons: boolean, coveredLeft = 0): { top: number; left: number; right: number; bottom: number } {
+  const room = icons ? { top: 72, left: 96, right: 96, bottom: 72 } : { top: 24, left: 24, right: 56, bottom: 64 };
+  // Visuals lying over the map's left side (format.mapInsetLeft): the points go right of them.
+  return { ...room, left: room.left + coveredLeft };
 }
 
 export type MapMark = {

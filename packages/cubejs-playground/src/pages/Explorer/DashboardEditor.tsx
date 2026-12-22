@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import RGL, { Layout as GridItemLayout } from 'react-grid-layout';
 import { Prompt, useHistory } from 'react-router-dom';
 import {
-  Copy, Database, Expand, FileDown, ListFilter, FileUp, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Paintbrush, Save, Shrink, Trash2,
+  Copy, Database, Expand, Layers, FileDown, ListFilter, FileUp, GripVertical, LayoutDashboard, Link2, Maximize2, Minimize2, Paintbrush, Save, Shrink, Trash2,
 } from 'lucide-react';
 import 'react-grid-layout/css/styles.css';
 import 'react-resizable/css/styles.css';
@@ -17,7 +17,7 @@ import { lookup, ChartView } from './ChartView';
 import { Ear, EarTabs } from './ChartEars';
 import {
   changeVisual, chartFields, chartsIn, ChartSpec, Dashboard, DashboardSettings, defaultSettings, deleteDashboard, getDashboard, GRID_COLUMNS, newChart, newChartId,
-  ParentRef, removeWithChildren, saveDashboard, topCharts,
+  ParentRef, removeWithChildren, saveDashboard, topCharts, cardLook, gridBehavior, CanvasLayout,
 } from './dashboards';
 import { PanelStackView, shownPanel } from './panelStack';
 import { useWorkspaceMeta } from './meta';
@@ -354,11 +354,21 @@ export function DashboardEditor({
     return v && VISUAL_BY_ID[v] ? VISUAL_BY_ID[v].size : undefined;
   };
   const inStack = (e: Event) => Boolean((e.target as Element | null)?.closest?.('.panel-stack-body'));
+  // The layout of the canvas a visual is on: its panel's, else the dashboard's.
+  const canvasLayout = (chart: ChartSpec): CanvasLayout => {
+    if (chart.parent) {
+      const stack = charts.find((c) => c.id === chart.parent!.stack);
+      const panel = stack?.stack?.panels.find((p) => p.id === chart.parent!.panel);
+      if (panel) return panel.layout ?? 'grid';
+    }
+    return settings.layout ?? 'grid';
+  };
 
   // The visuals of one panel of a stack, on a grid of their own.
   const panelGrid = (stack: ChartSpec, panelId: string) => {
     const kids = chartsIn(charts, stack.id, panelId);
     const parent = { stack: stack.id, panel: panelId };
+    const behavior = gridBehavior(stack.stack?.panels.find((p) => p.id === panelId)?.layout ?? 'grid');
     return (
       // A drop here is the panel's, not the canvas's too.
       <div className="tw:h-full" onDrop={(e) => e.stopPropagation()} data-testid="panel-grid">
@@ -379,7 +389,8 @@ export function DashboardEditor({
           isDroppable={!readOnly}
           droppingItem={{ i: '__dropping__', w: 6, h: 8 }}
           draggableHandle=".chart-drag-in"
-          compactType="vertical"
+          compactType={behavior.compactType}
+          allowOverlap={behavior.allowOverlap}
           onDropDragOver={(e) => {
             // A stack inside a stack takes the drop in its own panel.
             if ((e.target as Element | null)?.closest?.('.panel-stack-body') !== (e.currentTarget as Element | null)?.closest?.('.panel-stack-body')) return false;
@@ -402,11 +413,18 @@ export function DashboardEditor({
     const linkable = !readOnly && hasFilters && !isFilter(chart.visual) && !isElement(chart.visual);
     const isTarget = Boolean(selectedFilter?.slicer?.targets.includes(chart.id));
     const spec = VISUAL_BY_ID[chart.visual];
+    const looks = cardLook(chart.format, canvasLayout(chart) === 'free');
+    // No card and no title: the visual fills its whole box; the editing controls float over it.
+    const bleed = looks.background === 'none' && !chart.format.showTitle;
+    // With no title on a card that is not solid, the header row takes no room: it floats.
+    const floating = !chart.format.showTitle && looks.background !== 'solid';
     return (
       <div
         key={chart.id}
         data-testid={`chart-${chart.id}`}
         data-chart-id={chart.id}
+        data-card={looks.background}
+        style={looks.zIndex !== undefined ? { zIndex: looks.zIndex } : undefined}
         onClick={(e) => {
           e.stopPropagation();
           setSelected(chart.id);
@@ -423,14 +441,19 @@ export function DashboardEditor({
           setSelected(chart.id);
         }}
         className={cn(
-          'dashboard-visual tw:group tw:relative tw:flex tw:h-full tw:flex-col tw:rounded-xl tw:border tw:bg-card tw:text-muted-foreground tw:transition-shadow',
-          isSelected ? 'tw:border-primary tw:ring-2 tw:ring-primary/25' : 'tw:border-border/70 tw:hover:border-border',
+          'dashboard-visual tw:group tw:relative tw:flex tw:h-full tw:flex-col tw:rounded-xl tw:border tw:text-muted-foreground tw:transition-shadow',
+          // Its card: solid, see-through over what lies under it (e.g. a map), or none.
+          looks.background === 'solid' && 'tw:bg-card',
+          looks.background === 'translucent' && 'tw:bg-card/85 tw:shadow-lg tw:backdrop-blur-md',
+          looks.background === 'none' && 'tw:bg-transparent',
+          isSelected ? 'tw:border-primary tw:ring-2 tw:ring-primary/25'
+            : looks.background === 'none' ? 'tw:border-transparent tw:hover:border-border/70' : 'tw:border-border/70 tw:hover:border-border',
           // The visuals the selected filter applies to.
           isTarget && 'tw:outline-2 tw:outline-offset-2 tw:outline-dashed tw:outline-primary/70'
         )}
         data-filter-target={isTarget || undefined}
       >
-        <div className="tw:flex tw:min-h-8 tw:items-center tw:gap-1.5 tw:px-3 tw:pt-2">
+        <div className={cn('tw:flex tw:min-h-8 tw:items-center tw:gap-1.5 tw:px-3 tw:pt-2', floating && 'tw:absolute tw:inset-x-0 tw:top-0 tw:z-[4]')} data-testid="chart-header" data-floating={floating}>
           {readOnly ? null : (
             <span className={cn(nested ? 'chart-drag-in' : 'chart-drag', 'dashboard-chrome tw:-ml-1 tw:cursor-move tw:text-muted-foreground/40 tw:opacity-0 tw:transition-opacity tw:group-hover:opacity-100')} title="Drag to move" aria-label="Move visual">
               <GripVertical className="tw:size-4" />
@@ -502,7 +525,7 @@ export function DashboardEditor({
             )}
           </div>
         </div>
-        <div className="tw:min-h-0 tw:flex-1 tw:px-2 tw:pb-2">
+        <div className={cn('tw:min-h-0 tw:flex-1', bleed ? 'tw:overflow-hidden tw:rounded-xl' : cn('tw:px-2 tw:pb-2', floating && 'tw:pt-2'))} data-testid="chart-body" data-bleed={bleed || undefined}>
           {isFilter(chart.visual) ? <SlicerView chart={chart} basePath={basePath} workspaceId={dashboard.workspaceId} cubes={cubes} /> : null}
           {chart.visual === 'panelStack' ? (
             <PanelStackView chart={chart} shown={shownPanel(chart, shown[chart.id])} onShow={(p) => setShown((m) => ({ ...m, [chart.id]: p }))}>
@@ -594,6 +617,20 @@ export function DashboardEditor({
                 }}
               />
               <Button
+                variant={settings.layout === 'free' ? 'secondary' : 'outline'}
+                size="icon-sm"
+                aria-pressed={settings.layout === 'free'}
+                title="Free layout: visuals may lie over each other (e.g. filters over a map). Each panel of a stack has its own in Format."
+                aria-label="Free layout"
+                data-testid="free-layout"
+                onClick={() => {
+                  setSettings({ ...settings, layout: settings.layout === 'free' ? 'grid' : 'free' });
+                  setDirty(true);
+                }}
+              >
+                <Layers />
+              </Button>
+              <Button
                 variant={settings.sync ? 'secondary' : 'outline'}
                 size="icon-sm"
                 aria-pressed={settings.sync}
@@ -665,7 +702,8 @@ export function DashboardEditor({
                 isDroppable={!readOnly}
                 droppingItem={{ i: '__dropping__', w: 6, h: 8 }}
                 draggableHandle=".chart-drag"
-                compactType="vertical"
+                compactType={gridBehavior(settings.layout ?? 'grid').compactType}
+                allowOverlap={gridBehavior(settings.layout ?? 'grid').allowOverlap}
                 onDropDragOver={(e) => {
                   // Over a stack's panel: the panel's own grid takes it.
                   if (inStack(e as unknown as Event)) return false;

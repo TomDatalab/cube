@@ -98,3 +98,21 @@ describe('the room the frame leaves around the points', () => {
     expect(p.bottom).toBeGreaterThanOrEqual(64);
   });
 });
+
+describe('a map with visuals over its left side', () => {
+  it('frames its points in the part left uncovered', async () => {
+    const { framePadding } = await import('../pages/Explorer/maps');
+    // 30% of a 1000px map is covered: its points go right of it.
+    expect(framePadding(true, 300).left).toBe(96 + 300);
+    expect(framePadding(false, 300).left).toBe(24 + 300);
+    expect(framePadding(true).left).toBe(96);
+  });
+
+  it('keeps the covered share in its format, 0 to 60%', async () => {
+    const { parseContent } = await import('../pages/Explorer/dashboards');
+    const read = (v: unknown) => parseContent(JSON.stringify({ schema: 2, charts: [{ id: 'm', visual: 'pointMap', title: '', layout: { x: 0, y: 0, w: 4, h: 4 }, wells: {}, format: { mapInsetLeft: v } }] })).charts[0].format.mapInsetLeft;
+    expect(read(undefined)).toBe(0);
+    expect(read(30)).toBe(30);
+    expect(read(90)).toBe(60);
+  });
+});

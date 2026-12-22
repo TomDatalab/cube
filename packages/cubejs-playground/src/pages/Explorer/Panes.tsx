@@ -2,7 +2,7 @@ import {
   ReactNode, useEffect, useRef, useState,
 } from 'react';
 import {
-  ArrowDown, ArrowUp, CalendarClock, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Pencil, Plus, Sigma, Trash2, Type, Wrench, X, Zap,
+  ArrowDown, ArrowUp, BringToFront, CalendarClock, SendToBack, ChevronDown, Database, GalleryVerticalEnd, GripVertical, LayoutGrid, Paintbrush, Pencil, Plus, Sigma, Trash2, Type, Wrench, X, Zap,
 } from 'lucide-react';
 
 import { Checkbox } from '@/components/ui/checkbox';
@@ -19,6 +19,7 @@ import {
   ALIGNS, BAR_SHAPES, LINE_HEIGHTS, TEXT_CASES, TEXT_FONTS, TEXT_SPACINGS, ChartSpec, defaultSlicer, SlicerSpec, toCubeQuery, chartFields, changeVisual, CURVES, DATE_RANGES, DateRange, defaultElement, EASINGS,
   EFFECT_SPEEDS, FILLS, Granularity, GRANULARITIES, IMAGE_FITS, TEXT_EFFECTS, LEGEND_ICONS, LEGEND_POSITIONS, LegendPosition, MemberKind, PIE_LABELS,
   TEXT_SIZES, TONES, TREND_STYLES, addPanel, containerOptions, moveToPanel, PANEL_ICONS, PanelSpec, removePanel, shiftPanel, STACK_SELECTORS, updatePanel,
+  bringToFront, CANVAS_LAYOUTS, CARD_STYLES, sendToBack,
 } from './dashboards';
 import { BASEMAP_OPTIONS, MAP_OVERLAYS } from './basemaps';
 import { CubeMeta, Member } from './meta';
@@ -925,6 +926,17 @@ export function StackFormat({
                   onChange={(v) => v && onChange(updatePanel(chart, p.id, { icon: v as PanelSpec['icon'] }))}
                 />
               </div>
+              <div className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:text-[11px] tw:text-muted-foreground" data-testid="stack-panel-layout">
+                <span>Layout</span>
+                <SimpleSelect
+                  size="sm"
+                  className="tw:w-32"
+                  value={p.layout ?? 'grid'}
+                  disabled={readOnly}
+                  options={CANVAS_LAYOUTS.map((v) => ({ value: v, label: LAYOUT_LABELS[v] }))}
+                  onChange={(v) => v && onChange(updatePanel(chart, p.id, { layout: v as PanelSpec['layout'] }))}
+                />
+              </div>
             </div>
           ))}
           <Button size="sm" variant="outline" disabled={readOnly} onClick={() => onChange(addPanel(chart))} data-testid="stack-add-panel">
@@ -935,6 +947,9 @@ export function StackFormat({
     </>
   );
 }
+
+const CARD_LABELS: Record<(typeof CARD_STYLES)[number], string> = { solid: 'Solid', translucent: 'See-through', none: 'None' };
+const LAYOUT_LABELS: Record<(typeof CANVAS_LAYOUTS)[number], string> = { grid: 'Grid', free: 'Free (overlap)' };
 
 /** Where a visual sits: on the canvas or in a panel of a stack. */
 export function ContainerPicker({
@@ -956,6 +971,36 @@ export function ContainerPicker({
           }}
         />
       </Field>
+      {/* On a free canvas visuals lie over each other: which is in front, and its card. */}
+      <div className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:py-1 tw:text-sm">
+        <span>Order</span>
+        <span className="tw:flex tw:gap-1">
+          <Button size="sm" variant="outline" disabled={readOnly} onClick={() => onCharts(bringToFront(charts, chart.id))} data-testid="bring-to-front" title="In front of the visuals it overlaps">
+            <BringToFront className="tw:size-3.5" /> Front
+          </Button>
+          <Button size="sm" variant="outline" disabled={readOnly} onClick={() => onCharts(sendToBack(charts, chart.id))} data-testid="send-to-back" title="Behind the visuals it overlaps">
+            <SendToBack className="tw:size-3.5" /> Back
+          </Button>
+        </span>
+      </div>
+      <div className="tw:flex tw:items-center tw:justify-between tw:gap-2 tw:py-1 tw:text-sm">
+        <span>Card</span>
+        <span className="tw:flex tw:overflow-hidden tw:rounded-md tw:border tw:border-border">
+          {CARD_STYLES.map((v) => (
+            <button
+              key={v}
+              type="button"
+              disabled={readOnly}
+              aria-pressed={chart.format.card === v}
+              onClick={() => onCharts(charts.map((c) => (c.id === chart.id ? { ...c, format: { ...c.format, card: v } } : c)))}
+              data-testid={`card-style-${v}`}
+              className={cn('tw:cursor-pointer tw:border-0 tw:px-2 tw:py-1 tw:text-xs', chart.format.card === v ? 'tw:bg-primary tw:text-primary-foreground' : 'tw:bg-background tw:text-foreground tw:hover:bg-accent')}
+            >
+              {CARD_LABELS[v]}
+            </button>
+          ))}
+        </span>
+      </div>
     </Section>
   );
 }
@@ -1161,6 +1206,7 @@ function FormatPane({
               <NumberField label="Join groups under zoom" value={f.clusterZoom} min={0} placeholder="8" disabled={off} onChange={(x) => set({ clusterZoom: x ?? 8 })} />
               <Toggle label="Map / Satellite switch" checked={f.mapQuickSwitch} disabled={off} onChange={(x) => set({ mapQuickSwitch: x })} />
               <Toggle label="Pointer coordinates" checked={f.mapCoords} disabled={off} onChange={(x) => set({ mapCoords: x })} />
+              <NumberField label="Covered on the left (%)" value={f.mapInsetLeft} min={0} placeholder="0" disabled={off} onChange={(x) => set({ mapInsetLeft: Math.min(x ?? 0, 60) })} />
             </>
           )}
           <p className="tw:text-xs tw:text-muted-foreground">

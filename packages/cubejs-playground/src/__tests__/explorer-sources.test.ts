@@ -91,7 +91,7 @@ describe('a source as a cube', () => {
 describe('saving sources', () => {
   it('old_dashboards_have_no_sources', () => {
     expect(parseContent('{"charts":[]}').settings.sources).toEqual([]);
-    expect(parseContent('{"charts":[],"settings":{"sync":false}}').settings).toEqual({ sync: false, sources: [] });
+    expect(parseContent('{"charts":[],"settings":{"sync":false}}').settings).toEqual({ sync: false, sources: [], layout: 'grid' });
   });
 
   it('keeps table and SQL sources through save and load', () => {

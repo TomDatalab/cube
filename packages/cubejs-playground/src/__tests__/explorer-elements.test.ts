@@ -95,7 +95,7 @@ describe('the XML import', () => {
     const xml = dashboardXml({ name: 'Sales', charts: [chart, text, image], settings: { sync: false, sources: [] } });
     const back = parseDashboardXml(xml);
     expect(back.name).toBe('Sales');
-    expect(back.settings).toEqual({ sync: false, sources: [] });
+    expect(back.settings).toEqual({ sync: false, sources: [], layout: 'grid' });
     expect(back.warnings).toEqual([]);
     expect(back.charts).toEqual([chart, text, image]);
   });

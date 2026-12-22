@@ -32,7 +32,7 @@ function chartXml(c: ChartSpec, pad: string): string {
   if (c.parent) lines.push(`${pad}  <parent${attrs({ stack: c.parent.stack, panel: c.parent.panel })}/>`);
   if (c.stack) {
     lines.push(`${pad}  <stack${attrs({ selector: c.stack.selector, active: c.stack.active })}>`);
-    c.stack.panels.forEach((p) => lines.push(`${pad}    <panel${attrs({ id: p.id, icon: p.icon })}>${escapeXml(p.title)}</panel>`));
+    c.stack.panels.forEach((p) => lines.push(`${pad}    <panel${attrs({ id: p.id, icon: p.icon, layout: p.layout ?? 'grid' })}>${escapeXml(p.title)}</panel>`));
     lines.push(`${pad}  </stack>`);
   }
   const wells = Object.entries(c.wells).filter(([, f]) => f?.length);
@@ -85,7 +85,7 @@ export function dashboardXml(d: {
   return [
     '<?xml version="1.0" encoding="UTF-8"?>',
     `<dashboard${attrs({ schema: SCHEMA, name: d.name, workspace: d.workspaceId, exportedAt: at })}>`,
-    `  <settings${attrs({ sync: d.settings.sync })}/>`,
+    `  <settings${attrs({ sync: d.settings.sync, layout: d.settings.layout ?? 'grid' })}/>`,
     ...(d.settings.sources.length ? [
       '  <sources>',
       ...d.settings.sources.map((s) => {
@@ -183,7 +183,9 @@ export function parseDashboardXml(text: string): { name: string; settings: Setti
       chart.stack = {
         selector: stack.getAttribute('selector') ?? undefined,
         active: stack.getAttribute('active') ?? undefined,
-        panels: children(stack, 'panel').map((p) => ({ id: p.getAttribute('id') ?? '', icon: p.getAttribute('icon') ?? 'none', title: p.textContent ?? '' })),
+        panels: children(stack, 'panel').map((p) => ({
+          id: p.getAttribute('id') ?? '', icon: p.getAttribute('icon') ?? 'none', layout: p.getAttribute('layout') ?? 'grid', title: p.textContent ?? '',
+        })),
       };
     }
     const t = child(v, 'text');
@@ -222,6 +224,7 @@ export function parseDashboardXml(text: string): { name: string; settings: Setti
     if (want && !got) warnings.push(`An image of "${r.title ?? ''}" is not a PNG, JPEG, GIF, WebP or SVG and was left out.`);
   });
   const sync = child(root, 'settings')?.getAttribute('sync');
+  const layout = child(root, 'settings')?.getAttribute('layout') === 'free' ? 'free' as const : 'grid' as const;
   const rawSources = children(child(root, 'sources'), 'source').map((s) => ({
     id: s.getAttribute('id') ?? undefined,
     name: s.getAttribute('name') ?? undefined,
@@ -234,7 +237,7 @@ export function parseDashboardXml(text: string): { name: string; settings: Setti
   if (sources.length < rawSources.length) warnings.push(`${rawSources.length - sources.length} data source(s) could not be read and were left out.`);
   return {
     name: (root.getAttribute('name') ?? '').trim() || 'Imported dashboard',
-    settings: { sync: sync !== 'false', sources },
+    settings: { sync: sync !== 'false', sources, layout },
     charts,
     warnings,
   };
