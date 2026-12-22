@@ -97,6 +97,11 @@ pub trait Io: Send + Sync {
         files.truncate(max);
         Ok(files)
     }
+    /// A few files of the file source `node`, `max` at most, found quickly: what a preview
+    /// shows. By default, the first ones listed.
+    async fn sample_source_files(&self, node: &Node, max: usize) -> Result<Vec<SourceFile>, String> {
+        self.list_source_files(node, max).await
+    }
     /// Copies the file `name` (as listed) of the file source `node` into
     /// `dest`; its size.
     async fn fetch_source_file(&self, node: &Node, name: &str, dest: &Path) -> Result<u64, String> {
@@ -763,11 +768,17 @@ impl Executor {
         let files: Vec<SourceFile> = match &self.partition_files {
             Some((id, files)) if *id == node.id => files.clone(),
             _ => {
-                let listed = self.io.list_source_files(node, MAX_FILES_PER_READ + 1).await?;
-                if listed.len() > MAX_FILES_PER_READ {
-                    return Err(format!("More than {MAX_FILES_PER_READ} files to read at once: partition the run by file (Settings)"));
+                // A preview lists only the files it shows: past them, listing a large container
+                // (or one whose first pages hold no match) would only make it wait.
+                if self.preview {
+                    self.io.sample_source_files(node, PREVIEW_FILES).await?
+                } else {
+                    let listed = self.io.list_source_files(node, MAX_FILES_PER_READ + 1).await?;
+                    if listed.len() > MAX_FILES_PER_READ {
+                        return Err(format!("More than {MAX_FILES_PER_READ} files to read at once: partition the run by file (Settings)"));
+                    }
+                    listed
                 }
-                listed.into_iter().take(if self.preview { PREVIEW_FILES } else { usize::MAX }).collect()
             }
         };
         if files.is_empty() {
@@ -1343,6 +1354,9 @@ pub mod tests {
         /// Headers read, by path, and files fetched.
         pub header_reads: StdMutex<Vec<String>>,
         pub fetches: std::sync::atomic::AtomicUsize,
+        /// How many files each listing asked for at most, and each sample.
+        pub listed: StdMutex<Vec<usize>>,
+        pub sampled: StdMutex<Vec<usize>>,
         /// Connections speak ClickHouse (SofiaDB) instead of Postgres.
         pub clickhouse: bool,
     }
@@ -1395,6 +1409,7 @@ pub mod tests {
                 files.truncate(max);
                 return Ok(files);
             }
+            self.listed.lock().unwrap().push(max);
             let headers = self.headers.lock().unwrap();
             Ok(headers
                 .keys()
@@ -1402,6 +1417,10 @@ pub mod tests {
                 .map(|(i, name)| SourceFile { name: name.clone(), size: 1000 + i as u64, modified: "2026-12-01 10:00:00".into() })
                 .take(max)
                 .collect())
+        }
+        async fn sample_source_files(&self, node: &Node, max: usize) -> Result<Vec<SourceFile>, String> {
+            self.sampled.lock().unwrap().push(max);
+            self.list_source_files(node, max).await
         }
         async fn fetch_source_file(&self, node: &Node, name: &str, dest: &Path) -> Result<u64, String> {
             self.fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -1453,6 +1472,24 @@ pub mod tests {
         assert_eq!(rows[0]["header"]["attributes"]["/"]["k"], 1);
         assert_eq!(rows[0]["header_error"], Value::Null);
         assert_eq!(rows[1]["source_path"], "das_x/sub/b.h5");
+    }
+
+    #[tokio::test]
+    async fn a_preview_lists_only_the_files_it_shows() {
+        // More files than a run reads at once: the preview still answers, from the first ones.
+        let io = Arc::new(FakeIo::default());
+        for i in 0..MAX_FILES_PER_READ + 50 {
+            io.headers.lock().unwrap().insert(format!("das_x/{i:05}.h5"), Ok(json!({ "attributes": {}, "datasets": {} })));
+        }
+        let def: Definition = serde_json::from_value(headers_pipeline()).unwrap();
+        let d = upstream_definition(&def, "out");
+        let mut ex = Executor::new(io.clone(), d.clone(), Default::default(), names(), true, workdir()).unwrap();
+        ex.run(None).await.unwrap();
+        let sample = ex.sample(d.node("out").unwrap(), "out", 10).await.unwrap();
+        assert_eq!(sample["rowCount"], PREVIEW_FILES as u64);
+        // A sample, not a listing that would cross whole folders of other files first.
+        assert_eq!(*io.sampled.lock().unwrap(), vec![PREVIEW_FILES]);
+        assert_eq!(io.header_reads.lock().unwrap().len(), PREVIEW_FILES);
     }
 
     #[tokio::test]

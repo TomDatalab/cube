@@ -41,10 +41,10 @@ export function PreviewPanel({
   return (
     <section className="tw:flex tw:min-h-0 tw:flex-col tw:border-t tw:bg-card" style={{ height: open ? 260 : 36 }} aria-label="Data preview" data-testid="pipeline-preview">
       <div className="tw:flex tw:h-9 tw:shrink-0 tw:items-center tw:gap-3 tw:px-3 tw:text-sm">
-        <button type="button" className="tw:flex tw:cursor-pointer tw:items-center tw:gap-1 tw:bg-transparent tw:font-medium tw:text-foreground" onClick={onToggle} aria-expanded={open}>
-          {open ? <ChevronDown className="tw:size-4" /> : <ChevronUp className="tw:size-4" />}
+        <Button variant="ghost" size="sm" className="tw:-ml-2 tw:font-medium tw:text-foreground" onClick={onToggle} aria-expanded={open} data-testid="pipeline-preview-toggle">
+          {open ? <ChevronDown /> : <ChevronUp />}
           Data preview
-        </button>
+        </Button>
         {node ? <span className="tw:truncate tw:text-muted-foreground">{`${node.name}${sinkNote ? ' (what it receives)' : ''}`}</span> : null}
         {open && data ? (
           <span className="tw:ml-auto tw:text-xs tw:tabular-nums tw:text-muted-foreground" data-testid="pipeline-preview-stats">

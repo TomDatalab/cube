@@ -228,6 +228,16 @@ describe('the pipelines pages', () => {
     expect(starts).toEqual(expect.arrayContaining(['blank-batch', 'blank-streaming', 'csv-parquet', 'dat-h5', 'websocket-table']));
   });
 
+  it('draws the mode switch and the preview toggle with the shared controls', async () => {
+    await open('/pipelines/p1');
+    const modes = [...document.querySelectorAll('[aria-label="Mode"] [data-slot="tabs-trigger"]')];
+    expect(modes.map((m) => m.textContent)).toEqual(['Batch', 'Streaming']);
+    expect(modes[0].getAttribute('data-state')).toBe('active');
+    const toggle = q('[data-testid="pipeline-preview-toggle"]')!;
+    expect(toggle.getAttribute('data-slot')).toBe('button');
+    expect(toggle.textContent).toContain('Data preview');
+  });
+
   it('edits a pipeline: palette, adding a component, undo, and saving with the version it read', async () => {
     await open('/pipelines/p1');
     expect(q('[data-testid="pipeline-palette"]')).not.toBeNull();

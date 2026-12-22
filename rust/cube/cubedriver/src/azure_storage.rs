@@ -66,6 +66,10 @@ const FOLDER_ENTRIES: usize = 200;
 const MAX_PAGES: usize = 20;
 /// The pages a filtered listing reads at most: 100 million blobs.
 const MAX_MATCH_PAGES: usize = 20_000;
+/// Folders a sample looks into at most, and the blobs of the one page it reads of each:
+/// a full page of 5,000 takes Azure many seconds.
+const MAX_SAMPLE_FOLDERS: usize = 200;
+const SAMPLE_PAGE: usize = 1000;
 /// Bytes one request of a download reads.
 pub const DOWNLOAD_CHUNK: u64 = 32 * 1024 * 1024;
 
@@ -387,6 +391,43 @@ impl AzureStorageDriver {
     ) -> Result<Vec<crate::azure_sql::Blob>> {
         // Full pages: most of what comes back may be left out.
         self.list_blobs(container, prefix, max, MAX_MATCH_PAGES, 5000, keep).await
+    }
+
+    /// A few blobs under `prefix` that `keep` accepts, `max` at most, found quickly: the first
+    /// page under `prefix`, then the first page of each folder below it in turn. Unlike
+    /// [`Self::blobs_matching`], it never pages through a folder of other files (say a
+    /// million files ahead of the first match), so it may miss matches deep in one: for a
+    /// preview, not for a run.
+    pub async fn blobs_sample(
+        &self,
+        container: &str,
+        prefix: &str,
+        max: usize,
+        keep: impl Fn(&str) -> bool,
+    ) -> Result<Vec<crate::azure_sql::Blob>> {
+        let mut out = self.list_blobs(container, prefix, max, 1, SAMPLE_PAGE, &keep).await?;
+        if out.len() >= max {
+            return Ok(out);
+        }
+        let folders: Vec<String> = self
+            .blobs(container, prefix, MAX_SAMPLE_FOLDERS)
+            .await?
+            .into_iter()
+            .filter(|e| e.folder)
+            .map(|e| format!("{prefix}{}", e.name))
+            .collect();
+        for folder in folders {
+            if out.len() >= max {
+                break;
+            }
+            for b in self.list_blobs(container, &folder, max, 1, SAMPLE_PAGE, &keep).await? {
+                if !out.iter().any(|o| o.path == b.path) {
+                    out.push(b);
+                }
+            }
+        }
+        out.truncate(max);
+        Ok(out)
     }
 
     async fn list_blobs(
@@ -1023,6 +1064,40 @@ mod tests {
         assert_eq!(found.iter().map(|b| (b.path.as_str(), b.size)).collect::<Vec<_>>(), [("z/c.h5", 7)]);
         // Unfiltered, the cap still counts every file.
         assert_eq!(driver.blobs_under("data", "", 2).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_sample_looks_into_each_folder_instead_of_crossing_the_first() {
+        // aux/ holds endless other files; das/ holds the matches. A sample never pages through aux/.
+        let pages = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let seen = pages.clone();
+        let server = MockServer::start(move |req| {
+            let t = req.target.as_str();
+            if t.contains("marker=") || t.contains("maxresults=5000") {
+                seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            }
+            if t.contains("delimiter=") && !t.contains("prefix=") {
+                reply("<EnumerationResults><Blobs><BlobPrefix><Name>aux/</Name></BlobPrefix><BlobPrefix><Name>das/</Name></BlobPrefix></Blobs><NextMarker/></EnumerationResults>")
+            } else if t.contains("prefix=das%2F") {
+                reply("<EnumerationResults><Blobs><Blob><Name>das/1.h5</Name></Blob><Blob><Name>das/2.h5</Name></Blob><Blob><Name>das/n.txt</Name></Blob></Blobs><NextMarker/></EnumerationResults>")
+            } else {
+                // The root, flat, and aux/: other files, and more of them after.
+                reply("<EnumerationResults><Blobs><Blob><Name>aux/1.sgy</Name></Blob></Blobs><NextMarker>more</NextMarker></EnumerationResults>")
+            }
+        })
+        .await;
+        let blob = format!("{}/blob", server.endpoint);
+        let c = config(&[
+            ("CUBEJS_DB_TYPE", "azurestorage"),
+            ("CUBEJS_DB_USER", "acct"),
+            ("CUBEJS_DB_PASS", KEY),
+            ("CUBEJS_DB_AZURE_BLOB_ENDPOINT", &blob),
+        ])
+        .unwrap();
+        let driver = AzureStorageDriver::new(c).unwrap();
+        let found = driver.blobs_sample("data", "", 5, |path| path.ends_with(".h5")).await.unwrap();
+        assert_eq!(found.iter().map(|b| b.path.as_str()).collect::<Vec<_>>(), ["das/1.h5", "das/2.h5"]);
+        assert_eq!(pages.load(std::sync::atomic::Ordering::SeqCst), 0, "a sample reads short first pages only");
     }
 
     #[tokio::test]

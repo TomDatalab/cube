@@ -204,6 +204,28 @@ impl Io for ServerIo {
         Ok(Arc::new(ServerConn { state: self.state.clone(), ctx: self.ctx.clone(), conn }))
     }
 
+    async fn sample_source_files(&self, node: &Node, max: usize) -> Result<Vec<SourceFile>, String> {
+        if node.kind != "source.azure" {
+            return self.list_source_files(node, max).await;
+        }
+        let c = &node.config;
+        let text = |k: &str| c[k].as_str().unwrap_or("").trim().to_string();
+        let account = self.azure(&text("connection")).await?;
+        let pattern = match text("pattern") {
+            p if p.is_empty() => "*".to_string(),
+            p => p,
+        };
+        let keep = |path: &str| !path.ends_with('/') && glob(&pattern, path.rsplit('/').next().unwrap_or(path));
+        let mut files: Vec<SourceFile> = account
+            .blobs_sample(&text("container"), &text("prefix"), max, keep)
+            .await
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|b| SourceFile { name: b.path, size: b.size, modified: b.last_modified })
+            .collect();
+        files.sort_by(|a, b| a.name.cmp(&b.name));
+        Ok(files)
+    }
     async fn list_source_files(&self, node: &Node, max: usize) -> Result<Vec<SourceFile>, String> {
         let c = &node.config;
         let text = |k: &str| c[k].as_str().unwrap_or("").trim().to_string();
@@ -238,7 +260,7 @@ impl Io for ServerIo {
                 // millions of others listed before them.
                 let keep = |path: &str| !path.ends_with('/') && glob(&pattern, path.rsplit('/').next().unwrap_or(path));
                 for b in account
-                    .blobs_matching(&text("container"), &prefix, super::engine::MAX_LISTED_FILES, keep)
+                    .blobs_matching(&text("container"), &prefix, azure_listing_cap(max), keep)
                     .await
                     .map_err(|e| e.to_string())?
                 {
@@ -301,9 +323,23 @@ impl Io for ServerIo {
     }
 }
 
+/// The files an Azure listing reads at most: those asked for (Azure answers in name order,
+/// so the first ones are the first by name), never more than a run lists.
+fn azure_listing_cap(max: usize) -> usize {
+    max.min(super::engine::MAX_LISTED_FILES)
+}
+
 #[cfg(test)]
 mod tests {
     use super::glob;
+
+    #[test]
+    fn an_azure_listing_stops_at_the_files_asked_for() {
+        // A preview asks for 5: the listing stops there, not at the million a run may list.
+        assert_eq!(super::azure_listing_cap(5), 5);
+        assert_eq!(super::azure_listing_cap(10_001), 10_001);
+        assert_eq!(super::azure_listing_cap(usize::MAX), super::super::engine::MAX_LISTED_FILES);
+    }
 
     #[test]
     fn globs_match_names() {

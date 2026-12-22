@@ -13,6 +13,7 @@ import {
   DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { Spinner } from '@/components/kit';
 import { cn } from '@/lib/utils';
 
@@ -71,23 +72,13 @@ export function Toolbar(p: ToolbarProps) {
           Component
         </span>
       ) : null}
-      <div className={cn('tw:flex tw:rounded-md tw:border tw:p-0.5', p.component ? 'tw:hidden' : null)} role="radiogroup" aria-label="Mode">
-        {(['batch', 'streaming'] as const).map((m) => (
-          <button
-            key={m}
-            type="button"
-            role="radio"
-            aria-checked={p.mode === m}
-            className={cn(
-              'tw:cursor-pointer tw:rounded tw:px-2 tw:py-0.5 tw:text-xs tw:capitalize',
-              p.mode === m ? 'tw:bg-primary tw:text-primary-foreground' : 'tw:bg-transparent tw:text-muted-foreground tw:hover:text-foreground',
-            )}
-            onClick={() => p.onMode(m)}
-          >
-            {m}
-          </button>
-        ))}
-      </div>
+      {/* Batch or streaming: the same switch as the app's other tabs. */}
+      <Tabs value={p.mode} onValueChange={(m) => p.onMode(m as PipelineMode)} className={p.component ? 'tw:hidden' : undefined}>
+        <TabsList aria-label="Mode" className="tw:h-8">
+          <TabsTrigger value="batch" className="tw:text-xs">Batch</TabsTrigger>
+          <TabsTrigger value="streaming" className="tw:text-xs">Streaming</TabsTrigger>
+        </TabsList>
+      </Tabs>
       <div className="tw:mx-1 tw:h-6 tw:w-px tw:bg-border" />
       <Button size="sm" variant={p.dirty ? 'default' : 'outline'} onClick={p.onSave} disabled={p.saving || !p.dirty} title="Save (Ctrl+S)" data-testid="pipeline-save">
         {p.saving ? <Spinner className="tw:text-current" /> : <Save />}
