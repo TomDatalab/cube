@@ -1206,6 +1206,8 @@ function FormatPane({
               <NumberField label="Join groups under zoom" value={f.clusterZoom} min={0} placeholder="8" disabled={off} onChange={(x) => set({ clusterZoom: x ?? 8 })} />
               <Toggle label="Map / Satellite switch" checked={f.mapQuickSwitch} disabled={off} onChange={(x) => set({ mapQuickSwitch: x })} />
               <Toggle label="Pointer coordinates" checked={f.mapCoords} disabled={off} onChange={(x) => set({ mapCoords: x })} />
+              <NumberField label="Outline fill (%)" value={f.outlineFill} min={0} placeholder="8" disabled={off} onChange={(x) => set({ outlineFill: Math.min(x ?? 8, 100) })} />
+              <NumberField label="Secondary points from zoom" value={f.subZoom} min={0} placeholder="9" disabled={off} onChange={(x) => set({ subZoom: x ?? 9 })} />
               <NumberField label="Covered on the left (%)" value={f.mapInsetLeft} min={0} placeholder="0" disabled={off} onChange={(x) => set({ mapInsetLeft: Math.min(x ?? 0, 60) })} />
             </>
           )}

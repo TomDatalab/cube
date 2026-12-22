@@ -310,3 +310,52 @@ export function routeLines(points: FeatureCollection<Point, PointProps>): RouteL
     })
     .filter((l) => l.coordinates.length > 1);
 }
+
+// ---- Secondary points (e.g. the wells of each unit) ----
+
+export type SubPoint = { name: string; icon: AssetIcon; latitude: number; longitude: number; parent: string };
+
+/** The secondary points of a point map, from their own query's rows. */
+export function subPoints(rows: Row[], chart: ChartSpec, look: Lookup): SubPoint[] {
+  const key = (well: keyof ChartSpec['wells']) => {
+    const f = chart.wells[well]?.[0];
+    return f ? { field: f, key: rowKey(f, look.kind(f), chart) } : null;
+  };
+  const [lat, lng, label, icon, parent] = [key('subLatitude'), key('subLongitude'), key('subLabel'), key('subIcon'), key('subParent')];
+  if (!lat || !lng) return [];
+  const text = (k: { field: string; key: string } | null, r: Row) => {
+    const v = k ? r[k.key] : null;
+    return v === null || v === undefined || v === '' ? '' : formatValue(v, look.type(k!.field)) ?? String(v);
+  };
+  return rows.flatMap((r) => {
+    const latitude = num(r[lat.key]);
+    const longitude = num(r[lng.key]);
+    if (latitude === null || longitude === null || Math.abs(latitude) > 90 || Math.abs(longitude) > 180) return [];
+    return [{ name: text(label, r), icon: icon ? assetIconKind(text(icon, r)) : 'pin', latitude, longitude, parent: text(parent, r) }];
+  });
+}
+
+/** A line from each secondary point's main point (matched by its label) to it. */
+export function subLinks(
+  subs: SubPoint[], mains: { name: string; longitude: number; latitude: number }[],
+): { name: string; coordinates: [number, number][] }[] {
+  const at = new Map(mains.filter((m) => m.name).map((m) => [m.name, [m.longitude, m.latitude] as [number, number]]));
+  return subs.flatMap((s) => {
+    const from = at.get(s.parent);
+    return from ? [{ name: s.name, coordinates: [from, [s.longitude, s.latitude] as [number, number]] }] : [];
+  });
+}
+
+/** Secondary points show from `minZoom` on, or always when the map holds a few main points. */
+export function showSubPoints(zoom: number, minZoom: number, mains: number): boolean {
+  return zoom >= minZoom || (mains > 0 && mains <= 3);
+}
+
+type Bounds = [[number, number], [number, number]];
+/** The frame of the main points, widened to their secondary points on a selection (a few main points). */
+export function frameWithSubs(bounds: Bounds | null, subs: SubPoint[], mains: number): Bounds | null {
+  if (!bounds || !subs.length || !showSubPoints(0, Infinity, mains)) return bounds;
+  const xs = [bounds[0][0], bounds[1][0], ...subs.map((s) => s.longitude)];
+  const ys = [bounds[0][1], bounds[1][1], ...subs.map((s) => s.latitude)];
+  return [[Math.min(...xs), Math.min(...ys)], [Math.max(...xs), Math.max(...ys)]];
+}

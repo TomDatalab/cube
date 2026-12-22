@@ -132,6 +132,10 @@ export type ChartFormat = {
   // The share of the map's width (%) other visuals lie over on its left (a free canvas): the
   // points are framed, and its buttons drawn, right of it.
   mapInsetLeft: number;
+  // The zoom the secondary points show from (always, on a selection of a few main points).
+  subZoom: number;
+  // How filled the route layer's outlines are (0 to 100%), e.g. the areas of fields.
+  outlineFill: number;
   // A Map / Satellite switch over the map's top left corner.
   mapQuickSwitch: boolean;
   // The latitude and longitude under the pointer, over the map's bottom left corner.
@@ -375,6 +379,8 @@ export const defaultFormat = (): ChartFormat => ({
   card: 'solid',
   clusterZoom: 8,
   mapInsetLeft: 0,
+  subZoom: 9,
+  outlineFill: 8,
   mapQuickSwitch: false,
   mapCoords: false,
 });
@@ -552,7 +558,7 @@ export function parseFormat(raw: unknown, legacy?: Record<string, any>): ChartFo
     } else if (typeof d === 'boolean') {
       if (typeof v === 'boolean') out[key] = v;
     } else if (typeof d === 'number') {
-      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = key === 'mapInsetLeft' ? Math.min(v, 60) : v;
+      if (typeof v === 'number' && Number.isFinite(v) && v >= 0) out[key] = key === 'mapInsetLeft' ? Math.min(v, 60) : key === 'outlineFill' ? Math.min(v, 100) : v;
     }
   });
   // The first interval choices.
@@ -842,6 +848,19 @@ export const rowKey = (field: string, kind: MemberKind | undefined, chart: Chart
 
 // A point map's route layer: its own query, not the chart's.
 export const PATH_WELLS = ['pathLatitude', 'pathLongitude', 'pathRoute', 'pathOrder'] as const;
+// A point map's secondary points: their own query too.
+export const SUB_WELLS = ['subLatitude', 'subLongitude', 'subLabel', 'subIcon', 'subParent'] as const;
+
+/** The query of a point map's secondary points, or null until their latitude and longitude are set. */
+export function subQuery(chart: ChartSpec, kindOf: (field: string) => MemberKind | undefined): Record<string, any> | null {
+  if (chart.visual !== 'pointMap') return null;
+  const [lat, lng] = [chart.wells.subLatitude?.[0], chart.wells.subLongitude?.[0]];
+  if (!lat || !lng) return null;
+  const fields = [...new Set(SUB_WELLS.flatMap((w) => chart.wells[w] ?? []))];
+  const dimensions = fields.filter((f) => kindOf(f) !== 'measure');
+  const measures = fields.filter((f) => kindOf(f) === 'measure');
+  return { ...(measures.length ? { measures } : {}), dimensions, limit: MAP_QUERY_LIMIT };
+}
 
 /** The query of a point map's route layer (the points of each route, in order), or null until
  * its latitude, longitude and route are set. It ignores the chart's period: the paths are fixed. */
@@ -861,8 +880,9 @@ export function toCubeQuery(chart: ChartSpec, kindOf: (field: string) => MemberK
   const spec = VISUAL_BY_ID[chart.visual];
   if (spec.wells.some((w) => w.required && !(chart.wells[w.id] ?? []).length)) return null;
   // The route layer's fields go in a query of their own (pathQuery).
-  const layer = new Set(PATH_WELLS.flatMap((w) => chart.wells[w] ?? []));
-  const own = new Set(spec.wells.filter((w) => !(PATH_WELLS as readonly string[]).includes(w.id)).flatMap((w) => chart.wells[w.id] ?? []));
+  const apart: readonly string[] = [...PATH_WELLS, ...SUB_WELLS];
+  const layer = new Set(apart.flatMap((w) => chart.wells[w as keyof ChartSpec['wells']] ?? []));
+  const own = new Set(spec.wells.filter((w) => !apart.includes(w.id)).flatMap((w) => chart.wells[w.id] ?? []));
   const fields = chartFields(chart).filter((f) => own.has(f) || !layer.has(f));
   if (!fields.length) return null;
   const measures = fields.filter((f) => kindOf(f) === 'measure');

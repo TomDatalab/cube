@@ -17,12 +17,13 @@ import {
 } from '../../QueryBuilderV2/utils/chart-colors';
 import { useThemeColor } from '../../shared/useThemeColor';
 import { Row } from '../Schema/preview';
-import { ChartSpec, pathQuery } from './dashboards';
+import { ChartSpec, pathQuery, subQuery } from './dashboards';
 import {
   boundsOf, Boundaries, closeRing, filledFeatures, framePadding, iconLegend, MapMark, mapMarks, PointProps, pointFeatures, PopupField, routeLines,
 } from './maps';
-import type { RouteLine } from './maps';
-import { AssetIconView } from './assetIcons';
+import type { RouteLine, SubPoint } from './maps';
+import { frameWithSubs, showSubPoints, subLinks, subPoints } from './maps';
+import { AssetIconView, WellheadGlyph } from './assetIcons';
 import type { Lookup } from './shape';
 import {
   Basemap, BasemapProps, basemapStyle, MAP_OVERLAYS, MapOverlay, overlayTiles,
@@ -408,8 +409,37 @@ function IconMarks({
   );
 }
 
+/** The secondary points (e.g. the wells of a unit): each with its icon and label, linked by a line
+ * to its main point; shown from `minZoom` on, or always on a selection of a few main points. */
+function SubMarks({
+  subs, mains, minZoom,
+}: { subs: SubPoint[]; mains: { name: string; longitude: number; latitude: number }[]; minZoom: number }) {
+  const zoom = useZoom();
+  const links = useMemo(() => subLinks(subs, mains), [subs, mains]);
+  if (!subs.length || !showSubPoints(zoom, minZoom, mains.length)) return null;
+  return (
+    <>
+      {links.map((l) => (
+        <MapRoute key={`sub-${l.name}`} id={`sub-link-${l.name.replace(/[^a-zA-Z0-9-]/g, '')}`} coordinates={l.coordinates} color={DASHBOARD_COLORS.amber} width={2} opacity={0.95} />
+      ))}
+      {subs.map((p) => (
+        <MapMarker key={`sub-${p.name}-${p.longitude}`} longitude={p.longitude} latitude={p.latitude} anchor="center">
+          <MarkerContent className="tw:flex tw:flex-col tw:items-center tw:gap-1">
+            <span className="tw:flex tw:size-8 tw:items-center tw:justify-center tw:rounded-full tw:border-2 tw:border-white tw:bg-emerald-700 tw:shadow-md" data-testid="map-sub-point">
+              {p.icon === 'well' ? <WellheadGlyph size={18} className="tw:text-white" /> : <AssetIconView kind={p.icon} size={20} />}
+            </span>
+            {p.name ? (
+              <span className="tw:rounded-full tw:bg-white/95 tw:px-2.5 tw:py-0.5 tw:text-[11px] tw:font-semibold tw:text-neutral-900 tw:shadow" data-testid="map-sub-label">{p.name}</span>
+            ) : null}
+          </MarkerContent>
+        </MapMarker>
+      ))}
+    </>
+  );
+}
+
 /** The route layer as outlines: each route a closed ring, dashed, lightly filled (e.g. fields). */
-function Outlines({ lines, color }: { lines: RouteLine[]; color: string }) {
+function Outlines({ lines, color, fill = 8 }: { lines: RouteLine[]; color: string; fill?: number }) {
   const { map, isLoaded } = useMap();
   const id = `outlines-${useId().replace(/[^a-zA-Z0-9]/g, '')}`;
   const data = useMemo(() => ({
@@ -421,7 +451,8 @@ function Outlines({ lines, color }: { lines: RouteLine[]; color: string }) {
   useEffect(() => {
     if (!map || !isLoaded) return undefined;
     map.addSource(id, { type: 'geojson', data });
-    map.addLayer({ id: `${id}-fill`, type: 'fill', source: id, paint: { 'fill-color': color, 'fill-opacity': 0.08 } });
+    // A darker shade fills the area, so a filled field reads as a block on the map or the satellite.
+    map.addLayer({ id: `${id}-fill`, type: 'fill', source: id, paint: { 'fill-color': shade(color, -0.45, -0.1), 'fill-opacity': fill / 100 } });
     map.addLayer({
       id: `${id}-line`, type: 'line', source: id, paint: { 'line-color': color, 'line-width': 1.6, 'line-dasharray': [2, 1.5] },
     });
@@ -430,7 +461,7 @@ function Outlines({ lines, color }: { lines: RouteLine[]; color: string }) {
       if (map.getSource(id)) map.removeSource(id);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, isLoaded, id, color]);
+  }, [map, isLoaded, id, color, fill]);
   useEffect(() => {
     const source: any = map?.getSource(id);
     source?.setData?.(data);
@@ -625,6 +656,24 @@ function PointMap({
     return () => { live = false; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [layerKey, load]);
+  // The secondary points: their own query, with the dashboard's filters (load).
+  const subsQuery = useMemo(() => subQuery(chart, look.kind), [chart, look]);
+  const subsKey = JSON.stringify(subsQuery);
+  const [subRows, setSubRows] = useState<Row[]>([]);
+  useEffect(() => {
+    let live = true;
+    if (!subsQuery || !load) {
+      setSubRows([]);
+      return undefined;
+    }
+    load(subsQuery).then((r) => live && setSubRows(r), () => live && setSubRows([]));
+    return () => { live = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subsKey, load]);
+  const subs = useMemo(() => subPoints(subRows, chart, look), [subRows, chart, look]);
+  const mains = useMemo(() => features.features.map((f) => ({
+    name: f.properties.name, longitude: f.geometry.coordinates[0] as number, latitude: f.geometry.coordinates[1] as number,
+  })), [features]);
   const layerLines = useMemo(() => {
     if (!layerRows.length) return [];
     const w = chart.wells;
@@ -673,10 +722,10 @@ function PointMap({
       <Map {...mapStyle} center={[0, 20]} zoom={1} scrollZoom={false} attributionControl={mapStyle.blank ? false : { compact: true }}>
         <MapControls position="top-right" />
         <CollapsedAttribution />
-        <Frame bounds={boundsOf(features)} icons={withIcons} inset={format.mapInsetLeft} />
+        <Frame bounds={frameWithSubs(boundsOf(features), subs, mains.length)} icons={withIcons} inset={format.mapInsetLeft} />
         {format.mapCoords ? <Coordinates inset={format.mapInsetLeft} /> : null}
         <Rasters rasters={rasters} />
-        {shows('layer') && format.pathStyle === 'outline' ? <Outlines lines={layerLines} color="#5eead4" /> : null}
+        {shows('layer') && format.pathStyle === 'outline' ? <Outlines lines={layerLines} color="#5eead4" fill={format.outlineFill} /> : null}
         {(shows('layer') && format.pathStyle !== 'outline' ? layerLines : []).map((l) => (
           <MapRoute
             key={`layer-${l.name}`}
@@ -733,6 +782,7 @@ function PointMap({
             }}
           />
         ))}
+        {showPoints ? <SubMarks subs={subs} mains={mains} minZoom={format.subZoom} /> : null}
         {showPoints && withIcons ? <IconMarks data={plain} clusterZoom={format.clusterZoom} onPick={open} /> : null}
         {showPoints && !withIcons ? (format.clusters ? (
           <MapClusterLayer

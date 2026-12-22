@@ -39,6 +39,7 @@ export const WELL_IDS = [
   'route', 'order', 'mark', 'popup', 'icon', 'label', 'cluster',
   'group', 'groupDetails', 'lane', 'tags', 'start', 'end', 'status',
   'pathLatitude', 'pathLongitude', 'pathRoute', 'pathOrder',
+  'subLatitude', 'subLongitude', 'subLabel', 'subIcon', 'subParent',
   'field', 'levels',
 ] as const;
 export type WellId = (typeof WELL_IDS)[number];
@@ -243,6 +244,13 @@ export const VISUALS: VisualSpec[] = [
       { id: 'pathLongitude', label: 'Route layer · Longitude', accepts: 'any', max: 1 },
       { id: 'pathRoute', label: 'Route layer · Route', accepts: 'dimension', max: 1 },
       { id: 'pathOrder', label: 'Route layer · Order', accepts: 'any', max: 1 },
+      // Secondary points from their own query (e.g. the wells of each unit), each linked to its
+      // main point (the one whose label is its parent), shown when zoomed in or on a selection.
+      { id: 'subLatitude', label: 'Secondary points · Latitude', accepts: 'any', max: 1 },
+      { id: 'subLongitude', label: 'Secondary points · Longitude', accepts: 'any', max: 1 },
+      { id: 'subLabel', label: 'Secondary points · Label', accepts: 'dimension', max: 1 },
+      { id: 'subIcon', label: 'Secondary points · Icon', accepts: 'dimension', max: 1 },
+      { id: 'subParent', label: 'Secondary points · Main point (its label)', accepts: 'dimension', max: 1 },
     ],
     size: { w: 6, h: 9 },
   },

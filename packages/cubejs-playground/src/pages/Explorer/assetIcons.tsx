@@ -116,3 +116,12 @@ export function AssetIconView({ kind, size = 40, className }: Props) {
     </svg>
   );
 }
+
+/** A wellhead ("christmas tree") in lines of the current color: for a well's badge on the map. */
+export function WellheadGlyph({ size = 18, className }: { size?: number; className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" width={size} height={size} className={className} aria-hidden="true" data-icon="wellhead" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+      <path d="M12 3v18M8 4h8M7 9h10M9 9v4h6V9M6 15h12M8 21h8" />
+    </svg>
+  );
+}
